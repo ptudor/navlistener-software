@@ -44,9 +44,15 @@ static atomic_uint s_ticks;
 static atomic_bool snapshot_requested;
 static atomic_bool rf_requested;
 void receiver_request_snapshot(void) {atomic_store(&snapshot_requested,true);}
+// Whether the listed receiver answers a UBX-MON-SPAN poll with its spectrum and the gain of
+// its amplifier: the ZED-X20P (three RF paths) and the NEO-M9N (one).
+static bool has_spectrum(void)
+{
+    return !sbf_mode && module && (!strcmp(module, "ZED-X20P") || !strcmp(module, "NEO-M9N"));
+}
 bool receiver_request_rf_survey(void)
 {
-    if (!module || strcmp(module, "ZED-X20P")) return false;
+    if (!has_spectrum()) return false;
     atomic_store(&rf_requested, true);
     return true;
 }
@@ -67,6 +73,13 @@ static int cfg_read;
 enum { LNA_PENDING, LNA_CONFIRMED, LNA_UNCONFIRMED };
 static atomic_bool lna_low_gain = true, lna_changed;
 static atomic_int lna_state = LNA_PENDING;
+// Whether the unit allows its u-blox receiver to send NMEA beside UBX (receiver_settings.h),
+// a change of that which the receiver task has yet to take up, and the sentences seen so far.
+static atomic_bool nmea_allowed, nmea_changed;
+static atomic_uint nmea_sentences;
+// The unit's settings as last read from flash or saved to it. Written at the start, before
+// the receiver task exists, and afterwards by the console's task alone.
+static receiver_settings_t unit_settings = RECEIVER_SETTINGS_DEFAULT;
 static gnss_status_t health = {.supported = 0x6f}, snapshot = {.supported = 0x6f};
 static portMUX_TYPE health_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -319,12 +332,18 @@ static void restart_gnss(void)
     uart_write_bytes(RX_UART, pkt, n);
     uart_wait_tx_done(RX_UART, pdMS_TO_TICKS(200));
 }
-// "CFG-MSGOUT-UBX_NAV_PVT_UART1 (0x20910007)" for one key; "NAME=0+NAME=1 (5 keys)" for more.
+// "CFG-MSGOUT-UBX_NAV_PVT_UART1 (0x20910007)" for one key switched on, "CFG-ITFM-ANTSETTING=2
+// (0x20410010)" for one given another value; "NAME=0+NAME=1 (5 keys)" for more.
 static const char *setting_name(const ubx_setting_t *setting)
 {
     static char name[256];
-    if (setting->count == 1) {
+    if (setting->count == 1 && setting->item[0].value == 1) {
         snprintf(name, sizeof name, "%s (0x%08lx)", key_name(setting->item[0].key),
+                 (unsigned long)setting->item[0].key);
+        return name;
+    }
+    if (setting->count == 1) {
+        snprintf(name, sizeof name, "%s=%u (0x%08lx)", key_name(setting->item[0].key), setting->item[0].value,
                  (unsigned long)setting->item[0].key);
         return name;
     }
@@ -346,6 +365,7 @@ static void rx_task(void *arg)
     int baud = CONFIG_NVF_RX_BAUD;
     bool locked = !CONFIG_NVF_RX_AUTOPROBE;
     int64_t last_valid = 0, next_probe = 0, next_log = 0;
+    const int64_t started = esp_timer_get_time() / 1000;
     const int rates[] = {CONFIG_NVF_RX_BAUD, 38400, 115200, 9600, 230400, 460800};
     size_t rate_index = 0;
     // One setting per request: a receiver rejecting SFRBX must still get telemetry. A setting
@@ -368,6 +388,7 @@ static void rx_task(void *arg)
         if (n > 0) {
             ubx_parser_feed(parser, buf, (size_t)n);
             for (int i = 0; i < n; i++) if (nmea_probe_feed(&nmea, buf[i])) nmea_count++;
+            atomic_store_explicit(&nmea_sentences, nmea_count, memory_order_relaxed);
         }
         int64_t now = esp_timer_get_time() / 1000;
         bool requested = atomic_exchange(&snapshot_requested,false);
@@ -376,21 +397,26 @@ static void rx_task(void *arg)
             for(unsigned i=0;i<sizeof polls/sizeof polls[0];i++) poll_message(polls[i][0], polls[i][1]);
             receiver_request_rf_survey();
         }
-        if (locked && expected_model && !strcmp(module, "ZED-X20P") && (configured || !CONFIG_NVF_RX_CONFIGURE)) {
+        if (locked && expected_model && has_spectrum() && (configured || !CONFIG_NVF_RX_CONFIGURE)) {
             bool manual = atomic_exchange(&rf_requested, false);
             if (manual || now - last_survey >= 60000 ||
                 (health.event_count != survey_event && now - last_survey >= 5000)) {
                 // Pull a spectrum in clear conditions too, to give a later alert a comparison.
-                // A receiver with silent periodic SEC-SIG can still answer a direct poll.
-                if (manual || !health.sec_sig || now - health.rf_ms > 15000) {
-                    parser->security_cache.length = 0;
-                    poll_message(0x27, 0x09);
+                // The ZED-X20P's security messages come with it; the NEO-M9N has none of them.
+                if (!strcmp(module, "ZED-X20P")) {
+                    // A receiver with silent periodic SEC-SIG can still answer a direct poll.
+                    if (manual || !health.sec_sig || now - health.rf_ms > 15000) {
+                        parser->security_cache.length = 0;
+                        poll_message(0x27, 0x09);
+                    }
+                    poll_message(0x27, 0x10);
                 }
-                poll_message(0x27, 0x10);
                 poll_message(0x0a, 0x31);
-                uint8_t poll[16];
-                size_t n = ubx_get_ram(poll, RF_JAM_SENSITIVITY_KEY);
-                uart_write_bytes(RX_UART, poll, n);
+                if (!strcmp(module, "ZED-X20P")) {
+                    uint8_t poll[16];
+                    size_t n = ubx_get_ram(poll, RF_JAM_SENSITIVITY_KEY);
+                    uart_write_bytes(RX_UART, poll, n);
+                }
                 last_survey = now;
                 survey_event = health.event_count;
             }
@@ -402,8 +428,9 @@ static void rx_task(void *arg)
             last_valid = now;
         }
         prev_valid = valid; prev_nmea = nmea_count;
-        if (atomic_exchange(&lna_changed, false)) {
-            // The unit's setting changed while it ran: the list for the new mode, from its
+        const bool lna_now = atomic_exchange(&lna_changed, false), nmea_now = atomic_exchange(&nmea_changed, false);
+        if (lna_now || nmea_now) {
+            // A setting of the unit changed while it ran: the list as it now is, from its
             // start if the old one was being applied or had been. The settings the receiver
             // already holds are acknowledged again, as they are after a restart of the ESP32.
             key_count = ubx_settings(module, atomic_load(&lna_low_gain), &settings);
@@ -457,7 +484,10 @@ static void rx_task(void *arg)
                     else
                         ESP_LOGI(TAG, "receiver answering at %d baud, the configured rate", baud);
                 }
+                // The list's setting is what is read back and waited on; what is written and
+                // named is that setting as the unit is set, which differs for NMEA output alone.
                 const ubx_setting_t *const item = &settings[setting];
+                const ubx_setting_t as_set = ubx_setting_as_set(item, atomic_load(&nmea_allowed));
                 const bool restart = ubx_setting_needs_restart(item);
                 if (restart && !writing) {
                     // What applies only from a restart of the GNSS subsystem is read first: a
@@ -480,7 +510,7 @@ static void rx_task(void *arg)
                         tries++; cfg_deadline = now + 1000;
                     }
                 } else if (tries && cfg_ack != 0) {
-                    ESP_LOGI(TAG, "RAM key %s: %s", setting_name(item), cfg_ack > 0 ? "ACK" : "NAK (unsupported)");
+                    ESP_LOGI(TAG, "RAM key %s: %s", setting_name(&as_set), cfg_ack > 0 ? "ACK" : "NAK (unsupported)");
                     if (cfg_ack > 0) acknowledged++;
                     if (restart) atomic_store(&lna_state, cfg_ack > 0 ? LNA_CONFIRMED : LNA_UNCONFIRMED);
                     if (cfg_ack > 0 && restart) {
@@ -495,7 +525,7 @@ static void rx_task(void *arg)
                     setting++; tries = 0; cfg_ack = 0; writing = false;
                 } else if (now >= cfg_deadline) {
                     if (tries == 3) {
-                        ESP_LOGW(TAG, "RAM key %s: no ACK; output unconfirmed", setting_name(item));
+                        ESP_LOGW(TAG, "RAM key %s: no ACK; output unconfirmed", setting_name(&as_set));
                         if (ubx_setting_resets_gnss(item)) cfg_deadline = now + 500; // it may have applied
                         if (restart) {
                             atomic_store(&lna_state, LNA_UNCONFIRMED);
@@ -506,7 +536,7 @@ static void rx_task(void *arg)
                         }
                         setting++; tries = 0; writing = false;
                     } else {
-                        apply_setting(item);
+                        apply_setting(&as_set);
                         tries++; cfg_deadline = now + 1000;
                     }
                 }
@@ -527,7 +557,8 @@ static void rx_task(void *arg)
             ESP_LOGI(TAG, "UART1 TX=GPIO%d RX=GPIO%d baud=%d bytes=%lu UBX=%lu NMEA=%lu SFRBX=%lu %s",
                      RX_PIN_TX, RX_PIN_RX, baud, (unsigned long)bytes, (unsigned long)valid,
                      (unsigned long)nmea_count, (unsigned long)nav, locked ? "receiving" : "probing");
-            if (!bytes) ESP_LOGW(TAG, "no UART bytes observed; check GNSS power and UART path");
+            // The first report comes as the task starts, before a receiver could have answered.
+            if (!bytes && now - started >= 5000) ESP_LOGW(TAG, "no UART bytes observed; check GNSS power and UART path");
             else if (!valid && nmea_count) ESP_LOGW(TAG, "NMEA present; raw UBX output not yet confirmed");
             if (health.satellites_valid) ESP_LOGI(TAG, "tracked: GPS=%u SBAS=%u GAL=%u BDS=%u QZSS=%u GLO=%u NavIC=%u fix=%s",
                 health.tracked[0], health.tracked[1], health.tracked[2], health.tracked[3],
@@ -746,6 +777,7 @@ static void sbf_task(void *arg)
     (void)arg;
     uint8_t buf[512];
     int64_t next_log = 0, next_front_ends = 0, next_satellites = 0;
+    const int64_t started = esp_timer_get_time() / 1000;
     unsigned configurations = 0;
     sbf_reader_init(sbf_reader, sbf_on_block, sbf_on_line, sbf_on_prompt, NULL);
     sbf_status_init(&sbf_adapter);
@@ -781,7 +813,9 @@ static void sbf_task(void *arg)
                      (unsigned long)sbf_reader->blocks, (unsigned long)sbf_forwarded, (unsigned long)sbf_reader->crc_errors,
                      (unsigned long)sbf_adapter.scrambled_epochs, sbf_ctl.resets, states[sbf_ctl.state],
                      sbf_ctl.cts ? ", CTS honored" : "");
-            if (!sbf_reader->bytes) ESP_LOGW(TAG, "no UART bytes observed; check GNSS power and the COM2 path");
+            // The first report comes as the task starts, before the receiver could have answered.
+            if (!sbf_reader->bytes && now - started >= 5000)
+                ESP_LOGW(TAG, "no UART bytes observed; check GNSS power and the COM2 path");
             if (sbf_adapter.scrambled_epochs)
                 ESP_LOGW(TAG, "MeasEpoch scrambled: the receiver lacks the Measurement Availability permission");
             if (health.satellites_valid)
@@ -835,15 +869,21 @@ esp_err_t receiver_start(ubx_parser_t *parser)
     if ((err = uart_set_pin(RX_UART, RX_PIN_TX, RX_PIN_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE)) != ESP_OK) return err;
     parser->observe = observe;
     parser->rf_detail = log_rf_detail;
-    if (has_lna_setting()) {
+    if (!sbf_mode) {
+        // On an error the defaults stand: low gain, and no NMEA.
         receiver_settings_t stored;
         err = receiver_settings_load(&stored);
-        if (err != ESP_OK)
+        if (err != ESP_OK && has_lna_setting())
             ESP_LOGW(TAG, "could not read the receiver settings: %s; internal LNAs in %s gain", esp_err_to_name(err),
                      receiver_lna_name(stored.lna));
-        else
+        else if (err != ESP_OK)
+            ESP_LOGW(TAG, "could not read the receiver settings: %s; NMEA output off", esp_err_to_name(err));
+        else if (has_lna_setting())
             ESP_LOGI(TAG, "receiver settings: internal LNAs in %s gain", receiver_lna_name(stored.lna));
+        if (err == ESP_OK) ESP_LOGI(TAG, "receiver settings: NMEA output %s", stored.nmea ? "allowed" : "off");
+        unit_settings = stored;
         atomic_store(&lna_low_gain, stored.lna == RECEIVER_LNA_LOW);
+        atomic_store(&nmea_allowed, stored.nmea);
     }
     return xTaskCreate(rx_task, "rx", 4096, parser, 7, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
@@ -892,7 +932,7 @@ void receiver_lna_console(const char *argument)
         puts(line);
         return;
     }
-    receiver_settings_t wanted;
+    receiver_settings_t wanted = unit_settings;
     if (!receiver_settings_parse_lna(argument, &wanted.lna)) {
         puts("NVF-RF-LNA-ERROR usage: rf lna [low|normal]");
         return;
@@ -903,12 +943,45 @@ void receiver_lna_console(const char *argument)
         printf("NVF-RF-LNA-ERROR not saved: %s\n", esp_err_to_name(err));
         return;
     }
+    unit_settings = wanted;
     // Queue the whole list even when the requested value is unchanged. This command is also
     // the operator's retry after an unconfirmed write or an out-of-band change in receiver RAM.
     atomic_store(&lna_low_gain, wanted.lna == RECEIVER_LNA_LOW);
     atomic_store(&lna_state, LNA_PENDING);
     atomic_store(&lna_changed, true);
     printf("NVF-RF-LNA-OK %s\n", receiver_lna_name(wanted.lna));
+}
+// "rf nmea" reports whether the unit allows its u-blox receiver to send NMEA beside UBX and
+// how many sentences have arrived since the start; "rf nmea on" and "rf nmea off" save the
+// choice and have the receiver task apply it. Runs on the console's task alone.
+void receiver_nmea_console(const char *argument)
+{
+    while (*argument == ' ') argument++;
+    if (sbf_mode || !module) {
+        puts("NVF-RF-NMEA-ERROR this board lists no u-blox receiver");
+        return;
+    }
+    if (!*argument) {
+        printf("NVF-RF-NMEA {\"setting\":\"%s\",\"sentences\":%lu}\n", receiver_nmea_name(atomic_load(&nmea_allowed)),
+               (unsigned long)atomic_load_explicit(&nmea_sentences, memory_order_relaxed));
+        return;
+    }
+    receiver_settings_t wanted = unit_settings;
+    if (!receiver_settings_parse_nmea(argument, &wanted.nmea)) {
+        puts("NVF-RF-NMEA-ERROR usage: rf nmea [on|off]");
+        return;
+    }
+    const esp_err_t err = receiver_settings_save(&wanted);
+    if (err != ESP_OK) {
+        printf("NVF-RF-NMEA-ERROR not saved: %s\n", esp_err_to_name(err));
+        return;
+    }
+    unit_settings = wanted;
+    // Queued even when unchanged, as the LNA mode is: the command is also the retry after a
+    // write the receiver did not confirm.
+    atomic_store(&nmea_allowed, wanted.nmea);
+    atomic_store(&nmea_changed, true);
+    printf("NVF-RF-NMEA-OK %s\n", receiver_nmea_name(wanted.nmea));
 }
 // "rf signals" lists the healthy signals the receiver has code lock on, each with its C/N0:
 // the reading that says whether a change of antenna, cable, place or LNA mode helped

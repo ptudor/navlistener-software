@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool namespace_exists, opened, exists;
+// Two keys, "lna" and "nmea", each a byte that exists or not. `stored` and `exists` are the
+// LNA mode's; the NMEA choice has its own pair.
+static bool namespace_exists, opened, exists, nmea_exists;
 static int open_mode;
-static uint8_t stored;
+static uint8_t stored, nmea_stored;
 static unsigned writes, commits;
-static esp_err_t open_error, read_error, write_error, commit_error;
+static esp_err_t open_error, read_error, write_error, commit_error, nmea_read_error, nmea_write_error;
 
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *handle)
 {
@@ -23,7 +25,13 @@ esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *handle)
 void nvs_close(nvs_handle_t handle) { assert(opened && handle == 1); opened = false; }
 esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *value)
 {
-    assert(opened && handle == 1 && !strcmp(key, "lna"));
+    assert(opened && handle == 1 && (!strcmp(key, "lna") || !strcmp(key, "nmea")));
+    if (!strcmp(key, "nmea")) {
+        if (nmea_read_error) return nmea_read_error;
+        if (!nmea_exists) return ESP_ERR_NVS_NOT_FOUND;
+        *value = nmea_stored;
+        return ESP_OK;
+    }
     if (read_error) return read_error;
     if (!exists) return ESP_ERR_NVS_NOT_FOUND;
     *value = stored;
@@ -31,7 +39,13 @@ esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *value)
 }
 esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t value)
 {
-    assert(opened && handle == 1 && open_mode == NVS_READWRITE && !strcmp(key, "lna"));
+    assert(opened && handle == 1 && open_mode == NVS_READWRITE && (!strcmp(key, "lna") || !strcmp(key, "nmea")));
+    if (!strcmp(key, "nmea")) {
+        if (nmea_write_error) return nmea_write_error;
+        nmea_stored = value;
+        nmea_exists = true;
+        return ESP_OK;
+    }
     writes++;
     if (write_error) return write_error;
     stored = value;
@@ -95,6 +109,41 @@ int main(void)
     assert(!receiver_settings_parse_lna("low ", &lna) && !receiver_settings_parse_lna(NULL, &lna));
     assert(!receiver_settings_parse_lna("low", NULL) && lna == RECEIVER_LNA_LOW);
     assert(!strcmp(receiver_lna_name(RECEIVER_LNA_LOW), "low") && !strcmp(receiver_lna_name(RECEIVER_LNA_NORMAL), "normal"));
-    puts("receiver settings: default, persistence, corruption fallback and console values passed");
+
+    // NMEA: off unless a unit allows it. A unit set before the choice existed holds an LNA
+    // mode and no NMEA byte, and reads as off; the two are saved together and read back apart.
+    assert(!defaults.nmea && exists);
+    stored = 1; nmea_exists = false;
+    s = (receiver_settings_t){.lna = RECEIVER_LNA_LOW, .nmea = true};
+    assert(receiver_settings_load(&s) == ESP_OK && s.lna == RECEIVER_LNA_NORMAL && !s.nmea);
+    const receiver_settings_t allowed = {.lna = RECEIVER_LNA_LOW, .nmea = true};
+    assert(receiver_settings_save(&allowed) == ESP_OK && nmea_exists && nmea_stored == 1 && stored == 0);
+    s = (receiver_settings_t){.lna = RECEIVER_LNA_NORMAL};
+    assert(receiver_settings_load(&s) == ESP_OK && s.lna == RECEIVER_LNA_LOW && s.nmea && !opened);
+    const receiver_settings_t refused = {.lna = RECEIVER_LNA_NORMAL, .nmea = false};
+    assert(receiver_settings_save(&refused) == ESP_OK && nmea_stored == 0 && stored == 1);
+    assert(receiver_settings_load(&s) == ESP_OK && s.lna == RECEIVER_LNA_NORMAL && !s.nmea);
+    // A stored byte that is neither choice, or one that cannot be read, leaves the defaults.
+    nmea_stored = 2;
+    s = allowed;
+    assert(receiver_settings_load(&s) == ESP_ERR_INVALID_ARG && s.lna == RECEIVER_LNA_LOW && !s.nmea && !opened);
+    nmea_stored = 1; nmea_read_error = ESP_ERR_NVS_TYPE_MISMATCH;
+    s = allowed;
+    assert(receiver_settings_load(&s) == nmea_read_error && s.lna == RECEIVER_LNA_LOW && !s.nmea && !opened);
+    nmea_read_error = ESP_OK;
+    // A failed write of either byte is reported and nothing is committed.
+    const unsigned committed = commits;
+    nmea_write_error = ESP_FAIL;
+    assert(receiver_settings_save(&allowed) == ESP_FAIL && commits == committed && !opened);
+    nmea_write_error = ESP_OK;
+
+    bool nmea = false;
+    assert(receiver_settings_parse_nmea("on", &nmea) && nmea);
+    assert(receiver_settings_parse_nmea("off", &nmea) && !nmea);
+    assert(!receiver_settings_parse_nmea("On", &nmea) && !receiver_settings_parse_nmea("", &nmea));
+    assert(!receiver_settings_parse_nmea("on ", &nmea) && !receiver_settings_parse_nmea("1", &nmea));
+    assert(!receiver_settings_parse_nmea(NULL, &nmea) && !receiver_settings_parse_nmea("on", NULL) && !nmea);
+    assert(!strcmp(receiver_nmea_name(true), "on") && !strcmp(receiver_nmea_name(false), "off"));
+    puts("receiver settings: defaults, persistence, corruption fallback and console values of the LNA mode and the NMEA choice passed");
     return 0;
 }

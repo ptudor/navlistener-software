@@ -315,10 +315,11 @@ static void run(char *line)
     if(!strncmp(line,"rtc ",4)){rtc_command(line+4);return;}
     if(!strncmp(line,"oled ",5)){observer_oled_console(line+5);return;}
     if (!strcmp(line, "rf survey")) {
-        puts(receiver_request_rf_survey() ? "NVF-RF-SURVEY queued" : "NVF-RF-SURVEY requires ZED-X20P");
+        puts(receiver_request_rf_survey() ? "NVF-RF-SURVEY queued" : "NVF-RF-SURVEY requires a ZED-X20P or a NEO-M9N");
         return;
     }
     if (!strncmp(line, "rf lna", 6) && (!line[6] || line[6] == ' ')) { receiver_lna_console(line + 6); return; }
+    if (!strncmp(line, "rf nmea", 7) && (!line[7] || line[7] == ' ')) { receiver_nmea_console(line + 7); return; }
     if (!strcmp(line, "rf signals")) { receiver_signals_console(); return; }
     static const char prefix[] = "commission ";
     if (strncmp(line, prefix, sizeof prefix - 1)) return; // not ours: the console sees stray keys

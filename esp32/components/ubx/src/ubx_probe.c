@@ -79,19 +79,33 @@ size_t ubx_set_ram(uint8_t out[20], uint32_t key, uint32_t value, unsigned width
 // beside B1C or GLONASS L1OF (integration manual UBX-20053088, 2.1.3), and the receiver
 // rejects an invalid combination: so B1I off, B1C on, GLONASS L1 on, GLONASS on and BeiDou
 // on go in one message, valid from either default. QZSS and SBAS stay on, as by default.
-// The NEO-M9N enables every system it has by default.
+// The NEO-M9N enables every system it has by default. It adds two, for its jamming and
+// interference monitor, which is off by default and then leaves MON-RF's jamming state at
+// "unknown" (M9 SPG 4.04 interface description UBX-21022436, 5.9.9 and its defaults table):
+// - CFG-ITFM-ANTSETTING: an active antenna (2), as every NEO board feeds one.
+// - CFG-ITFM-ENABLE: the monitor on, with the receiver's own thresholds, 3 dB broadband and
+//   15 dB CW above the spectrum it measured at its first good fix (integration manual
+//   UBX-19014286, 3.14.2.1). Until that fix the state stays unknown.
+// Both go before the message rates, so every MON-RF the observer reads is the monitor's.
+// Every list ends with CFG-UART1OUTPROT-NMEA: a u-blox receiver sends NMEA sentences beside
+// UBX by default, about as many bytes again, and the observer uses none of them. The list
+// carries it off; ubx_setting_as_set gives it the value a unit that allows NMEA wants. It is
+// last, so NMEA keeps showing a live receiver until everything else has been set.
 #define ONE(k) {1, {{(k), 1}}}
+#define NMEA {1, {{UBX_KEY_UART1_OUT_NMEA, 0}}}
 #define RATES ONE(0x20910232), ONE(0x2091035a), ONE(0x20910016), ONE(0x20910007), ONE(0x2091001b), \
     ONE(0x2091017e), ONE(0x20910346), ONE(0x20910066), ONE(0x20910160)
-static const ubx_setting_t shared_settings[] = {ONE(0x10740001), RATES};
+static const ubx_setting_t shared_settings[] = {ONE(0x10740001), RATES, NMEA};
+static const ubx_setting_t neo_settings[] = {ONE(0x10740001), {1, {{0x20410010, 2}}}, ONE(0x1041000d), RATES, NMEA};
 #define X20(low) {ONE(0x10740001), \
     {3, {{UBX_KEY_RF1_LNA_LOWGAIN, (low)}, {UBX_KEY_RF2_LNA_LOWGAIN, (low)}, {UBX_KEY_RF3_LNA_LOWGAIN, (low)}}}, \
-    ONE(0x10310024), ONE(0x10310026), RATES, ONE(0x10a3002f), ONE(0x20910635)}
+    ONE(0x10310024), ONE(0x10310026), RATES, ONE(0x10a3002f), ONE(0x20910635), NMEA}
 static const ubx_setting_t x20_low_gain[] = X20(1), x20_normal_gain[] = X20(0);
 #undef X20
 static const ubx_setting_t max_settings[] = {ONE(0x10740001),
-    {5, {{0x1031000d, 0}, {0x1031000f, 1}, {0x10310018, 1}, {0x10310025, 1}, {0x10310022, 1}}}, RATES};
+    {5, {{0x1031000d, 0}, {0x1031000f, 1}, {0x10310018, 1}, {0x10310025, 1}, {0x10310022, 1}}}, RATES, NMEA};
 #undef RATES
+#undef NMEA
 #undef ONE
 _Static_assert(sizeof x20_low_gain == sizeof x20_normal_gain, "the X20's two lists differ only in the LNA values");
 size_t ubx_settings(const char *module, bool lna_low_gain, const ubx_setting_t **settings)
@@ -104,8 +118,19 @@ size_t ubx_settings(const char *module, bool lna_low_gain, const ubx_setting_t *
         *settings = max_settings;
         return sizeof max_settings / sizeof max_settings[0];
     }
+    if (module && !strcmp(module, "NEO-M9N")) {
+        *settings = neo_settings;
+        return sizeof neo_settings / sizeof neo_settings[0];
+    }
     *settings = shared_settings;
     return sizeof shared_settings / sizeof shared_settings[0];
+}
+ubx_setting_t ubx_setting_as_set(const ubx_setting_t *setting, bool nmea_allowed)
+{
+    ubx_setting_t as_set = *setting;
+    for (unsigned i = 0; i < as_set.count && i < UBX_SETTING_ITEMS; i++)
+        if (as_set.item[i].key == UBX_KEY_UART1_OUT_NMEA) as_set.item[i].value = nmea_allowed;
+    return as_set;
 }
 size_t ubx_encode_setting(uint8_t out[UBX_SETTING_MAX], const ubx_setting_t *setting)
 {
@@ -193,6 +218,7 @@ const char *ubx_key_name(uint32_t key)
 {
     switch (key) {
     case 0x10740001: return "CFG-UART1OUTPROT-UBX";
+    case UBX_KEY_UART1_OUT_NMEA: return "CFG-UART1OUTPROT-NMEA";
     case 0x20910232: return "CFG-MSGOUT-UBX_RXM_SFRBX_UART1";
     case 0x2091035a: return "CFG-MSGOUT-UBX_MON_RF_UART1";
     case 0x20910016: return "CFG-MSGOUT-UBX_NAV_SAT_UART1";
@@ -214,6 +240,8 @@ const char *ubx_key_name(uint32_t key)
     case 0x10310018: return "CFG-SIGNAL-GLO_L1_ENA";
     case 0x10310025: return "CFG-SIGNAL-GLO_ENA";
     case 0x10310022: return "CFG-SIGNAL-BDS_ENA";
+    case 0x1041000d: return "CFG-ITFM-ENABLE";
+    case 0x20410010: return "CFG-ITFM-ANTSETTING";
     case UBX_KEY_UART1_BAUDRATE: return "CFG-UART1-BAUDRATE";
     }
     return NULL;

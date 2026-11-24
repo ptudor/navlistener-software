@@ -21,21 +21,47 @@ int main(void)
     assert(pkt[10] == 0x32 && pkt[11] == 2 && pkt[12] == 0x91 && pkt[13] == 0x20 && pkt[14] == 1);
     assert(ubx_set_ram(pkt, 0x40520001, 460800, 4) == 20);
     assert(pkt[14] == 0 && pkt[15] == 8 && pkt[16] == 7 && pkt[17] == 0);
-    // Settings: the shared list (NEO-M9N, and any other listed model), the ZED-X20P's with
+    // Settings: the shared list (any model without its own), the ZED-X20P's with
     // its LNA modes, QZSS and NavIC straight after UBX output and short detection and SEC-SIG
-    // last, and the MAX-M10S's with its four GNSS as one message in the same place.
-    const ubx_setting_t *shared, *x20, *max;
-    size_t count = ubx_settings("NEO-M9N", true, &shared), x20_count = ubx_settings("ZED-X20P", true, &x20),
-           max_count = ubx_settings("MAX-M10S", true, &max);
-    assert(count == 10 && x20_count == count + 5 && max_count == count + 1);
+    // last, the MAX-M10S's with its four GNSS as one message in the same place, and the
+    // NEO-M9N's with its interference monitor there too.
+    const ubx_setting_t *shared, *x20, *max, *neo;
+    size_t count = ubx_settings(NULL, true, &shared), x20_count = ubx_settings("ZED-X20P", true, &x20),
+           max_count = ubx_settings("MAX-M10S", true, &max), neo_count = ubx_settings("NEO-M9N", true, &neo);
+    assert(count == 11 && x20_count == count + 5 && max_count == count + 1 && neo_count == count + 2);
     const uint32_t rates[] = {0x20910232, 0x2091035a, 0x20910016, 0x20910007, 0x2091001b, 0x2091017e,
                               0x20910346, 0x20910066, 0x20910160};
+    // Every list ends by turning NMEA output off; a unit that allows NMEA gets the key on
+    // instead, and no other setting changes with that choice.
+    const ubx_setting_t *const every[] = {shared, x20, max, neo};
+    const size_t every_count[] = {count, x20_count, max_count, neo_count};
+    for (unsigned l = 0; l < 4; l++) {
+        const ubx_setting_t *last = &every[l][every_count[l] - 1];
+        assert(last->count == 1 && last->item[0].key == UBX_KEY_UART1_OUT_NMEA && last->item[0].value == 0);
+        assert(!ubx_setting_resets_gnss(last) && !ubx_setting_needs_restart(last));
+        for (size_t i = 0; i < every_count[l]; i++) {
+            const ubx_setting_t off = ubx_setting_as_set(&every[l][i], false), on = ubx_setting_as_set(&every[l][i], true);
+            assert(!memcmp(&off, &every[l][i], sizeof off) && on.count == off.count);
+            for (unsigned k = 0; k < on.count; k++) {
+                assert(on.item[k].key == off.item[k].key);
+                assert(on.item[k].value == (i == every_count[l] - 1 ? 1 : off.item[k].value));
+            }
+            for (unsigned k = 0; k < off.count; k++)
+                assert((off.item[k].key == UBX_KEY_UART1_OUT_NMEA) == (i == every_count[l] - 1));
+        }
+    }
+    assert(!strcmp(ubx_key_name(UBX_KEY_UART1_OUT_NMEA), "CFG-UART1OUTPROT-NMEA"));
+    count--; // the checks below walk UBX output and the rates, which the shared list is but for its last setting
     for (size_t i = 0; i < count; i++) {
         const uint32_t want = i ? rates[i - 1] : 0x10740001;
         assert(shared[i].count == 1 && shared[i].item[0].key == want && shared[i].item[0].value == 1);
         assert(x20[i ? i + 3 : 0].count == 1 && x20[i ? i + 3 : 0].item[0].key == want);
         assert(max[i ? i + 1 : 0].count == 1 && max[i ? i + 1 : 0].item[0].key == want);
+        assert(neo[i ? i + 2 : 0].count == 1 && neo[i ? i + 2 : 0].item[0].key == want && neo[i ? i + 2 : 0].item[0].value == 1);
     }
+    // The NEO-M9N's monitor: an active antenna (2), then on, each a setting of its own.
+    assert(neo[1].count == 1 && neo[1].item[0].key == 0x20410010 && neo[1].item[0].value == 2);
+    assert(neo[2].count == 1 && neo[2].item[0].key == 0x1041000d && neo[2].item[0].value == 1);
     const ubx_setting_t *lna = &x20[1];
     assert(lna->count == 3 && lna->item[0].key == 0x10a3006a && lna->item[1].key == 0x10a3006b);
     assert(lna->item[2].key == 0x10a3006c);
@@ -51,7 +77,7 @@ int main(void)
             assert(x20_normal[i].item[k].value == (i == 1 ? 0 : x20[i].item[k].value));
         }
     }
-    assert(ubx_settings("NEO-M9N", false, &same) == count && same == shared);
+    assert(ubx_settings("NEO-M9N", false, &same) == neo_count && same == neo);
     assert(ubx_settings("MAX-M10S", false, &same) == max_count && same == max);
     assert(x20[2].item[0].key == 0x10310024 && x20[3].item[0].key == 0x10310026);
     assert(x20[count + 3].item[0].key == 0x10a3002f && x20[count + 4].item[0].key == 0x20910635);
@@ -63,12 +89,13 @@ int main(void)
     // Only the signal settings reset the GNSS subsystem, and each precedes every message rate.
     for (size_t i = 0; i < x20_count; i++) assert(ubx_setting_resets_gnss(&x20[i]) == (i == 2 || i == 3));
     for (size_t i = 0; i < max_count; i++) assert(ubx_setting_resets_gnss(&max[i]) == (i == 1));
-    for (size_t i = 0; i < count; i++) assert(!ubx_setting_resets_gnss(&shared[i]));
+    for (size_t i = 0; i <= count; i++) assert(!ubx_setting_resets_gnss(&shared[i]));
+    for (size_t i = 0; i < neo_count; i++) assert(!ubx_setting_resets_gnss(&neo[i]) && !ubx_setting_needs_restart(&neo[i]));
     // Only the LNA modes wait for a restart of the GNSS subsystem, and they too precede the rates.
     for (size_t i = 0; i < x20_count; i++) assert(ubx_setting_needs_restart(&x20[i]) == (i == 1));
     for (size_t i = 0; i < x20_count; i++) assert(ubx_setting_needs_restart(&x20_normal[i]) == (i == 1));
     for (size_t i = 0; i < max_count; i++) assert(!ubx_setting_needs_restart(&max[i]));
-    for (size_t i = 0; i < count; i++) assert(!ubx_setting_needs_restart(&shared[i]));
+    for (size_t i = 0; i <= count; i++) assert(!ubx_setting_needs_restart(&shared[i]));
     // The poll that reads them: CFG-VALGET version 0, the RAM layer, from the first result.
     uint8_t ask[UBX_SETTING_POLL_MAX];
     const uint8_t asked[] = {0xb5, 0x62, 0x06, 0x8b, 16, 0, 0, 0, 0, 0,
@@ -121,13 +148,14 @@ int main(void)
     assert(ubx_restart_gnss(pkt) == sizeof restart && !memcmp(pkt, restart, sizeof restart));
     assert(!ubx_key_resets_gnss(UBX_KEY_UART1_BAUDRATE) && ubx_key_resets_gnss(0x1031001f));
     const ubx_setting_t *other;
-    assert(ubx_settings(NULL, true, &other) == count && other == shared);
-    assert(ubx_settings("ZED-X20", true, &other) == count && ubx_settings("MAX-M10S ", true, &other) == count);
+    assert(ubx_settings("NEO-M8N", true, &other) == count + 1 && other == shared);
+    assert(ubx_settings("ZED-X20", true, &other) == count + 1 && ubx_settings("MAX-M10S ", true, &other) == count + 1);
+    assert(ubx_settings("NEO-M9", true, &other) == count + 1 && ubx_settings("NEO-M9N ", true, &other) == count + 1);
     // Every key the firmware sets has its interface-description name, each a different one.
     const char *names[64]; size_t named = 0;
-    const ubx_setting_t *lists[] = {x20, max};
-    const size_t counts[] = {x20_count, max_count};
-    for (unsigned l = 0; l < 2; l++)
+    const ubx_setting_t *lists[] = {x20, max, neo};
+    const size_t counts[] = {x20_count, max_count, neo_count};
+    for (unsigned l = 0; l < 3; l++)
         for (size_t i = 0; i < counts[l]; i++)
             for (unsigned k = 0; k < lists[l][i].count; k++) {
                 const char *name = ubx_key_name(lists[l][i].item[k].key);
@@ -136,7 +164,8 @@ int main(void)
                 for (size_t j = 0; j < named; j++) seen |= !strcmp(names[j], name);
                 if (!seen) names[named++] = name;
             }
-    assert(named == x20_count + 2 + 5); // the X20's 17, three of them in one setting, and the MAX's five signal keys
+    // The X20's 18, three of them in one setting, the MAX's five signal keys and the NEO's two monitor keys.
+    assert(named == x20_count + 2 + 5 + 2);
     // A one-item setting encodes as ubx_set_ram does; five items in one message.
     uint8_t one[UBX_SETTING_MAX], single[20];
     assert(ubx_encode_setting(one, &x20[2]) == 17 && ubx_set_ram(single, 0x10310024, 1, 1) == 17);

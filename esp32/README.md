@@ -236,7 +236,26 @@ run beside B1C or GLONASS L1OF (integration manual 2.1.3), and the receiver reje
 combination, so one message turns B1I off and B1C, GLONASS L1, GLONASS and BeiDou on: valid
 from either default, and checked and applied whole. It is logged as one `RAM key` line
 naming all five. QZSS and SBAS stay on, as by default. The NEO-M9N enables every system it
-has by default and gets no signal setting.
+has by default and gets no signal setting. It gets two keys for its jamming and
+interference monitor, straight after UBX output: `CFG-ITFM-ANTSETTING` to active (logged
+`CFG-ITFM-ANTSETTING=2`), for the amplified antenna every NEO board feeds, and
+`CFG-ITFM-ENABLE`. The monitor is off by default, and MON-RF's jamming state then reads
+unknown. Switched on, it compares the spectrum with the one it measured at its first good
+fix, with the receiver's own thresholds of 3 dB broadband and 15 dB CW, and reports OK,
+warning or critical from that fix on (integration manual UBX-19014286, 3.14.2.1); before
+that fix, and with no antenna, the state stays unknown.
+Every list ends with `CFG-UART1OUTPROT-NMEA`. A u-blox receiver sends NMEA sentences
+beside UBX by default, and the observer uses none of them: in one comparison on a NEO-M9N
+the line carried about 400 bytes a second without them and about 1,300 with them. The
+firmware turns them off unless the unit is set to allow them, for an installation that
+needs the sentences on that line. It is a per-unit setting, kept in the `nvf_rx` NVS
+namespace beside the LNA mode: `rf nmea` on the USB console answers `NVF-RF-NMEA
+{"setting":"off","sentences":156}`, the choice and the sentences counted since the start,
+and `rf nmea on` or `rf nmea off` saves the choice and sends the receiver its settings
+again at once. The key is logged `CFG-UART1OUTPROT-NMEA=0`, and without the `=0` on a unit
+that allows NMEA; the `NMEA=` count in the ten-second `UART1` line stops rising once it is
+off. It is the last setting, so until everything else is set the sentences still show a
+live receiver.
 Receiver flash and battery-backed configuration are not written. Any other model is
 observed without automatic configuration. The shared keys have the same IDs in the
 [M9 SPG 4.04](https://content.u-blox.com/sites/default/files/u-blox-M9-SPG-4.04_InterfaceDescription_UBX-21022436.pdf),
@@ -271,6 +290,12 @@ power because the X20 clears its event history on restart. Each `RF evidence=` l
 holds the same private record an enrolled observer sends to the collector. To decode
 a saved console log into newline-delimited JSON, run `go run ./cmd/rfsurvey < console.log`
 from the `go` directory. [Fields, units and interpretation](../docs/OBSERVER-TELEMETRY.md#x20-rf-evidence)
+
+A NEO-M9N answers `rf survey`, and the same poll once a minute, with the spectrum alone:
+one RF path centred on 1583.4 MHz, 128 MHz wide in 500 kHz bins, with the gain of its
+amplifier in the `MON-SPAN:` line. It has none of the X20's security messages; its jamming
+state is MON-RF's, from the monitor the firmware turns on. Any other receiver answers
+`NVF-RF-SURVEY requires a ZED-X20P or a NEO-M9N`.
 
 When a customer asks what caused a warning, compare surveys with the connected
 antenna at its original position, at a second position and back at the original.
@@ -403,6 +428,22 @@ When a ZED-X20P warns of jamming, read the AGC of every block first (`rf lna`, o
 points at interference, while a warning with other blocks well above the floor is about
 what the antenna hears
 ([Isolate an X20 jamming warning](../docs/OBSERVER-TELEMETRY.md#isolate-an-x20-jamming-warning)).
+
+### The NEO-M9N's antenna gain
+
+The NEO-M9N has no such setting: its interface description lists no LNA mode (UBX-21022436,
+5.9.4), and its data sheet allows at most 30 dB of gain ahead of `RF_IN` (UBX-19014285,
+Table 11). An antenna whose amplifier, less its cable, brings more than that is outside
+the receiver's operating conditions, and nothing in the firmware can make room for it.
+
+On one NEO board the AGC read 64 % with nothing connected, 43 % with an active antenna
+whose amplifier is given as 26 to 30 dB on 3 m of RG-174 (a PGA of 30 dB in the
+`MON-SPAN:` line), and 9 % with a survey antenna whose amplifier is given as 38 ± 2 dB; an
+ANN-MB2 on another board read 21 %. With the 38 dB antenna the receiver still held a fix
+through 58 minutes at a median C/N0 of 34 dB-Hz, with the AGC at 9 % the whole time. The
+antennas did not lie in one place for these readings, and
+what an antenna hears where it lies moves the AGC as well, so they order the antennas only
+roughly.
 Neither the PGA nor a MON-SPAN spectrum includes the internal LNA's gain (interface
 description UBXDOC-304424225-19967, 3.14.8), so a survey taken in normal gain is not
 comparable in level with one taken in low gain: note the mode with a survey. A change of

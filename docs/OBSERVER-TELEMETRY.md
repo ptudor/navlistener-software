@@ -541,7 +541,7 @@ offsets below are from the start of the telemetry body. Byte 0 is 2.
 |---|---|---|
 | 2 or 3 | SEC-SIG of that version | Byte 2 contains the native detector enable and state bits. Byte 3 counts assessed centers. From offset 4, each little-endian U4 carries kHz in bits 0–23 and the receiver's jamming flag in bit 24. A missing center has no assessment. |
 | 0x10 | SEC-SIGLOG | From offset 2, the complete version 1 receiver payload, including the event count and up to 16 events. Detection 4 means jamming, with event 0 for onset and 1 for clearance. Subtract the reported age in seconds from the sample time. Age 0xffffffff means over 45 days. A receiver restart clears the log. |
-| 0x31 | MON-SPAN | Bytes 2 and 3 give the zero-based RF path and total path count. One native 272-byte block follows, including 256 bins in quarter-dB steps, span, resolution and center in Hz, and programmable gain in dB. All paths from one sweep have the same sample timestamp. |
+| 0x31 | MON-SPAN | Bytes 2 and 3 give the zero-based RF path and total path count. One native 272-byte block follows, including 256 bins in quarter-dB steps, span, resolution and center in Hz, and programmable gain in dB. All paths from one sweep have the same sample timestamp. A ZED-X20P has three paths; a NEO-M9N sends this record alone, for its one path (centre 1583.4 MHz, span 128 MHz). |
 | 0x51 | CFG-VALGET | Byte 2 gives the active RAM value of `CFG-SEC-JAMDET_SENSITIVITY_HI` (0 or 1). The observer reads this value. High sensitivity trades additional detections for a higher false-alarm rate. |
 
 The ESP32 sends a fresh SEC-SIG assessment when its contents change and every

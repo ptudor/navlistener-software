@@ -1,5 +1,25 @@
 # Unreleased
 
+- A NEO observer reports a jamming state. The NEO-M9N's jamming and interference monitor is
+  off by default, and MON-RF then says `unknown`, as every NEO did. The firmware now sets
+  `CFG-ITFM-ANTSETTING` to an active antenna and `CFG-ITFM-ENABLE` in the receiver's RAM,
+  with the receiver's own thresholds. On one board the receiver acknowledged both and the
+  state read `OK` from its first fix on, about a minute after a restart; before a fix, and
+  with no antenna, it stays `unknown`. No interference was present to show a warning.
+- `rf survey` and the once-a-minute spectrum work on a NEO-M9N, which answers with one RF
+  path (centre 1583.4 MHz, 128 MHz wide) and the gain of its amplifier. That gain is the
+  reading that says how hard an antenna drives the receiver: the NEO-M9N takes at most 30 dB
+  ahead of `RF_IN` and has no internal gain setting (`esp32/README.md`, The NEO-M9N's
+  antenna gain).
+- A u-blox receiver's NMEA output is turned off, unless the unit is set to allow it. The
+  observer uses only UBX, and the sentences were most of the bytes on the receiver's line.
+  `rf nmea` on the USB console reports the unit's choice and the sentences counted, and
+  `rf nmea on` or `rf nmea off` saves it in the `nvf_rx` NVS namespace and applies it at
+  once. Checked on a NEO-M9N: the count stopped, rose again with `on`, and stopped with
+  `off`. The ZED-X20P's and the MAX-M10S's lists carry the same key and have not been run.
+- The log no longer warns `no UART bytes observed; check GNSS power` at every start. The
+  first status report comes as the receiver task begins, a tenth of a second before a
+  healthy receiver's first bytes; the warning now waits five seconds.
 - A NEO observer's manifest names its barometer exactly. The board's U2 is a BMP388 in the
   BOM and a BMP384 on the first-article lot; the two data sheets give one register map,
   chip ID, trimming table and compensation formula, so the driver is unchanged and only the
