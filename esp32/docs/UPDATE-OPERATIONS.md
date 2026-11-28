@@ -261,6 +261,18 @@ renew the targets or releases role, and include every expired role in the same
 `ROLES`. Everything else refuses until the renewal is published. An expired
 role only stops updates; renewing late harms no device.
 
+### Preparing firmware signing keys on removable media
+
+The open and trusted tracks both verify signed firmware and signed update metadata. An open GPS board permits an attended USB reflash. A trusted board also enforces the approved firmware keys in hardware at boot. Track selection is independent of access to downloads and the visibility of observations.
+
+Generate three independent RSA-3072 key pairs for each track. Record their roles as **active**, **rotation**, and **recovery**. Use a distinct set for the other track. The Factory CA appliance has its own firmware key, and its onboard CA keys issue device certificates. Keep those keys separate from both GPS firmware sets.
+
+1. Mount an encrypted volume for the private keys. On a FAT-formatted removable drive, an AES-256 disk image with a filesystem that supports Unix permissions works. Set `umask 077`. Generate each private key as an encrypted PKCS#8 PEM using the OpenSSL commands below, with a unique filename for each track and slot. The file adapter also checks the PEM encryption and file permissions when the volume is unlocked.
+2. Export each public PEM and record its track, slot, and Secure Boot key ID. From the software checkout, run `"$RELEASE_PYTHON" tools/releases/release.py signer-entry --firmware --public-key "$PUBLIC_PEM"`. The identifier hashes the ESP Secure Boot public-key representation. A SHA-256 checksum of the PEM file serves a different purpose. Compare all six IDs for uniqueness and keep the public record apart from the private vault.
+3. Close the encrypted image before copying it. Compare the closed primary and backup files byte for byte. To verify recovery, unlock the backup, derive a public key from each recovered private key, and compare its signer ID with the independent record. Keep the unlock material available to the custodian. Two files on one card share a failure point, so keep a verified copy on separate physical media for production recovery.
+
+The firmware signer authenticates an executable. Publishing an update also uses the track’s TUF metadata signers. Enrollment of the GPS device’s own certificate is a separate commissioning step.
+
 ### Bringing up the open track
 
 The open track needs its own complete key set: fourteen P-256 metadata keys
