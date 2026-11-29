@@ -865,16 +865,22 @@ func (p *PushServer) authorize(ctx context.Context, conn net.Conn, token, statio
 	if err != nil {
 		return identity.ObserverContext{}, false, err
 	}
-	if resolved.IssuerSPKI != "" && resolved.IssuerSPKI != issuer {
-		return identity.ObserverContext{}, false, errors.New("issuer differs from enrolled credential")
-	}
-	resolved.IssuerSPKI = issuer
 	if err := matchPeerIdentity(state.PeerCertificates, resolved.ObserverID); err != nil {
 		return identity.ObserverContext{}, false, err
 	}
 	leaf := state.PeerCertificates[0]
+	if !currentClientChain(state.VerifiedChains, time.Now()) {
+		return identity.ObserverContext{}, false, errors.New("client certificate chain is outside its validity period")
+	}
 	fingerprintBytes := sha256.Sum256(leaf.Raw)
 	actualFingerprint := hex.EncodeToString(fingerprintBytes[:])
+	if resolved.AlternateCredentialFingerprint != "" && !resolved.SelectCredential(issuer, actualFingerprint) {
+		return identity.ObserverContext{}, false, errors.New("client certificate does not match either enrolled issuer and leaf fingerprint")
+	}
+	if resolved.IssuerSPKI != "" && resolved.IssuerSPKI != issuer {
+		return identity.ObserverContext{}, false, errors.New("issuer differs from enrolled credential")
+	}
+	resolved.IssuerSPKI = issuer
 	expectedFingerprint := resolved.CredentialFingerprint
 	if (resolved.CredentialTier == identity.CredentialSoftwareMTLS ||
 		resolved.CredentialTier == identity.CredentialHardwareMTLS) && expectedFingerprint == "" {
@@ -895,6 +901,23 @@ func (p *PushServer) authorize(ctx context.Context, conn net.Conn, token, statio
 	}
 	resolved, err = resolved.Normalize()
 	return resolved, err == nil, err
+}
+
+// A long-lived TLS session retains the chains verified at its initial handshake.
+// At least one entire path must still be valid on each authorization recheck.
+func currentClientChain(chains [][]*x509.Certificate, now time.Time) bool {
+paths:
+	for _, chain := range chains {
+		for _, cert := range chain {
+			if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+				continue paths
+			}
+		}
+		if len(chain) >= 2 {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *PushServer) enqueueScopeRevocation(ctx context.Context, previous identity.ObserverContext) bool {

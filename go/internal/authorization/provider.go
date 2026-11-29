@@ -189,7 +189,7 @@ func (p *Provider) VerifyContracts(ctx context.Context, observer, read bool) err
 	   collection_ids, feed_grants, declared_capabilities, credential_tier,
        credential_fingerprint, attestation_tier, aggregate_use, station_metadata,
        event_visibility, raw_export, federation_peers, publish_signals,
-       policy_revision, enabled
+       policy_revision, enabled, alternate_issuer_spki, alternate_credential_fingerprint
   FROM ` + observerAuthorizationView + ` LIMIT 0`
 		rows, err := p.pool.Query(ctx, query)
 		if err != nil {
@@ -523,7 +523,7 @@ func (p *Provider) lookupObserverDatabase(ctx context.Context, tokenSHA256, stat
 	   collection_ids, feed_grants, declared_capabilities,
 	   credential_tier, credential_fingerprint, attestation_tier,
        aggregate_use, station_metadata, event_visibility, raw_export,
-       federation_peers, publish_signals, policy_revision
+       federation_peers, publish_signals, policy_revision, alternate_issuer_spki, alternate_credential_fingerprint
   FROM ` + observerAuthorizationView + `
  WHERE token_sha256 = $1 AND observer_id = $2 AND $3 = ANY(feed_grants) AND enabled`
 	rows, err := p.pool.Query(ctx, query, tokenSHA256, station, feed)
@@ -551,6 +551,7 @@ func (p *Provider) lookupObserverDatabase(ctx context.Context, tokenSHA256, stat
 			&resolved.Publication.AggregateUse, &resolved.Publication.StationMetadata,
 			&resolved.Publication.EventVisibility, &resolved.Publication.RawExport,
 			&resolved.Publication.FederationPeers, &publishSignals, &resolved.Publication.Revision,
+			&resolved.AlternateIssuerSPKI, &resolved.AlternateCredentialFingerprint,
 		); err != nil {
 			return identity.ObserverContext{}, false, err
 		}

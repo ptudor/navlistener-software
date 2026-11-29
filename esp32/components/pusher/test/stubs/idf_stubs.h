@@ -6,6 +6,7 @@
 #include <sys/types.h>
 #include <sys/select.h>
 #define ESP_OK 0
+#define ESP_FAIL -1
 #define pdPASS 1
 #define pdTRUE 1
 #define pdMS_TO_TICKS(n) (n)
@@ -22,7 +23,10 @@ typedef void *esp_tls_error_handle_t;
 #define ESP_ERR_ESP_TLS_CANNOT_CREATE_SOCKET 0x8002
 #define ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT 0x8006
 static inline int esp_tls_get_error_handle(void *tls,esp_tls_error_handle_t *h){*h=tls;return 0;}
-static inline int esp_tls_get_and_clear_last_error(esp_tls_error_handle_t h,int *code,int *flags){(void)h;*code=0;*flags=0;return 0x8004;}
+#ifndef TEST_TLS_LAST_ERROR
+#define TEST_TLS_LAST_ERROR 0x8004
+#endif
+static inline int esp_tls_get_and_clear_last_error(esp_tls_error_handle_t h,int *code,int *flags){(void)h;*code=0;*flags=0;return TEST_TLS_LAST_ERROR;}
 typedef int TickType_t;
 typedef int SemaphoreHandle_t;
 typedef struct {int dummy;} esp_tls_t;

@@ -5,16 +5,18 @@
 // carries them itself; what each one can do to a unit in the field is bounded in the doc.
 //
 //   commission report                       print NVF-COMMISSION-REPORT {json}
+//   commission csr                          print the slot-0 CSR in PEM
+//   commission credentials <leaf> [<alternate>]   store base64 DER client certificates
 //   commission keygen                       IRREVERSIBLE: make the microcontroller key, then seal
 //   commission install <base64 record>      store the manufacturer-signed record
 //   commission restore <base64 ds context> <base64 public key>
 //   commission seal                         IRREVERSIBLE: the seal alone, if keygen could not finish it
 //   oled status | rotate <0|180> | off | on | dump [page]   the status display (observer_oled.h)
 //
-// Every command answers with exactly one NVF-COMMISSION-... line, written with printf so it
-// is independent of the log level and easy to pick out of a captured console log.
+// The reply marker is independent of the log level. The CSR follows its marker as PEM.
 
 #include "commission.h"
+#include "observer_tls.h"
 #include "sdkconfig.h"
 
 #ifndef CONFIG_NVF_COMMISSION_CONSOLE
@@ -327,11 +329,30 @@ static void run(char *line)
     if (argument) *argument++ = 0;
     const char *reason = NULL;
     if (!strcmp(command, "report") && !argument) report();
+    else if ((!strcmp(command, "csr") && !argument) || (!strcmp(command, "credentials") && argument)) {
+        observer_board_identity_t board = {0};
+        observer_board_identity(&board);
+        if (!board.board_valid || !board.atecc_valid) {
+            puts("NVF-COMMISSION-ERROR live board ID or ATECC unavailable");
+            return;
+        }
+        char station[NVF_BOARD_OBSERVER_SIZE];
+        nvf_commission_observer_id(board.board_uid, station);
+        if (argument) {
+            puts(observer_tls_install(station, argument) ? "NVF-COMMISSION-OK credentials" :
+                "NVF-COMMISSION-ERROR invalid client credentials or storage unavailable");
+        } else {
+            char *pem = malloc(1024);
+            if (pem && observer_tls_csr(station, pem, 1024)) printf("NVF-COMMISSION-CSR\n%s", pem);
+            else puts("NVF-COMMISSION-ERROR slot-0 CSR unavailable");
+            free(pem);
+        }
+    }
     else if (!strcmp(command, "keygen") && !argument) keygen();
     else if (!strcmp(command, "seal") && !argument) { esp_err_t err = nvf_mcu_identity_seal(&reason); answer("seal", err, reason); }
     else if (!strcmp(command, "install") && argument) install(argument);
     else if (!strcmp(command, "restore") && argument) restore(argument);
-    else puts("NVF-COMMISSION-ERROR usage: commission report | keygen | install <record> | restore <context> <key> | seal");
+    else puts("NVF-COMMISSION-ERROR usage: commission report | csr | credentials <DER-base64> [<DER-base64>] | keygen | install <record> | restore <context> <key> | seal");
 }
 
 static void console_task(void *arg)

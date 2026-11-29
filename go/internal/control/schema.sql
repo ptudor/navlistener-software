@@ -142,6 +142,10 @@ CREATE TABLE IF NOT EXISTS navl_enrollments (
     created_at timestamptz NOT NULL DEFAULT now(), revoked_at timestamptz
 );
 CREATE UNIQUE INDEX IF NOT EXISTS navl_current_enrollment ON navl_enrollments(observer_id) WHERE active;
+ALTER TABLE navl_enrollments ADD COLUMN IF NOT EXISTS alternate_issuer_spki text NOT NULL DEFAULT '';
+ALTER TABLE navl_enrollments ADD COLUMN IF NOT EXISTS alternate_credential_fingerprint text NOT NULL DEFAULT '';
+ALTER TABLE navl_enrollments ADD COLUMN IF NOT EXISTS alternate_certificate_pem text NOT NULL DEFAULT '';
+ALTER TABLE navl_enrollments ADD COLUMN IF NOT EXISTS alternate_certificate_expires timestamptz;
 CREATE TABLE IF NOT EXISTS navl_service_events (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     observer_id text NOT NULL, enrollment_id text NOT NULL,
@@ -167,18 +171,23 @@ SELECT token_sha256,principal_id,audience_grants,revision,enabled FROM navl_read
 CREATE OR REPLACE VIEW navlistener_observer_authorization_v3 AS
 SELECT e.token_sha256, e.observer_id, e.organization_id, e.id AS enrollment_id,
  e.collector_instance_id, e.operational_authority_id, e.manufacturer_authority_id,
- e.issuer_spki, e.snapshot->>'CoreSignerSPKI' AS core_signer_spki,
+ CASE WHEN e.certificate_expires <= now() THEN e.alternate_issuer_spki ELSE e.issuer_spki END AS issuer_spki,
+ e.snapshot->>'CoreSignerSPKI' AS core_signer_spki,
  e.snapshot->>'CoreAttestationFingerprint' AS core_attestation_fingerprint,
  (e.snapshot->>'HardwareProduct')::integer AS hardware_product,
  (e.snapshot->>'HardwareRevision')::integer AS hardware_revision,
  e.collection_ids, e.feed_grants, e.declared_capabilities,
- e.credential_tier, e.credential_fingerprint, e.attestation_tier,
+ e.credential_tier, CASE WHEN e.certificate_expires <= now() THEN e.alternate_credential_fingerprint ELSE e.credential_fingerprint END AS credential_fingerprint, e.attestation_tier,
  e.aggregate_use, e.station_metadata, e.event_visibility, e.raw_export,
- e.federation_peers, e.publish_signals, e.policy_revision, true AS enabled
+ e.federation_peers, e.publish_signals, e.policy_revision, true AS enabled,
+ CASE WHEN e.certificate_expires > now() AND e.alternate_certificate_expires > now()
+      THEN e.alternate_issuer_spki ELSE '' END AS alternate_issuer_spki,
+ CASE WHEN e.certificate_expires > now() AND e.alternate_certificate_expires > now()
+      THEN e.alternate_credential_fingerprint ELSE '' END AS alternate_credential_fingerprint
 FROM navl_enrollments e
 JOIN navl_authorities o ON o.kind='operational' AND o.id=e.operational_authority_id AND o.enabled
 LEFT JOIN navl_authorities m ON m.kind='manufacturer' AND m.id=e.manufacturer_authority_id
-WHERE e.active AND (e.certificate_expires IS NULL OR e.certificate_expires > now())
+WHERE e.active AND (e.certificate_expires IS NULL OR e.certificate_expires > now() OR e.alternate_certificate_expires > now())
  AND (e.manufacturer_authority_id IS NULL OR (m.enabled AND EXISTS (
  SELECT 1 FROM navl_authority_pairings p WHERE p.operational_authority_id=e.operational_authority_id
  AND p.manufacturer_authority_id=e.manufacturer_authority_id)));

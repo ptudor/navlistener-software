@@ -71,4 +71,7 @@ void observer_board_view(observer_board_view_t *out);
 // The last 32 bits of the board's serial, as the panel's identity sweep shows them. False
 // when the identity was not read.
 bool observer_board_serial(uint32_t *last);
+// Existing locked observer slot 0. The public-key operation never generates a key.
+bool observer_tls_public_key(uint8_t point[64]);
+bool observer_tls_sign_digest(const uint8_t digest[32], uint8_t signature[64]);
 #endif

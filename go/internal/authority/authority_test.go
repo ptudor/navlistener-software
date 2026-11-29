@@ -65,6 +65,31 @@ func TestExactIssuingKeysAndPairings(t *testing.T) {
 	}
 }
 
+func TestRestartWithExpiredIssuerAndValidAlternate(t *testing.T) {
+	p := testauthority.New(t, "local")
+	// The original issuer expires in 12 hours. The second lasts 24 hours.
+	at := p.Issuers[0].NotAfter.Add(time.Hour)
+	if _, err := authority.New([]authority.Operational{p.Config}, nil, at); err == nil {
+		t.Fatal("enabled certificate authority with only expired credentials was accepted")
+	}
+	second, signer := p.AddIssuer(t, "second")
+	registry, err := authority.New([]authority.Operational{p.Config}, nil, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, key, _ := p.Leaf(t, "receiver")
+	template.NotBefore, template.NotAfter = at.Add(-time.Hour), at.Add(time.Hour)
+	options := x509.VerifyOptions{Roots: registry.ClientPool(), CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	valid := testauthority.Cert(t, template, second, &key.PublicKey, signer)
+	if _, err := valid.Verify(options); err != nil {
+		t.Fatal(err)
+	}
+	stale := testauthority.Cert(t, template, p.Issuers[0], &key.PublicKey, p.IssuingKey)
+	if _, err := stale.Verify(options); err == nil {
+		t.Fatal("expired issuing certificate trusted")
+	}
+}
+
 func TestAmbiguousAndDisabledAuthorities(t *testing.T) {
 	p := testauthority.New(t, "one")
 	duplicate := p.Config

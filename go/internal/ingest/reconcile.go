@@ -119,6 +119,9 @@ func (p *PushServer) reconcileOnce(ctx context.Context, r observerReconciler) {
 					current.CredentialTier = task.previous.CredentialTier
 					current.CredentialFingerprint = task.previous.CredentialFingerprint
 				}
+				if current.AlternateCredentialFingerprint != "" {
+					allowed = allowed && current.SelectCredential(task.previous.IssuerSPKI, task.previous.CredentialFingerprint)
+				}
 				if !allowed || !task.previous.AuthorizationEqual(current) {
 					withdraw <- task.admission
 					continue

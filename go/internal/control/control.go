@@ -67,6 +67,7 @@ type Request struct {
 	CommissioningRecord     string                     `json:"commissioning_record"`
 	CSRPEM                  string                     `json:"csr_pem"`
 	CertificatePEM          string                     `json:"certificate_pem"`
+	AlternateCertificatePEM string                     `json:"alternate_certificate_pem,omitempty"`
 	FeedGrants              []string                   `json:"feed_grants"`
 	CollectionIDs           []string                   `json:"collection_ids"`
 	DeclaredCapabilities    []identity.Signal          `json:"declared_capabilities"`
@@ -74,13 +75,14 @@ type Request struct {
 }
 
 type Validated struct {
-	Context            identity.ObserverContext
-	Core               []byte
-	Commission         []byte
-	Statement          commissioning.Statement
-	CertificateExpires *time.Time
-	RegistrySequence   uint64
-	RegistrySignerSPKI string
+	Context                     identity.ObserverContext
+	Core                        []byte
+	Commission                  []byte
+	Statement                   commissioning.Statement
+	CertificateExpires          *time.Time
+	AlternateCertificateExpires *time.Time
+	RegistrySequence            uint64
+	RegistrySignerSPKI          string
 }
 
 func decodeHex(value string, dst []byte) error {
@@ -217,7 +219,7 @@ func (s *Service) Validate(r Request) (Validated, error) {
 		out.Core, out.Commission, out.Statement = core[:], record[:], statement
 		c.CommissioningSignerSPKI = keys.SignerFingerprint(record.KeyID())
 	}
-	if (r.CSRPEM == "") != (r.CertificatePEM == "") {
+	if (r.CSRPEM == "") != (r.CertificatePEM == "") || (r.AlternateCertificatePEM != "" && r.CertificatePEM == "") {
 		return out, invalid("CSR and issued certificate must be supplied together")
 	}
 	if r.CertificatePEM != "" {
@@ -238,31 +240,46 @@ func (s *Service) Validate(r Request) (Validated, error) {
 				return out, invalid("hardware operational key must be ECDSA P-256")
 			}
 		}
-		certBlock, rest := pem.Decode([]byte(r.CertificatePEM))
-		if certBlock == nil || certBlock.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
-			return out, invalid("expected one issued leaf certificate")
+		roots, now := s.Authorities.ClientPool(), s.now()
+		for i, value := range []string{r.CertificatePEM, r.AlternateCertificatePEM} {
+			if value == "" {
+				continue
+			}
+			data := bytes.TrimSpace([]byte(value))
+			block, tail := pem.Decode(data)
+			if !bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) || bytes.Count(data, []byte("-----BEGIN")) != 1 || block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(tail)) != 0 {
+				return out, invalid("expected one issued leaf certificate per credential")
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return out, invalid("certificate: %v", err)
+			}
+			if !bytes.Equal(cert.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) || cert.IsCA || cert.KeyUsage != x509.KeyUsageDigitalSignature || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(cert.UnknownExtKeyUsage) != 0 || len(cert.DNSNames) != 1 || cert.DNSNames[0] != r.ObserverID || len(cert.IPAddresses)+len(cert.EmailAddresses)+len(cert.URIs) != 0 {
+				return out, invalid("leaf does not bind the requested key and sole observer DNS SAN")
+			}
+			chains, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+			if err != nil {
+				return out, invalid("%v", err)
+			}
+			pin, err := s.Authorities.MatchIssuer(chains, r.OperationalAuthorityID)
+			if err != nil {
+				return out, invalid("%v", err)
+			}
+			if i == 0 {
+				c.IssuerSPKI, c.CredentialFingerprint = pin, authority.Fingerprint(cert.Raw)
+				out.CertificateExpires = &cert.NotAfter
+			} else {
+				if pin == c.IssuerSPKI {
+					return out, invalid("alternate certificate requires a distinct registered issuing key")
+				}
+				c.AlternateIssuerSPKI, c.AlternateCredentialFingerprint = pin, authority.Fingerprint(cert.Raw)
+				out.AlternateCertificateExpires = &cert.NotAfter
+			}
 		}
-		cert, err := x509.ParseCertificate(certBlock.Bytes)
-		if err != nil {
-			return out, invalid("certificate: %v", err)
-		}
-		if !bytes.Equal(cert.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) || cert.IsCA || cert.KeyUsage != x509.KeyUsageDigitalSignature || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(cert.UnknownExtKeyUsage) != 0 || len(cert.DNSNames) != 1 || cert.DNSNames[0] != r.ObserverID || len(cert.IPAddresses)+len(cert.EmailAddresses)+len(cert.URIs) != 0 {
-			return out, invalid("leaf does not bind the requested key and sole observer DNS SAN")
-		}
-		chains, err := cert.Verify(x509.VerifyOptions{Roots: s.Authorities.ClientPool(), CurrentTime: s.now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
-		if err != nil {
-			return out, invalid("%v", err)
-		}
-		c.IssuerSPKI, err = s.Authorities.MatchIssuer(chains, r.OperationalAuthorityID)
-		if err != nil {
-			return out, invalid("%v", err)
-		}
-		c.CredentialFingerprint = authority.Fingerprint(cert.Raw)
 		c.CredentialTier = identity.CredentialSoftwareMTLS
 		if c.ManufacturerAuthorityID != "" {
 			c.CredentialTier = identity.CredentialHardwareMTLS
 		}
-		out.CertificateExpires = &cert.NotAfter
 	}
 	var err error
 	if c, err = c.Normalize(); err != nil {
@@ -369,9 +386,18 @@ func (s *Service) Enroll(ctx context.Context, operator string, r Request) (strin
 		return "", "", err
 	}
 	c := v.Context
-	_, err = tx.Exec(ctx, `INSERT INTO navl_enrollments(id,observer_id,operational_authority_id,manufacturer_authority_id,organization_id,collector_instance_id,token_sha256,issuer_spki,credential_fingerprint,credential_tier,certificate_pem,certificate_expires,attestation_tier,snapshot,feed_grants,collection_ids,declared_capabilities,aggregate_use,station_metadata,event_visibility,raw_export,federation_peers,publish_signals,policy_revision,core_record,commissioning_record,registry_sequence,registry_signer_spki)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
-		id, r.ObserverID, r.OperationalAuthorityID, nullable(r.ManufacturerAuthorityID), r.OrganizationID, r.CollectorInstanceID, hex.EncodeToString(digest[:]), c.IssuerSPKI, c.CredentialFingerprint, c.CredentialTier, r.CertificatePEM, v.CertificateExpires, c.AttestationTier, snapshot, c.FeedGrants, nonNil(c.CollectionIDs), signalStrings(c.DeclaredCapabilities), c.Publication.AggregateUse, c.Publication.StationMetadata, c.Publication.EventVisibility, c.Publication.RawExport, nonNil(c.Publication.FederationPeers), signalStrings(c.Publication.Signals), c.Publication.Revision, v.Core, v.Commission, v.RegistrySequence, v.RegistrySignerSPKI)
+	_, err = tx.Exec(ctx, `INSERT INTO navl_enrollments(
+ id,observer_id,operational_authority_id,manufacturer_authority_id,organization_id,collector_instance_id,token_sha256,
+ issuer_spki,credential_fingerprint,credential_tier,certificate_pem,certificate_expires,attestation_tier,snapshot,
+ feed_grants,collection_ids,declared_capabilities,aggregate_use,station_metadata,event_visibility,raw_export,
+ federation_peers,publish_signals,policy_revision,core_record,commissioning_record,registry_sequence,registry_signer_spki,
+ alternate_issuer_spki,alternate_credential_fingerprint,alternate_certificate_pem,alternate_certificate_expires)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)`,
+		id, r.ObserverID, r.OperationalAuthorityID, nullable(r.ManufacturerAuthorityID), r.OrganizationID, r.CollectorInstanceID, hex.EncodeToString(digest[:]),
+		c.IssuerSPKI, c.CredentialFingerprint, c.CredentialTier, r.CertificatePEM, v.CertificateExpires, c.AttestationTier, snapshot,
+		c.FeedGrants, nonNil(c.CollectionIDs), signalStrings(c.DeclaredCapabilities), c.Publication.AggregateUse, c.Publication.StationMetadata, c.Publication.EventVisibility, c.Publication.RawExport,
+		nonNil(c.Publication.FederationPeers), signalStrings(c.Publication.Signals), c.Publication.Revision, v.Core, v.Commission, v.RegistrySequence, v.RegistrySignerSPKI,
+		c.AlternateIssuerSPKI, c.AlternateCredentialFingerprint, r.AlternateCertificatePEM, v.AlternateCertificateExpires)
 	if err != nil {
 		return "", "", err
 	}

@@ -281,7 +281,9 @@ static const tls_keep_alive_cfg_t s_keep_alive_cfg = {
 // connect_collector opens TLS to host. verify, when non-NULL, is the name the certificate
 // must carry (and the SNI sent) instead of host: through the tunnel the TCP peer is an
 // address inside it, while the collector's certificate still names its public hostname.
-static esp_tls_t *connect_collector(const char *host, const char *verify)
+static unsigned preferred_certificate;
+
+static esp_tls_t *connect_collector(const char *host, const char *verify, unsigned selected, bool *can_try_other)
 {
     esp_tls_cfg_t tls_cfg = {
 .tls_version = ESP_TLS_VER_TLS_1_2, // pin (regression fix / collector floor)
@@ -315,6 +317,12 @@ static esp_tls_t *connect_collector(const char *host, const char *verify)
 #endif
     }
 
+    int count = s_cfg.prepare_client_tls ? s_cfg.prepare_client_tls(s_cfg.station, s_cfg.ca_pem, selected, &tls_cfg) : 0;
+    *can_try_other = count == 2 || count == -2;
+    if (count < 0 || (count > 0 && !s_cfg.client_tls_proved)) {
+        diagnostic(NH_TLS_FAILED, ESP_FAIL, 0);
+        return NULL;
+    }
     esp_tls_t *tls = esp_tls_init();
     if (!tls) { diagnostic(NH_TLS_FAILED,ENOMEM,0);return NULL; }
     int r = esp_tls_conn_new_sync(host, (int)strlen(host), s_cfg.port, &tls_cfg, tls);
@@ -326,7 +334,13 @@ static esp_tls_t *connect_collector(const char *host, const char *verify)
         uint8_t kind=code==ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME ? NH_DNS_FAILED :
             (code>=ESP_ERR_ESP_TLS_CANNOT_CREATE_SOCKET && code<=ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT) ? NH_TCP_FAILED : NH_TLS_FAILED;
         diagnostic(kind,code,tls_code);
+        if (kind != NH_TLS_FAILED) *can_try_other = false;
         ESP_LOGW(TAG,"connect failure: stage=%u code=%d tls=%d verify_flags=0x%x",kind,(int)code,tls_code,tls_flags);
+        esp_tls_conn_destroy(tls);
+        return NULL;
+    }
+    if (count && !s_cfg.client_tls_proved()) {
+        diagnostic(NH_TLS_FAILED, ESP_FAIL, 0);
         esp_tls_conn_destroy(tls);
         return NULL;
     }
@@ -461,17 +475,23 @@ static int serve(const char *host, const char *verify, bool via_tunnel)
 {
     s_diag_interface=via_tunnel?NH_VPN:NH_UNKNOWN;s_outstanding=false;s_io_failed=false;
     uint64_t attempt_ms=diag_now();diagnostic(NH_CONNECT_ATTEMPT,0,via_tunnel);
-    esp_tls_t *tls = connect_collector(host, verify);
-    if (!tls) {
-        ESP_LOGW(TAG, "TLS connect to %s:%d%s failed", host, s_cfg.port,
-                 via_tunnel ? " (tunnel)" : "");
-        return -1;
-    }
-    int hs = handshake(tls);
-    if (hs != 0) {
-        if(hs==-2 || !s_io_failed)diagnostic(hs==-2?NH_AUTH_REJECTED:NH_HANDSHAKE_FAILED,hs,0);
-        esp_tls_conn_destroy(tls);
-        return hs;
+    esp_tls_t *tls = NULL;
+    for (unsigned attempt = 0; attempt < 2; attempt++) {
+        unsigned selected = preferred_certificate ^ attempt;
+        bool can_try_other = false;
+        s_io_failed = false;
+        tls = connect_collector(host, verify, selected, &can_try_other);
+        int hs = tls ? handshake(tls) : -1;
+        if (hs == 0) {
+            preferred_certificate = selected;
+            break;
+        }
+        if (tls) {
+            if (hs == -2 || !s_io_failed) diagnostic(hs == -2 ? NH_AUTH_REJECTED : NH_HANDSHAKE_FAILED, hs, 0);
+            esp_tls_conn_destroy(tls);
+        }
+        if (!can_try_other || attempt == 1) return hs;
+        ESP_LOGI(TAG, "retrying this collector with the other enrolled client certificate");
     }
     int64_t session_start_us = esp_timer_get_time(); // monotonic since boot
 

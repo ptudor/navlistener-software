@@ -82,8 +82,9 @@ The API binds loopback `127.0.0.1:5581` by default and refuses non-loopback bind
 Remote access requires an authenticated TLS reverse proxy. This initial API is
 for a single trusted enrollment/service operator, not an end-user account or
 self-enrollment service. Do not expose its bearer token to devices or customers.
-It initializes the fresh schema and synchronizes authority registrations at
-startup; authority config changes require coordinated API/collector restarts.
+At startup it upgrades the schema and synchronizes authority registrations.
+Start the updated navcontrol before starting the updated collector so the
+observer authorization view exposes both credential bindings.
 Use a separate read-only database role for the collector, granting SELECT on
 `navlistener_observer_authorization_v3` and `navlistener_read_authorization_v1`.
 Database initialization and writes require only the control service's role.
@@ -94,14 +95,14 @@ Database initialization and writes require only the control service's role.
    controlled bench. Read back the permanent 72-byte attestation and complete
    252-byte commissioning record. Validate component expectations and the live
    identity checks in [the commissioning procedure](COMMISSIONING.md).
-2. For hardware mTLS, use the established secure-element procedure to generate
-   the operational key and CSR, and validate that CSR/key against the live ATECC.
+2. For hardware mTLS, run `commission csr` on the observer's USB console.
+   Validate the CSR against the observed board ID and the provisioned ATECC slot-0 key.
    A copied record plus an arbitrary software CSR is not proof of hardware key
    custody. Record this controlled check in the private bench ledger; its stable
    reference is `hardware_validation` in the API request.
-3. Obtain the leaf from the configured Observer Factory, the Factory CA unit
-   holding the registered Issuing intermediate, using `cactl sign` and its
-   verified-result/retry procedure. The unit shows each request on its display
+3. Give the same CSR to each of the two registered Observer Factories. Use
+   `cactl sign` and its verified-result/retry procedure for each leaf.
+   A single available issuer can also enroll a device. Each unit shows its request on its display
    and signs only after its SIGN button is pressed; no server holds or reaches a
    signing unit. Do not use a Root slot-5 key or add a file-based CA fallback.
    Store the public ceremony request/result with the bench entry so an
@@ -115,7 +116,7 @@ Database initialization and writes require only the control service's role.
    `enrollment_id` the station currently names, whether it is active, and when it
    was created or revoked, and changes nothing. The token cannot be recovered;
    enroll a replacement naming that id as `replace_enrollment_id`.
-5. Install the operational credential using the device's supported procedure,
+5. Install the public leaves with `commission credentials` on the observer's USB console,
    reconnect, and confirm collector admission and the independently evaluated
    hardware evidence. Offline signature validation does not establish `trusted`;
    that requires the commissioned MCU's proof bound to the actual TLS session.
@@ -124,10 +125,13 @@ The API validates CSR proof of possession, exact sole DNS SAN, leaf/CSR SPKI
 equality, P-256 for hardware operational keys, certificate validity/client usage
 and the exact registered issuing SPKI. It does not open a serial device, generate
 hardware keys, flash, burn eFuses or claim it can prove non-extractability remotely.
-Current ESP32 push builds use bearer authentication; integrating an ATECC-backed
-TLS client is a separate firmware path, not implied by accepting a controlled
-hardware CSR at enrollment. Bearer hardware enrollment still verifies core and
-commissioning provenance and must provide MCU session proof for `trusted`.
+The GPS signs its TLS handshake with the enrolled ATECC key. The collector pins
+each leaf fingerprint to its issuing key and records the pair used on each
+session. Both leaves share the same observer, token, grants and revocation.
+Each leaf expires independently. With two installed, the GPS tries the other
+once on the same endpoint after TLS or admission failure and prefers the one
+most recently admitted for the rest of the boot. Hardware commissioning evidence
+and the MCU proof required for `trusted` remain independent of leaf selection.
 
 Required request fields are `observer_id`, `operational_authority_id`,
 `organization_id`, `collector_instance_id` and `feed_grants` (any of `ubx`, `rtcm` and
@@ -140,9 +144,11 @@ and its observer ID may not begin `board-` in any letter case: that namespace be
 hardware enrollment, and the database enforces it independently of the API. A database
 created before the reservation refuses to upgrade while a software station holds such a
 name, and names it; revoke that station and enroll it again under a name of its own.
-`csr_pem` and `certificate_pem` must be supplied together for mTLS or both omitted
-for bearer-only enrollment. Certificates contain no organization or manufacturer
-claims that override the server record.
+For mTLS supply `csr_pem`, `certificate_pem` and, for a dual enrollment,
+`alternate_certificate_pem`. Each certificate field contains one PEM leaf for
+the same CSR, issued by a different registered key of the same operational
+authority. Omit all three for bearer enrollment. The server record controls
+organization and manufacturer identity.
 
 Optional `collection_ids`, `declared_capabilities` and `publication` are
 operator-controlled policy. Omitted publication is private, metadata hidden and

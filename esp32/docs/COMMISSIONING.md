@@ -41,12 +41,14 @@ GNF1 path reaches them. A locked unit cannot be reflashed over USB, so the
 release firmware carries them (`CONFIG_NVF_COMMISSION_CONSOLE`, required by
 `tools/production_profile.py` for both release tracks).
 
-Send one line per command. Each answers with exactly one line beginning
-`NVF-COMMISSION-`, printed independently of the log level.
+Send one line per command. The reply starts with `NVF-COMMISSION-`. A successful
+CSR reply also prints the PEM request on the following lines.
 
 | Command | Effect |
 |---|---|
 | `commission report` | print `NVF-COMMISSION-REPORT {json}` |
+| `commission csr` | sign a CSR for the live observer ID with the existing ATECC slot-0 key |
+| `commission credentials <leaf> [<alternate>]` | store one or two base64 DER client certificates for that same key |
 | `commission keygen` | **irreversible**: generate the key, burn one eFuse key block, then seal eFuse read protection |
 | `commission install <base64 record>` | store the manufacturer-signed record |
 | `commission restore <base64 ds context> <base64 public key>` | give a wiped unit its ciphertext and public key back |
@@ -67,6 +69,28 @@ with `NVF-RF-LNA` lines; `rf survey` asks the receiver for its RF diagnostics. `
 lists the healthy signals a receiver has code lock on, each with its C/N0 and its
 satellite's elevation, as one `NVF-RF-SIGNALS` line
 ([README](../README.md#finding-the-onboard-gnss-receiver)).
+
+### Operational client certificates
+
+1. On the GPS USB console, run `commission csr`. Save the text from
+   `-----BEGIN CERTIFICATE REQUEST-----` through the matching end line.
+   Confirm the sole DNS SAN matches the observer ID from the live board.
+2. Give the same CSR and observer ID to both registered Observer Factories.
+   Retain each signed leaf and issuance receipt. Submit the CSR and both public
+   leaves in one [control-plane enrollment](../../docs/CONTROL-PLANE.md#controlled-enrollment-and-certificate-issuance).
+   One available issuer can also supply a single leaf.
+3. Encode each public leaf separately, for example
+   `openssl x509 -in first.pem -outform DER | openssl base64 -A`. On the GPS
+   console send `commission credentials <first-base64> <second-base64>` as one
+   line. Wait for `NVF-COMMISSION-OK credentials`. A single argument installs
+   a single leaf. The install atomically replaces the previous set in
+   `update_meta`. Slot 0 retains the private key. Install the enrollment token
+   with the regular provisioning form and reconnect.
+4. On a test collector, admit both leaves, then withdraw the preferred issuer
+   from the test listener and reconnect the GPS. Confirm a new observation under
+   the same enrollment and the other issuer and leaf fingerprint. Repeat with
+   the issuers reversed. With neither issuer accepted, the GPS must receive
+   no positive WELCOME. Issuing units can stay powered off throughout the test.
 
 ### The report
 

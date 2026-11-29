@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "esp_tls.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,6 +39,9 @@ typedef struct {
     const char *session;
     const char *ca_pem;   // PEM CA to verify the collector; NULL => Mozilla bundle
     bool insecure;        // skip TLS verification (dev only)
+    // A configured client must prove use of its ATECC before sending HELLO.
+    int (*prepare_client_tls)(const char *station, const char *server_ca, unsigned preferred, esp_tls_cfg_t *cfg);
+    bool (*client_tls_proved)(void);
     // tunnel_host is the collector's address inside the WireGuard tunnel, or NULL when no
     // tunnel is configured, and tunnel_up reports whether the peer session is valid (NULL
     // means never). While it is, connections go to tunnel_host and TLS still verifies

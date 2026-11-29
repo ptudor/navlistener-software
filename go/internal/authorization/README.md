@@ -3,7 +3,7 @@
 The production collector reads a stable, read-only SQL contract owned by
 [`navcontrol`](../../../docs/CONTROL-PLANE.md), not application tables on its ingest
 hot path. `navlistener_observer_authorization_v3` has one enabled row per
-active operational credential and exposes:
+active enrollment and exposes:
 
 ```text
 token_sha256, observer_id, organization_id, enrollment_id, collector_instance_id,
@@ -11,10 +11,14 @@ operational_authority_id, manufacturer_authority_id, issuer_spki, core_signer_sp
 core_attestation_fingerprint, hardware_product, hardware_revision,
 collection_ids[], feed_grants[], declared_capabilities[], credential_tier, credential_fingerprint,
 attestation_tier, aggregate_use, station_metadata, event_visibility, raw_export,
-federation_peers[], publish_signals[], policy_revision, enabled
+federation_peers[], publish_signals[], policy_revision, enabled,
+alternate_issuer_spki, alternate_credential_fingerprint
 ```
 
-`token_sha256` and `credential_fingerprint` are lowercase 64-character SHA-256 hex. The view
+Each nonempty credential fingerprint and the token digest use lowercase SHA-256 hex.
+The two additional columns are empty for a single credential. When the first
+leaf expires, the view returns the still-valid second leaf in the primary
+columns. A revoked enrollment or one with all its leaves expired returns no row. The view
 must already intersect enabled device, active enrollment/credential, current memberships,
 feed grants, and effective owner-narrowed policy. Duplicate active rows fail closed.
 

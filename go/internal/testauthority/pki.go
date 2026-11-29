@@ -87,6 +87,25 @@ func New(t testing.TB, id string, manufacturers ...string) *Pair {
 	return p
 }
 
+// AddIssuer registers another independent issuer, cross-signed by the same two roots.
+func (p *Pair) AddIssuer(t testing.TB, name string) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key := Key(t)
+	dir := t.TempDir()
+	var first *x509.Certificate
+	for i, root := range p.Roots {
+		template := &x509.Certificate{SerialNumber: big.NewInt(int64(20 + i)), Subject: pkix.Name{CommonName: name},
+			NotBefore: root.NotBefore, NotAfter: root.NotAfter, IsCA: true, BasicConstraintsValid: true,
+			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, MaxPathLenZero: true}
+		cert := Cert(t, template, root, &key.PublicKey, p.RootKeys[i])
+		p.Config.Issuers = append(p.Config.Issuers, Write(t, dir, "issuer-"+root.SerialNumber.String()+".pem", "CERTIFICATE", cert.Raw))
+		if i == 0 {
+			first = cert
+		}
+	}
+	return first, key
+}
+
 func (p *Pair) Leaf(t testing.TB, id string) (*x509.Certificate, *ecdsa.PrivateKey, string) {
 	t.Helper()
 	key := Key(t)

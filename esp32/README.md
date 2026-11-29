@@ -1132,9 +1132,11 @@ non-zero value means records were lost, not merely delayed.
 
 Authorize the observer for the `ubx` feed using the collector's configured
 credentials or database authorization provider ([DESIGN.md §3](../docs/DESIGN.md#3-node-identity--the-hardware-observer)).
-Current ESP32 firmware authenticates with a **bearer token** stored in NVS through
-the provisioning portal. The collector also supports mTLS credentials, but the
-ESP32 ATECC-backed credential and enrollment path remains P-hw work. An optional
+Store the device token through the provisioning portal. For hardware mTLS,
+install one or two operational certificates for the GPS's ATECC key through
+the USB console. The GPS can use either enrolled leaf with that same token.
+The [USB commissioning procedure](docs/COMMISSIONING.md#operational-client-certificates)
+includes the CSR, installation and failover test. An optional
 WireGuard tunnel can wrap the uplink for a station on request; see
 [the tunnel section](#wireguard-tunnel-to-the-collector-esp32-s3).
 

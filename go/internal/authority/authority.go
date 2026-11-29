@@ -115,6 +115,7 @@ func New(config []Operational, manufacturers map[string]bool, now time.Time) (*S
 				s.caKeys[Fingerprint(cert.RawSubjectPublicKeyInfo)] = true
 			}
 		}
+		hasCurrentIssuer := false
 		for _, path := range op.Issuers {
 			certs, err := Certificates(path)
 			if err != nil {
@@ -124,7 +125,14 @@ func New(config []Operational, manufacturers map[string]bool, now time.Time) (*S
 				if !cert.IsCA || !cert.BasicConstraintsValid || !cert.MaxPathLenZero || cert.KeyUsage&x509.KeyUsageCertSign == 0 || cert.CheckSignatureFrom(cert) == nil {
 					return nil, fmt.Errorf("%s: expected a non-root Issuing intermediate", path)
 				}
-				if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+				// Keep ownership of expired issuing keys, including cross-certificates,
+				// but only place a currently valid issuing certificate in the TLS pool.
+				verifyAt := now
+				expired := !now.Before(cert.NotAfter)
+				if expired {
+					verifyAt = cert.NotAfter.Add(-time.Nanosecond)
+				}
+				if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: verifyAt, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 					return nil, fmt.Errorf("%s: issuing chain: %w", path, err)
 				}
 				pin := Fingerprint(cert.RawSubjectPublicKeyInfo)
@@ -133,10 +141,14 @@ func New(config []Operational, manufacturers map[string]bool, now time.Time) (*S
 				}
 				s.issuers[pin] = op.ID
 				s.caKeys[pin] = true
-				if op.Enabled {
+				if op.Enabled && !expired {
 					s.pool.AddCert(cert)
+					hasCurrentIssuer = true
 				}
 			}
+		}
+		if op.Enabled && !hasCurrentIssuer {
+			return nil, fmt.Errorf("%s: no currently valid registered issuing certificate", op.ID)
 		}
 	}
 	return s, nil

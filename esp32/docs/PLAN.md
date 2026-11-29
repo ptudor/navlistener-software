@@ -276,13 +276,15 @@ The design is recorded here so the deferral is a decision with a plan, not an op
   continuity; injected torn writes, full flash, and delete/truncate failures; a power-cut rig
   if practical.
 
-## P-hw — hardware identity *(collector attestation implemented; firmware integration planned)*
+## P-hw — hardware identity
 
 - ESP32-S3 board selection, manifest reading, and configuration-reset recovery are
   implemented. The collector's manufacturer-attestation verification and bench CLI
   are also implemented; these do not supply the firmware's operational key path.
-- Remaining: integrate the ATECC608C non-extractable P-256 key, CSR/enrollment,
-  hardware-backed TLS, and `SIGNED_DATA(0x07)` transport.
+- The USB console creates an operational CSR with the existing ATECC608C
+  P-256 key. The pusher supports one or two client certificates. The remaining
+  checks include physical TLS failover. Per-record `SIGNED_DATA(0x07)`
+  transport is separate work.
 - The board EEPROM's **128-bit factory serial** is the observer identity, rendered as
   `board-<kind>-<serial hex>`; the ATECC is the private identity. The RTC is not an
   identity. See [the hardware identity contract](../../docs/HARDWARE-OBSERVER.md#4-identity-and-trust).

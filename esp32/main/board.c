@@ -488,6 +488,62 @@ static void crypto_close(i2c_master_dev_handle_t dev)
     (void)i2c_master_transmit(dev, &sleep, 1, 100);
     if (crypto_display_held) oled_service_release();
 }
+// One transmit per command. Only poll the response while the chip is busy.
+static bool crypto_slot_command(i2c_master_dev_handle_t dev, uint8_t opcode, uint8_t mode,
+                                uint16_t address, const uint8_t *input, size_t n,
+                                uint8_t *output, size_t expected)
+{
+    uint8_t packet[40] = {3, (uint8_t)(n + 7), opcode, mode, (uint8_t)address, (uint8_t)(address >> 8)};
+    uint8_t response[67];
+    if (n > 32 || expected > 64) return false;
+    if (n) memcpy(packet + 6, input, n);
+    uint16_t crc = hardware_crypto_crc(packet + 1, n + 5);
+    packet[n + 6] = (uint8_t)crc;
+    packet[n + 7] = (uint8_t)(crc >> 8);
+    if (i2c_master_transmit(dev, packet, n + 8, 100) != ESP_OK) return false;
+    size_t size = expected ? expected + 3 : 4;
+    int64_t end = esp_timer_get_time() + 1100000;
+    do {
+        vTaskDelay(pdMS_TO_TICKS(10) + 1);
+        if (i2c_master_receive(dev, response, size, 30) != ESP_OK) continue;
+        if (!hardware_crypto_response(response, size)) return false;
+        if (!expected) return response[1] == 0;
+        memcpy(output, response + 1, expected);
+        return true;
+    } while (esp_timer_get_time() < end);
+    return false;
+}
+
+static bool observer_slot_zero(const uint8_t *digest, uint8_t out[64])
+{
+    if (!crypto_lock || !observer_board_lists(CAT_CRYPTO, CRYPTO_ATECC608C) ||
+        xSemaphoreTake(crypto_lock, pdMS_TO_TICKS(2500)) != pdTRUE) return false;
+    i2c_master_dev_handle_t dev;
+    bool woke = false, ok = false;
+    esp_err_t err;
+    if (crypto_open(&dev, &woke, &err)) {
+        uint8_t locks[4], slot[4], key[4];
+        // The observer profile permits external signatures without a pairing secret.
+        // Check both lock zones and the actual slot-0 words before using that key.
+        ok = woke && crypto_slot_command(dev, 2, 0, 21, NULL, 0, locks, 4) &&
+             locks[2] == 0 && locks[3] == 0 &&
+             crypto_slot_command(dev, 2, 0, 5, NULL, 0, slot, 4) && slot[0] == 0x87 && slot[1] == 0x20 &&
+             crypto_slot_command(dev, 2, 0, 24, NULL, 0, key, 4) && key[0] == 0x13 && key[1] == 0;
+        if (ok && digest) {
+            ok = crypto_slot_command(dev, 0x16, 3, 0, digest, 32, NULL, 0) &&
+                 crypto_slot_command(dev, 0x41, 0x80, 0, NULL, 0, out, 64);
+        } else if (ok) {
+            ok = crypto_slot_command(dev, 0x40, 0, 0, NULL, 0, out, 64);
+        }
+        crypto_close(dev);
+    }
+    xSemaphoreGive(crypto_lock);
+    return ok;
+}
+
+bool observer_tls_public_key(uint8_t point[64]) { return observer_slot_zero(NULL, point); }
+bool observer_tls_sign_digest(const uint8_t digest[32], uint8_t sig[64]) { return observer_slot_zero(digest, sig); }
+
 static void identify_crypto(void)
 {
     report.crypto.checked_ms = esp_timer_get_time() / 1000;

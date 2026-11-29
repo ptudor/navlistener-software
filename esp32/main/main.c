@@ -50,6 +50,7 @@
 #include "reception_runtime.h"
 #include "mcu_identity.h"
 #include "commission.h"
+#include "observer_tls.h"
 #include "observer_oled.h"
 #include "observer_time.h"
 #include "network_health.h"
@@ -638,6 +639,8 @@ void app_main(void)
         .session = s_session,
         .ca_pem = NULL, // P-hw: pin the collector CA; today rely on the Mozilla bundle or insecure
         .insecure = g_cfg.insecure,
+        .prepare_client_tls = observer_tls_prepare,
+        .client_tls_proved = observer_tls_proved,
         .tunnel_host = tunnel_collector_address(), // NULL without a started tunnel
         .tunnel_up = tunnel_up,
         .update_control = nvf_update_control,

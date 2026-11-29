@@ -149,7 +149,11 @@ type ObserverContext struct {
 	// leaf certificate used for this session. It is empty for token/local
 	// sessions and is resolved by the collector, never accepted from DATA.
 	CredentialFingerprint string
-	AttestationTier       AttestationTier
+	// The primary fields identify the credential presented by a bound session.
+	// These fields retain the other exact credential authorized by that enrollment.
+	AlternateIssuerSPKI            string `json:",omitempty"`
+	AlternateCredentialFingerprint string `json:",omitempty"`
+	AttestationTier                AttestationTier
 	// HardwareTrust and CommissioningFingerprint are what the collector verified
 	// from the evidence presented on this one session (docs/COMMISSIONING.md).
 	// They are established once, at the handshake, and stamped on every receipt
@@ -343,6 +347,14 @@ func (c ObserverContext) Normalize() (ObserverContext, error) {
 	if c.CredentialFingerprint != "" && !certificateFingerprintRe.MatchString(c.CredentialFingerprint) {
 		return c, fmt.Errorf("credential fingerprint must be 64 lowercase hexadecimal characters")
 	}
+	if c.AlternateIssuerSPKI != "" || c.AlternateCredentialFingerprint != "" {
+		if (c.CredentialTier != CredentialHardwareMTLS && c.CredentialTier != CredentialSoftwareMTLS) ||
+			!certificateFingerprintRe.MatchString(c.IssuerSPKI) || !certificateFingerprintRe.MatchString(c.CredentialFingerprint) ||
+			!certificateFingerprintRe.MatchString(c.AlternateIssuerSPKI) || !certificateFingerprintRe.MatchString(c.AlternateCredentialFingerprint) ||
+			c.AlternateIssuerSPKI == c.IssuerSPKI || c.AlternateCredentialFingerprint == c.CredentialFingerprint {
+			return c, fmt.Errorf("invalid alternate mTLS credential")
+		}
+	}
 	if c.AttestationTier == "" {
 		c.AttestationTier = AttestationNone
 	}
@@ -488,6 +500,22 @@ func (c ObserverContext) WithSessionEvidence(trust HardwareTrust, manufacturerAu
 	return c.Normalize()
 }
 
+// SelectCredential binds a copy of an enrollment to one exact issuer/leaf pair.
+func (c *ObserverContext) SelectCredential(issuer, fingerprint string) bool {
+	if issuer == "" || fingerprint == "" {
+		return false
+	}
+	if c.IssuerSPKI == issuer && c.CredentialFingerprint == fingerprint {
+		return true
+	}
+	if c.AlternateIssuerSPKI != issuer || c.AlternateCredentialFingerprint != fingerprint {
+		return false
+	}
+	c.IssuerSPKI, c.AlternateIssuerSPKI = c.AlternateIssuerSPKI, c.IssuerSPKI
+	c.CredentialFingerprint, c.AlternateCredentialFingerprint = c.AlternateCredentialFingerprint, c.CredentialFingerprint
+	return true
+}
+
 // WithCredentialTier returns a copy stamped with the session's actual proof tier.
 func (c ObserverContext) WithCredentialTier(tier CredentialTier) ObserverContext {
 	c.CredentialTier = tier
@@ -509,12 +537,16 @@ func (c ObserverContext) WithCredentialTier(tier CredentialTier) ObserverContext
 // needs no scope barrier; each receipt simply carries what its own session
 // proved. WithSessionEvidence is the only way they enter a context.
 func (c ObserverContext) AuthorizationEqual(other ObserverContext) bool {
+	sameCredential := c.IssuerSPKI == other.IssuerSPKI && c.CredentialFingerprint == other.CredentialFingerprint
+	crossed := c.AlternateCredentialFingerprint != "" && other.AlternateCredentialFingerprint != "" &&
+		c.IssuerSPKI == other.AlternateIssuerSPKI && c.CredentialFingerprint == other.AlternateCredentialFingerprint &&
+		c.AlternateIssuerSPKI == other.IssuerSPKI && c.AlternateCredentialFingerprint == other.CredentialFingerprint
 	return c.ObserverID == other.ObserverID && c.OrganizationID == other.OrganizationID &&
 		c.EnrollmentID == other.EnrollmentID && c.CollectorInstanceID == other.CollectorInstanceID &&
-		c.CredentialTier == other.CredentialTier && c.CredentialFingerprint == other.CredentialFingerprint &&
+		c.CredentialTier == other.CredentialTier && (sameCredential || crossed) &&
 		c.AttestationTier == other.AttestationTier &&
 		c.OperationalAuthorityID == other.OperationalAuthorityID && c.ManufacturerAuthorityID == other.ManufacturerAuthorityID &&
-		c.IssuerSPKI == other.IssuerSPKI && c.CoreSignerSPKI == other.CoreSignerSPKI &&
+		c.CoreSignerSPKI == other.CoreSignerSPKI &&
 		c.CoreAttestationFingerprint == other.CoreAttestationFingerprint &&
 		c.HardwareProduct == other.HardwareProduct && c.HardwareRevision == other.HardwareRevision &&
 		c.Publication.AggregateUse == other.Publication.AggregateUse &&
