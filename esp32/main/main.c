@@ -26,6 +26,10 @@
 #include "esp_random.h" // esp_fill_random (regression fix session identity)
 #include "esp_system.h" // esp_restart
 #include "esp_secure_boot.h"
+#if defined(CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC) && defined(CONFIG_SPIRAM)
+#include "esp_heap_caps.h"
+#include "mbedtls/platform.h"
+#endif
 #include "esp_task_wdt.h" // task watchdog subscription
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -430,8 +434,25 @@ static void confirm_startup(void)
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
+#if defined(CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC) && defined(CONFIG_SPIRAM)
+// The 16 KiB TLS receive record and certificate parsing compete with Wi-Fi for
+// contiguous internal RAM. Prefer PSRAM for large buffers and keep the small
+// allocations internal when possible. Either heap can service a fallback.
+static void *tls_calloc(size_t count, size_t size)
+{
+    if (count && size > SIZE_MAX / count) return NULL;
+    const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    if (count * size >= 1024) return heap_caps_calloc_prefer(count, size, 2, external, internal);
+    return heap_caps_calloc_prefer(count, size, 2, internal, external);
+}
+#endif
+
 void app_main(void)
 {
+#if defined(CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC) && defined(CONFIG_SPIRAM)
+    ESP_ERROR_CHECK(mbedtls_platform_set_calloc_free(tls_calloc, heap_caps_free));
+#endif
     journal_start();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {

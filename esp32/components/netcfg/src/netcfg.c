@@ -24,7 +24,7 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_http_server.h"
-#include "lwip/inet.h"
+#include "setup_ap.h"
 #include "lwip/sockets.h"
 #include "ota.h"
 #include "esp_check.h"
@@ -158,21 +158,9 @@ static void restart_task(void *arg)
     esp_restart();
 }
 
-static bool request_on_setup_ap(httpd_req_t *req)
-{
-    struct sockaddr_storage local = {0};
-    socklen_t length = sizeof local;
-    int socket = httpd_req_to_sockfd(req);
-    if (socket < 0 || getsockname(socket, (struct sockaddr *)&local, &length) < 0 ||
-        local.ss_family != AF_INET)
-        return false;
-    const struct sockaddr_in *address = (const struct sockaddr_in *)&local;
-    return address->sin_addr.s_addr == inet_addr("192.168.4.1");
-}
-
 static esp_err_t root_get(httpd_req_t *req)
 {
-    if (!request_on_setup_ap(req)) {
+    if (!nvf_socket_on_setup_ap(httpd_req_to_sockfd(req))) {
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
                             "setup requires the provisioning AP");
         return ESP_FAIL;
@@ -233,7 +221,7 @@ static bool origin_ok(httpd_req_t *req)
 
 static esp_err_t save_post(httpd_req_t *req)
 {
-    if (!request_on_setup_ap(req)) {
+    if (!nvf_socket_on_setup_ap(httpd_req_to_sockfd(req))) {
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
                             "setup requires the provisioning AP");
         return ESP_FAIL;

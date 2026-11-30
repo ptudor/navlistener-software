@@ -19,7 +19,7 @@ CHECK_H := ../include/netcfg_check.h ../include/netcfg_tunnel.h
 
 TESTS   := netcfg_validate_test netcfg_storage_test netcfg_setup_test \
 	netcfg_reset_setup_test netcfg_form_test netcfg_prov_payload_test \
-	netcfg_tunnel_test netcfg_portal_test netcfg_portal_insecure_test
+	netcfg_tunnel_test netcfg_portal_test netcfg_portal_insecure_test netcfg_ap_address_test
 
 # The portal decoder is built twice from one test source: as shipped (no insecure
 # checkbox) and as a bench build with it, both with the compiled NVF_INSECURE default on
@@ -42,6 +42,10 @@ $(BUILD)/netcfg_portal_test: netcfg_portal_test.c $(PORTAL) $(PORTAL_H) $(wildca
 $(BUILD)/netcfg_portal_insecure_test: netcfg_portal_test.c $(PORTAL) $(PORTAL_H) $(wildcard mocks/*.h mocks/sys/*.h)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(PORTAL_FLAGS) -DCONFIG_NVF_ALLOW_INSECURE_PORTAL=1 -o $@ netcfg_portal_test.c $(PORTAL)
+
+$(BUILD)/netcfg_ap_address_test: netcfg_ap_address_test.c ../../ota/include/setup_ap.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -I../../ota/include -o $@ $<
 
 $(BUILD)/netcfg_storage_test: netcfg_storage_test.c ../src/netcfg_storage.c $(CHECK) ../include/netcfg.h $(CHECK_H) $(wildcard mocks/*.h mocks/sys/*.h)
 	@mkdir -p $(BUILD)

@@ -360,6 +360,26 @@ class AdapterTests(unittest.TestCase):
             git.assert_not_called()
             publish.assert_not_called()
 
+    def test_superseded_candidate_requires_the_signed_inventory_and_original_base(self):
+        config, signers, _ = release.configuration(self.release_config(open_approved=False), prepare_only=True)
+        directory = Path(config["state_dir"]) / "transactions/2"
+        candidate = directory / "candidate"
+        candidate.mkdir(parents=True)
+        artifact = candidate / "unchanged.bin"
+        artifact.write_bytes(b"first release")
+        tx = {"phase": "signed", "sequence": 2, "prepared_from_timestamp": "b" * 64}
+        release.freeze_candidate(directory, tx, signers)
+        self.assertEqual(release.prepared_predecessor(directory, signers, "b" * 64), candidate)
+        with self.assertRaisesRegex(ValueError, "repository base"):
+            release.prepared_predecessor(directory, signers, "c" * 64)
+        (candidate / "extra").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(ValueError, "inventory differs"):
+            release.prepared_predecessor(directory, signers, "b" * 64)
+        tx["phase"] = "source-pushed"
+        release.save_transaction(directory, tx, signers)
+        with self.assertRaisesRegex(ValueError, "unpublished"):
+            release.prepared_predecessor(directory, signers, "b" * 64)
+
     def test_clean_refuses_a_dirty_pinned_idf_before_any_reservation(self):
         pin = json.loads((Path(release.SOURCE) / "tools/releases/toolchain.json").read_bytes())
         idf = Path(tempfile.mkdtemp(dir=self.base))

@@ -62,6 +62,10 @@ CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 CONFIG_NVF_SPOOL_PSRAM=y
 
+# Put large TLS allocations in PSRAM when available. Small crypto allocations
+# normally stay internal. The allocator also supports operation without PSRAM.
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
+
 # NVF_MANIFEST_FACTORY_INIT is deliberately absent: programming a blank manifest
 # EEPROM is a manufacturing step, enabled explicitly for that one build.
 

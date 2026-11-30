@@ -137,6 +137,18 @@ def verify_inventory(directory, expected):
         if path.is_absolute() or ".." in path.parts or digest((directory / name).read_bytes()) != sha:
             raise ValueError("transaction output differs; never replace an existing release artifact")
 
+def prepared_predecessor(directory, signers, base_timestamp):
+    tx = load_transaction(directory, signers)
+    if (tx.get("phase") != "prepared" or str(tx.get("sequence")) != directory.name or
+            tx.get("prepared_from_timestamp") != base_timestamp):
+        raise ValueError("only an unpublished firmware candidate on this repository base can be superseded")
+    index = (directory / "inventory.json").read_bytes()
+    candidate = directory / "candidate"
+    if digest(index) != tx["inventory_sha256"] or inventory(candidate) != json.loads(index):
+        raise ValueError("prepared predecessor inventory differs")
+    return candidate
+
+
 def public_timestamp(origins):
     values = []
     for origin in origins:
@@ -233,7 +245,16 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
         if digest((directory / "signed-image.bin").read_bytes()) != tx["image_sha256"]:
             raise ValueError("signed image changed")
         if not candidate.exists():
-            shutil.copytree(Path(config["state_dir"]) / "repository", candidate)
+            base = Path(config["state_dir"]) / "repository"
+            if "supersedes" in tx:
+                base = prepared_predecessor(directory.parent / str(tx["supersedes"]), signers,
+                                            tx["prepared_from_timestamp"])
+            staging = directory / "candidate-base"
+            # A retry after an interrupted copy reconciles files against the same signed base.
+            shutil.copytree(base, staging, dirs_exist_ok=True)
+            if inventory(staging) != inventory(base):
+                raise ValueError("candidate base copy differs")
+            staging.rename(candidate)
         bundle_path = directory / "candidate-bundle.json"
         if not bundle_path.exists():
             repository = Repository(candidate, signers); repository.load(bootstrap)
@@ -362,6 +383,8 @@ def main():
     p.add_argument("--image", required=True, type=Path); p.add_argument("--release", type=int, required=True)
     p = sub.add_parser("release"); p.add_argument("--notes", required=True, type=Path)
     p.add_argument("--prepare-only", action="store_true", help="sign and verify the release locally, then stop before publication")
+    p.add_argument("--supersede-prepared", type=int, metavar="BUILD",
+                   help="prepare a successor to this local firmware candidate without publishing either")
     sub.add_parser("dry-run")
     p = sub.add_parser("resume"); p.add_argument("--release", required=True)
     p.add_argument("--prepare-only", action="store_true", help="finish preparing an unpublished firmware release locally")
@@ -418,7 +441,15 @@ def main():
     state = Path(config["state_dir"]); state.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (state / "release.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        transactions = {path.parent.name: load_transaction(path.parent, signers)
+                        for path in (state / "transactions").glob("*/transaction.json")}
+        superseded = {str(tx["supersedes"]) for tx in transactions.values() if "supersedes" in tx}
+        predecessor = getattr(args, "supersede_prepared", None)
+        if predecessor is not None and not prepare_only:
+            raise ValueError("superseding an unpublished candidate requires --prepare-only")
         if args.command == "resume":
+            if args.release in superseded and not prepare_only:
+                raise ValueError("this local candidate was superseded; resume its successor to publish")
             if not args.release or any(c not in "0123456789metadata-" for c in args.release): raise ValueError("invalid transaction name")
             directory = state / "transactions" / args.release; tx = load_transaction(directory, signers)
             if tx["phase"] == "reserving":
@@ -435,9 +466,16 @@ def main():
             finish(directory, tx, config, signers, bootstrap, prepare_only=prepare_only); return
         if args.command == "check":
             verify_public(config["origins"], bootstrap, [f"releases/{args.release}.json"], signers.config); print("Both public origins passed TUF, image signature, provenance, license and release-note verification."); return
-        for path in (state / "transactions").glob("*/transaction.json"):
-            if load_transaction(path.parent, signers)["phase"] != "complete":
-                raise ValueError(f"unfinished transaction {path.parent.name}; use release-resume")
+        pending = [name for name, tx in transactions.items() if tx["phase"] != "complete" and name not in superseded]
+        if predecessor is not None:
+            if pending != [str(predecessor)] or int((SOURCE / "BUILD_NUMBER").read_text()) != predecessor:
+                raise ValueError("supersede must name the current pending firmware build")
+            if git("tag", "--list", TAGS[config["track"]].format(predecessor)):
+                raise ValueError("publication has already started for this build")
+            prepared_predecessor(state / "transactions" / str(predecessor), signers,
+                                 digest((state / "repository/metadata/timestamp.json").read_bytes()))
+        elif pending:
+            raise ValueError(f"unfinished transaction {pending[0]}; use release-resume")
         clean(config)
         # Every command starts from the authenticated local cache. Only the two
         # offline ceremonies may start from expired offline roles; anything
@@ -475,6 +513,8 @@ def main():
                 "parent": git("rev-parse", "HEAD"), "notes_sha256": digest(notes), "previous_timestamp": previous}
             if prepare_only:
                 tx["prepared_from_timestamp"] = digest(cached.read_bytes())
+                if predecessor is not None:
+                    tx["supersedes"] = predecessor
             save_transaction(directory, tx, signers)
             atomic(SOURCE / "BUILD_NUMBER", f"{sequence}\n".encode())
             subprocess.run(["git", "add", "--", "BUILD_NUMBER"], cwd=SOURCE, check=True)
