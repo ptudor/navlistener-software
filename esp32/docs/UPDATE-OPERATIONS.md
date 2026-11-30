@@ -214,6 +214,14 @@ make release-withdraw RELEASE=42 CHANNEL=stable
 make release-refresh-online
 ```
 
+To prepare a signed candidate before the origins are ready, run
+`"$RELEASE_PYTHON" tools/releases/release.py --config "$RELEASE_CONFIG" release --prepare-only --notes RELEASE-NOTES.md`.
+This reserves a build number, builds twice and verifies the signed artifacts locally.
+An open-track configuration can leave `open_approved` false and omit the publisher during preparation.
+Use `resume --prepare-only --release N` to continue an interrupted build.
+When ready to publish, supply the approved configuration and run `make release-resume RELEASE=N`.
+The publisher checks both origins against the recorded starting timestamp before pushing the release.
+
 Use the actual reserved number; metadata-only transactions print names such
 as `metadata-7`, which `release-resume` also accepts. Do not edit or delete
 published images or reduce metadata versions to undo an interrupted release.

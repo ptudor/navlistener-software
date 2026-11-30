@@ -48,7 +48,7 @@ def image_identity(image):
     if not match: raise ValueError("release image lacks its compiled build/revision identity")
     return int(match[1]),match[2],bool(match[3])
 
-def configuration(path):
+def configuration(path, *, prepare_only=False):
     if not path:
         raise ValueError("No release configuration. Start with make release-test-setup; see esp32/docs/UPDATE-OPERATIONS.md before releasing to a track.")
     path = Path(path).expanduser().resolve(strict=True)
@@ -62,7 +62,7 @@ def configuration(path):
     # here and usually means a copied file that still points at the wrong keys.
     if any(config.get(f"{other}_approved") is not None for other in RELEASE_PROFILES if other != track):
         raise ValueError(f"a {track} release configuration cannot carry another track's approval")
-    if config.get(f"{track}_approved") is not True:
+    if config.get(f"{track}_approved") is not True and not (prepare_only and track == "open"):
         raise ValueError(APPROVALS[track])
     for name in ("state_dir", "signers", "root"):
         value = Path(config[name]).expanduser()
@@ -72,7 +72,8 @@ def configuration(path):
     signers = Signers(Path(config["signers"]), profile=track)
     firmware_keys(signers.config, True)
     config["origins"] = ORIGINS[track]
-    for name in ("build_command", "publish_command"):
+    adapters = ("build_command",) if prepare_only else ("build_command", "publish_command")
+    for name in adapters:
         if not command_available(config.get(name)):
             raise ValueError(f"{name} adapter is unavailable")
     if set(config.get("remotes", [])) != {"origin", "github"} or config.get("branch") != "main":
@@ -220,7 +221,9 @@ def release_build(directory, tx, config, signers):
         tx["image_sha256"] = digest(image); tx["firmware_key_id"] = key; tx["phase"] = "signed"
         save_transaction(directory, tx, signers)
 
-def finish(directory, tx, config, signers, bootstrap):
+def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
+    if prepare_only and ("sequence" not in tx or tx["phase"] not in ("reserved", "built", "signed", "prepared")):
+        raise ValueError("local preparation requires an unpublished firmware release")
     if tx["phase"] == "preparing":
         prepare_metadata(directory,tx,config,signers,bootstrap)
     if tx["phase"] in ("reserved", "built"):
@@ -257,7 +260,15 @@ def finish(directory, tx, config, signers, bootstrap):
         if digest(index_bytes) != tx["inventory_sha256"]:
             raise ValueError("transaction inventory signature differs")
         index = json.loads(index_bytes); verify_inventory(candidate, index)
+        if prepare_only:
+            print(f"Signed release {tx['sequence']} prepared at {candidate}")
+            return
         if tx["phase"] == "prepared" and "revision" in tx:
+            if "prepared_from_timestamp" in tx:
+                previous = public_timestamp(config["origins"])
+                if previous is not None and previous != tx["prepared_from_timestamp"]:
+                    raise ValueError("public timestamp differs from the base of the prepared release")
+                tx["previous_timestamp"] = previous
             tag = TAGS[config["track"]].format(tx["sequence"])
             try:
                 revision = git("rev-parse", f"{tag}^{{commit}}")
@@ -350,8 +361,10 @@ def main():
     p = sub.add_parser("test-release"); p.add_argument("--keys", required=True, type=Path); p.add_argument("--state", required=True, type=Path)
     p.add_argument("--image", required=True, type=Path); p.add_argument("--release", type=int, required=True)
     p = sub.add_parser("release"); p.add_argument("--notes", required=True, type=Path)
+    p.add_argument("--prepare-only", action="store_true", help="sign and verify the release locally, then stop before publication")
     sub.add_parser("dry-run")
     p = sub.add_parser("resume"); p.add_argument("--release", required=True)
+    p.add_argument("--prepare-only", action="store_true", help="finish preparing an unpublished firmware release locally")
     for name in ("promote", "withdraw", "check"):
         p = sub.add_parser(name); p.add_argument("--release", required=True, type=int)
         if name != "check": p.add_argument("--channel", choices=CHANNELS, required=True)
@@ -400,7 +413,8 @@ def main():
         repository.publish_local(); validate_repository(repository, root)
         print(f"Signed TEST-ONLY release {args.release} locally. No source push, remote publication or chip lock was performed.")
         return
-    config, signers, bootstrap = configuration(args.config)
+    prepare_only = getattr(args, "prepare_only", False)
+    config, signers, bootstrap = configuration(args.config, prepare_only=prepare_only)
     state = Path(config["state_dir"]); state.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (state / "release.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -418,7 +432,7 @@ def main():
                 if int((SOURCE / "BUILD_NUMBER").read_text()) != tx["sequence"] or git("rev-parse","HEAD^")!=tx["parent"] or git("log", "-1", "--format=%s") != f"Reserve firmware release {tx['sequence']}":
                     raise ValueError("reservation did not finish; inspect the signed transaction and source commit before continuing")
                 tx["revision"] = git("rev-parse", "HEAD"); tx["phase"] = "reserved"; save_transaction(directory, tx, signers)
-            finish(directory, tx, config, signers, bootstrap); return
+            finish(directory, tx, config, signers, bootstrap, prepare_only=prepare_only); return
         if args.command == "check":
             verify_public(config["origins"], bootstrap, [f"releases/{args.release}.json"], signers.config); print("Both public origins passed TUF, image signature, provenance, license and release-note verification."); return
         for path in (state / "transactions").glob("*/transaction.json"):
@@ -448,8 +462,8 @@ def main():
             firmware_keys(Signers(new_signers, profile=config["track"]).config, True)
         if args.command == "dry-run":
             print(f"The {config['track']} track preflight passed. No number reserved, signer called, build run, source pushed or file published."); return
-        previous = public_timestamp(config["origins"])
         cached = state / "repository/metadata/timestamp.json"
+        previous = None if prepare_only else public_timestamp(config["origins"])
         if previous is not None and digest(cached.read_bytes()) != previous:
             raise ValueError("local repository cache differs from public timestamp; reconcile it before reserving a version")
         if args.command == "release":
@@ -459,6 +473,8 @@ def main():
             notes = args.notes.read_bytes(); immutable(directory / "notes.md", notes)
             tx = {"phase": "reserving", "sequence": sequence, "version": (SOURCE / "VERSION").read_text().strip(),
                 "parent": git("rev-parse", "HEAD"), "notes_sha256": digest(notes), "previous_timestamp": previous}
+            if prepare_only:
+                tx["prepared_from_timestamp"] = digest(cached.read_bytes())
             save_transaction(directory, tx, signers)
             atomic(SOURCE / "BUILD_NUMBER", f"{sequence}\n".encode())
             subprocess.run(["git", "add", "--", "BUILD_NUMBER"], cwd=SOURCE, check=True)
@@ -475,7 +491,7 @@ def main():
                 "release":getattr(args,"release",None),"channel":getattr(args,"channel",None),"percent":getattr(args,"percent",None),
                 "roles":list(getattr(args,"roles",())),"new_signers":str(new_signers) if new_signers else None}
             save_transaction(directory,tx,signers)
-        finish(directory, tx, config, signers, bootstrap)
+        finish(directory, tx, config, signers, bootstrap, prepare_only=prepare_only)
 
 if __name__ == "__main__":
     try:

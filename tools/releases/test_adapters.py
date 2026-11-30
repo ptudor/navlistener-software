@@ -335,6 +335,31 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "marked for another profile"):
             release.configuration(self.release_config(root=str(test_state / "trust-root.json")))
 
+    def test_prepare_release_checks_the_local_inventory_before_publication(self):
+        config_path = self.release_config(open_approved=False, publish_command=None)
+        config, signers, root = release.configuration(config_path, prepare_only=True)
+        with self.assertRaisesRegex(ValueError, "open track is not approved"):
+            release.configuration(config_path)
+        directory = Path(config["state_dir"]) / "transactions/2"
+        candidate = directory / "candidate"
+        candidate.mkdir(parents=True)
+        artifact = candidate / "sample.bin"
+        artifact.write_bytes(b"sample")
+        tx = {"phase": "signed", "sequence": 2, "revision": "a" * 40, "prepared_from_timestamp": "b" * 64}
+        release.freeze_candidate(directory, tx, signers)
+        with patch.object(release, "public_timestamp") as public, patch.object(release, "git") as git, patch.object(release, "publish") as publish:
+            release.finish(directory, tx, config, signers, root, prepare_only=True)
+            self.assertEqual(release.load_transaction(directory, signers)["phase"], "prepared")
+            public.assert_not_called()
+            public.return_value = "c" * 64
+            with self.assertRaisesRegex(ValueError, "public timestamp differs"):
+                release.finish(directory, tx, config, signers, root)
+            artifact.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "transaction output differs"):
+                release.finish(directory, tx, config, signers, root, prepare_only=True)
+            git.assert_not_called()
+            publish.assert_not_called()
+
     def test_clean_refuses_a_dirty_pinned_idf_before_any_reservation(self):
         pin = json.loads((Path(release.SOURCE) / "tools/releases/toolchain.json").read_bytes())
         idf = Path(tempfile.mkdtemp(dir=self.base))
