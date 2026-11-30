@@ -45,6 +45,30 @@ func (s *Service) Handler(operator, tokenSHA256 string) http.Handler {
 			}
 			return true
 		}
+		if action, ok := strings.CutPrefix(r.URL.Path, "/v1/renewals/"); ok {
+			var q RenewalAction
+			if !decode(&q) {
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if action == "due" {
+				items, err := s.ExpiringObservers(r.Context())
+				if reportRejection(w, err, "expiry report unavailable") {
+					json.NewEncoder(w).Encode(items)
+				}
+			} else if action == "list" {
+				jobs, err := s.RenewalQueue(r.Context())
+				if reportRejection(w, err, "renewal queue unavailable") {
+					json.NewEncoder(w).Encode(jobs)
+				}
+			} else {
+				job, err := s.ManageRenewal(r.Context(), operator, action, q)
+				if reportRejection(w, err, "renewal rejected") {
+					json.NewEncoder(w).Encode(job)
+				}
+			}
+			return
+		}
 		switch r.URL.Path {
 		case "/v1/enrollments/validate":
 			var request Request

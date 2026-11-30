@@ -73,7 +73,12 @@ static int64_t s_tunnel_retry_us;
 static atomic_bool s_durable;
 // The pusher has one task. Keep the largest authenticated control payload out
 // of its TLS call stack, which is also responsible for reconnect and replay.
-static uint8_t s_control_frame[NRP_MAX_WIRE];
+_Static_assert(NRP_MAX_WIRE <= GNF1_RENEW_OFFER, "control frame capacity");
+static uint8_t s_control_frame[GNF1_RENEW_OFFER + 1]; // trailing NUL for the certificate decoder
+static bool s_renewal;
+static unsigned preferred_certificate;
+static int64_t retry_trial_us;
+#define RENEW_POLL_US (INT64_C(300) * 1000000)
 // The HELLO, sized to the collector's cap (GNF1_HELLO_MAX, the C feeder's HELLO_CAP too) and
 // kept off the same stack for the same reason: the handshake already runs the TLS handshake
 // and the evidence builder there.
@@ -238,6 +243,46 @@ static bool readable(esp_tls_t *tls, int fd, int timeout_ms)
     return select(fd + 1, &rd, NULL, NULL, &tv) > 0;
 }
 
+static bool send_renewal(esp_tls_t *tls, const uint8_t *payload, size_t length)
+{
+    uint8_t header[GNF1_FRAME_HDR];
+    gnf1_frame_header(header, GNF1_F_RENEW_REQUEST, (uint32_t)length);
+    return tls_write_all(tls, header, sizeof header) == 0 && tls_write_all(tls, payload, length) == 0;
+}
+
+// Only the authenticated collector's negotiated renewal stream reaches here.
+static bool renewal_reply(esp_tls_t *tls, size_t length)
+{
+    if (length < 1 + GNF1_RENEW_ID || length > GNF1_RENEW_OFFER) return true;
+    for (size_t i = 1; i <= GNF1_RENEW_ID; i++) {
+        uint8_t b = s_control_frame[i];
+        if (!((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f'))) return true;
+    }
+    if (s_control_frame[0] == 'R' && length == 1 + GNF1_RENEW_ID) {
+        char *reply = malloc(length + GNF1_RENEW_CSR);
+        if (!reply) return true;
+        memcpy(reply, s_control_frame, length);
+        reply[0] = 'S';
+        bool ok = true;
+        if (s_cfg.renewal_csr(s_cfg.station, reply + length, GNF1_RENEW_CSR))
+            ok = send_renewal(tls, (uint8_t *)reply, length + strlen(reply + length));
+        free(reply);
+        return ok;
+    }
+    if (s_control_frame[0] == 'D' && length > 1 + GNF1_RENEW_ID) {
+        char *leaves = (char *)s_control_frame + 1 + GNF1_RENEW_ID;
+        if (memchr(leaves, 0, length - 1 - GNF1_RENEW_ID)) return true;
+        s_control_frame[length] = 0;
+        int64_t now = esp_timer_get_time();
+        if (now >= retry_trial_us && s_cfg.renewal_stage(s_cfg.station, leaves)) {
+            preferred_certificate = 0;
+            retry_trial_us = now + RENEW_POLL_US;
+            return false; // reconnect, trying the staged pair first
+        }
+    }
+    return true;
+}
+
 // drain_acks applies every pending ACK (pruning the spool). Returns false on disconnect.
 static bool drain_acks(esp_tls_t *tls, int fd)
 {
@@ -246,7 +291,7 @@ static bool drain_acks(esp_tls_t *tls, int fd)
     for (unsigned n = 0; n < DRAIN_BATCH && readable(tls, fd, 0); n++) {
         uint8_t type;
         size_t len;
-        if (read_frame(tls, &type, s_control_frame, sizeof s_control_frame, &len) != 0) return false;
+        if (read_frame(tls, &type, s_control_frame, sizeof s_control_frame - 1, &len) != 0) return false;
         if (type == GNF1_F_ACK) {
             uint64_t seq;
             if (gnf1_decode_ack(s_control_frame, len, &seq)) {
@@ -256,6 +301,8 @@ static bool drain_acks(esp_tls_t *tls, int fd)
                     s_outstanding_ms=now;
                 }
             }
+        } else if (type == GNF1_F_RENEW_REPLY && s_renewal) {
+            if (!renewal_reply(tls, len)) return false;
         } else if (type == 0x09 && s_cfg.update_control) {
             s_cfg.update_control(s_control_frame,len);
         } else if((type==0x0b || type==0x0c || type==0x0d) && s_cfg.reception_control) {
@@ -281,9 +328,7 @@ static const tls_keep_alive_cfg_t s_keep_alive_cfg = {
 // connect_collector opens TLS to host. verify, when non-NULL, is the name the certificate
 // must carry (and the SNI sent) instead of host: through the tunnel the TCP peer is an
 // address inside it, while the collector's certificate still names its public hostname.
-static unsigned preferred_certificate;
-
-static esp_tls_t *connect_collector(const char *host, const char *verify, unsigned selected, bool *can_try_other)
+static esp_tls_t *connect_collector(const char *host, const char *verify, unsigned selected, unsigned *choices)
 {
     esp_tls_cfg_t tls_cfg = {
 .tls_version = ESP_TLS_VER_TLS_1_2, // pin (regression fix / collector floor)
@@ -318,7 +363,7 @@ static esp_tls_t *connect_collector(const char *host, const char *verify, unsign
     }
 
     int count = s_cfg.prepare_client_tls ? s_cfg.prepare_client_tls(s_cfg.station, s_cfg.ca_pem, selected, &tls_cfg) : 0;
-    *can_try_other = count == 2 || count == -2;
+    *choices = (count == 4 || count == -4) ? 4 : ((count == 2 || count == -2) ? 2 : 1);
     if (count < 0 || (count > 0 && !s_cfg.client_tls_proved)) {
         diagnostic(NH_TLS_FAILED, ESP_FAIL, 0);
         return NULL;
@@ -334,7 +379,7 @@ static esp_tls_t *connect_collector(const char *host, const char *verify, unsign
         uint8_t kind=code==ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME ? NH_DNS_FAILED :
             (code>=ESP_ERR_ESP_TLS_CANNOT_CREATE_SOCKET && code<=ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT) ? NH_TCP_FAILED : NH_TLS_FAILED;
         diagnostic(kind,code,tls_code);
-        if (kind != NH_TLS_FAILED) *can_try_other = false;
+        if (kind != NH_TLS_FAILED) *choices = 1;
         ESP_LOGW(TAG,"connect failure: stage=%u code=%d tls=%d verify_flags=0x%x",kind,(int)code,tls_code,tls_flags);
         esp_tls_conn_destroy(tls);
         return NULL;
@@ -429,6 +474,10 @@ static int handshake(esp_tls_t *tls)
         uj_free(&welcome);
         return -2;
     }
+    const uj_node *renew = uj_get(&welcome, uj_root(&welcome), "renewal");
+    s_renewal = ok && renew && renew->kind == UJ_BOOL && renew->number == 1 &&
+                s_cfg.renewal_csr && s_cfg.renewal_stage && s_cfg.renewal_confirm &&
+                s_cfg.client_tls_proved && s_cfg.client_tls_proved();
     atomic_store(&s_durable,ok && durable && durable->kind==UJ_BOOL && durable->number==1);
     // The collector's verdict on the evidence is informational: it labels the data this
     // session sends and never decides whether the session continues.
@@ -476,11 +525,11 @@ static int serve(const char *host, const char *verify, bool via_tunnel)
     s_diag_interface=via_tunnel?NH_VPN:NH_UNKNOWN;s_outstanding=false;s_io_failed=false;
     uint64_t attempt_ms=diag_now();diagnostic(NH_CONNECT_ATTEMPT,0,via_tunnel);
     esp_tls_t *tls = NULL;
-    for (unsigned attempt = 0; attempt < 2; attempt++) {
+    unsigned choices = 1;
+    for (unsigned attempt = 0; attempt < choices; attempt++) {
         unsigned selected = preferred_certificate ^ attempt;
-        bool can_try_other = false;
         s_io_failed = false;
-        tls = connect_collector(host, verify, selected, &can_try_other);
+        tls = connect_collector(host, verify, selected, &choices);
         int hs = tls ? handshake(tls) : -1;
         if (hs == 0) {
             preferred_certificate = selected;
@@ -490,8 +539,8 @@ static int serve(const char *host, const char *verify, bool via_tunnel)
             if (hs == -2 || !s_io_failed) diagnostic(hs == -2 ? NH_AUTH_REJECTED : NH_HANDSHAKE_FAILED, hs, 0);
             esp_tls_conn_destroy(tls);
         }
-        if (!can_try_other || attempt == 1) return hs;
-        ESP_LOGI(TAG, "retrying this collector with the other enrolled client certificate");
+        if (attempt + 1 >= choices) return hs;
+        ESP_LOGI(TAG, "retrying this collector with another stored client certificate");
     }
     int64_t session_start_us = esp_timer_get_time(); // monotonic since boot
 
@@ -532,7 +581,14 @@ static int serve(const char *host, const char *verify, bool via_tunnel)
     int64_t last_tx_us = esp_timer_get_time();
     ack_progress_t progress = { .acked = sent_upto, .since_us = last_tx_us };
 
+    int64_t next_renewal_poll = 0;
     for (;;) {
+        int64_t now = esp_timer_get_time();
+        if (s_renewal && now >= next_renewal_poll) {
+            next_renewal_poll = now + RENEW_POLL_US;
+            // A poll over a newly authenticated leaf is the installation receipt.
+            if (s_cfg.renewal_confirm() && !send_renewal(tls, (const uint8_t *)"P", 1)) break;
+        }
         if (!drain_acks(tls, fd)) break;
         if(spool_acked()>=sent_upto)s_outstanding=false;
         // healthy writes/PONGs are not historian progress. The C6's

@@ -24,6 +24,7 @@ import (
 	"github.com/ptudor/navlistener/internal/identity"
 	"github.com/ptudor/navlistener/internal/metrics"
 	"github.com/ptudor/navlistener/internal/reception"
+	"github.com/ptudor/navlistener/internal/renewal"
 	"github.com/ptudor/navlistener/internal/wire"
 )
 
@@ -177,6 +178,7 @@ type ReceptionCoordinator interface {
 type receptionContextKey struct{}
 
 type PushServer struct {
+	renewal   renewal.Exchange
 	reception ReceptionCoordinator
 	updates   UpdateCoordinator
 
@@ -239,6 +241,8 @@ type PushServer struct {
 // SetDurableTracker installs the regression fix durability watermark source. Must be
 // called before Run/Serve (connections read the field without a lock).
 func (p *PushServer) SetDurableTracker(t *DurableTracker) { p.durable = t }
+
+func (p *PushServer) SetRenewal(exchange renewal.Exchange) { p.renewal = exchange }
 
 func (p *PushServer) SetUpdates(updates UpdateCoordinator) { p.updates = updates }
 func (p *PushServer) SetReception(r ReceptionCoordinator)  { p.reception = r }
@@ -715,7 +719,8 @@ func (p *PushServer) handshake(ctx context.Context, conn net.Conn, w *connWriter
 	}
 	welcome := wire.WelcomeMsg{
 		DurableACK: p.durable != nil, OK: true, AckIntervalMS: int(p.ackInterval / time.Millisecond), Zstd: h.Zstd,
-		SBF: h.SBF,
+		SBF:     h.SBF,
+		Renewal: p.renewal != nil && observerContext.CredentialTier == identity.CredentialHardwareMTLS,
 	}
 	// Hardware evidence is read only now: the HELLO has authenticated and named
 	// a usable feed and session, so an unauthenticated or malformed peer never
@@ -874,6 +879,21 @@ func (p *PushServer) authorize(ctx context.Context, conn net.Conn, token, statio
 	}
 	fingerprintBytes := sha256.Sum256(leaf.Raw)
 	actualFingerprint := hex.EncodeToString(fingerprintBytes[:])
+	if !resolved.SelectCredential(issuer, actualFingerprint) && resolved.CredentialTier == identity.CredentialHardwareMTLS && p.renewal != nil {
+		// A published replacement overlaps the exact previous leaf until the
+		// GPS proves durable installation. All token, realm and TLS checks apply.
+		check := deviceRenewalRequest(resolved, "match")
+		check.Issuer, check.Fingerprint = issuer, actualFingerprint
+		reply, err := p.renewal(ctx, check)
+		if err != nil {
+			return identity.ObserverContext{}, false, fmt.Errorf("%w: %w", ErrAuthorizationUnavailable, err)
+		}
+		if !reply.Allowed {
+			return identity.ObserverContext{}, false, errors.New("unknown renewal credential")
+		}
+		resolved.IssuerSPKI, resolved.CredentialFingerprint = issuer, actualFingerprint
+		resolved.AlternateIssuerSPKI, resolved.AlternateCredentialFingerprint = "", ""
+	}
 	if resolved.AlternateCredentialFingerprint != "" && !resolved.SelectCredential(issuer, actualFingerprint) {
 		return identity.ObserverContext{}, false, errors.New("client certificate does not match either enrolled issuer and leaf fingerprint")
 	}
@@ -1171,6 +1191,7 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 	// unforwarded counts consecutive frames that produced no p.out
 	// delivery; see maxConsecutiveUnforwarded for why it exists and its bound.
 	unforwarded := 0
+	var renewCadence renewalCadence
 	// dropPermanentlyMalformed handles a record a retransmit can never repair.
 	// It is counted, registered as never-persistable so it advances the durable
 	// watermark instead of holding it — otherwise one bad record would wedge
@@ -1329,6 +1350,19 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 				case <-ctx.Done(): // daemon teardown; frame is unacked, feeder replays on reconnect
 					return
 				}
+			}
+		case wire.RenewalRequest:
+			if p.renewal == nil || observerContext.CredentialTier != identity.CredentialHardwareMTLS {
+				unforwarded++
+				break
+			}
+			q, valid := renewCadence.request(observerContext, payload, time.Now())
+			if !valid {
+				unforwarded++
+				break
+			}
+			if err := p.replyRenewal(ctx, w, q); err != nil {
+				return
 			}
 		case wire.Ping:
 			// same rationale as the ack-writer above -- a dead write side must

@@ -13,6 +13,7 @@
 #include "mbedtls/x509_csr.h"
 #include "nvs.h"
 #include "pk_wrap.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,7 +132,98 @@ static size_t cert_length(const unsigned char *record, unsigned i)
     return ((size_t)record[1 + 2*i] << 8) | record[2 + 2*i];
 }
 
-bool observer_tls_install(const char *station, char *certificates)
+// "leaves" always holds a v1 generation, including during an app rollback.
+// The separate trial blob is [2][v1 candidate][v1 predecessor]. Its exact
+// predecessor binds it to the currently installed generation.
+#define TRIAL_CAP (1 + 2 * RECORD_CAP)
+static pthread_mutex_t records_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool selected_trial;
+
+static size_t generation_size(const uint8_t *p, size_t n)
+{
+    if (n < HEADER || p[0] != 1) return 0;
+    size_t a = cert_length(p, 0), b = cert_length(p, 1);
+    if (!a || a > CERT_CAP || b > CERT_CAP || HEADER + a + b > n) return 0;
+    return HEADER + a + b;
+}
+
+static uint8_t *load_blob(nvs_handle_t h, const char *name, size_t maximum, size_t *size)
+{
+    if (nvs_get_blob(h, name, NULL, size) != ESP_OK || *size < HEADER || *size > maximum) return NULL;
+    uint8_t *record = malloc(*size);
+    if (record && nvs_get_blob(h, name, record, size) == ESP_OK) return record;
+    free(record);
+    return NULL;
+}
+
+static bool generations(const uint8_t *record, size_t size, const uint8_t **first,
+                        size_t *first_size, const uint8_t **previous)
+{
+    if (!record || !size) return false;
+    size_t offset = record[0] == 2 ? 1 : 0;
+    *first = record + offset;
+    *first_size = generation_size(*first, size - offset);
+    if (!*first_size) return false;
+    size_t used = offset + *first_size;
+    *previous = NULL;
+    if (!offset) return used == size;
+    size_t tail = generation_size(record + used, size - used);
+    if (!tail || tail != size - used) return false;
+    *previous = record + used;
+    return true;
+}
+
+static uint8_t *load_record(nvs_handle_t h, size_t *size)
+{
+    uint8_t *active = load_blob(h, "leaves", RECORD_CAP, size);
+    if (!active || generation_size(active, *size) != *size) return active;
+    size_t n = 0, first_size;
+    uint8_t *trial = load_blob(h, "trial", TRIAL_CAP, &n);
+    const uint8_t *first, *previous;
+    if (generations(trial, n, &first, &first_size, &previous) && previous &&
+        n - 1 - first_size == *size && !memcmp(previous, active, *size)) {
+        free(active);
+        *size = n;
+        return trial;
+    }
+    free(trial);
+    return active;
+}
+
+static bool save_generation(nvs_handle_t h, const char *name, const uint8_t *buf, size_t len)
+{
+    if (nvs_set_blob(h, name, buf, len) != ESP_OK || nvs_commit(h) != ESP_OK) return false;
+    // A reset after the active write is safe. A stale trial has the wrong
+    // predecessor and will be ignored even if cleanup never ran.
+    if (!strcmp(name, "leaves") && nvs_erase_key(h, "trial") == ESP_OK) (void)nvs_commit(h);
+    return true;
+}
+
+static bool stage_generation(nvs_handle_t h, const uint8_t *new_generation, size_t length)
+{
+    size_t n = 0, active_size;
+    uint8_t *original = load_record(h, &n);
+    const uint8_t *active, *previous;
+    bool ok = generations(original, n, &active, &active_size, &previous);
+    if (ok && previous) {
+        // Keep the proven fallback if an offer is replayed.
+        ok = active_size == length && !memcmp(active, new_generation, length);
+    } else if (ok) {
+        uint8_t *both = malloc(1 + length + active_size);
+        ok = both != NULL;
+        if (both) {
+            both[0] = 2;
+            memcpy(both + 1, new_generation, length);
+            memcpy(both + 1 + length, active, active_size);
+            ok = save_generation(h, "trial", both, 1 + length + active_size);
+            free(both);
+        }
+    }
+    free(original);
+    return ok;
+}
+
+static bool store_certificates(const char *station, char *certificates, bool trial)
 {
     if (!certificates || !*certificates) return false;
     char *second = strchr(certificates, ' ');
@@ -163,12 +255,14 @@ bool observer_tls_install(const char *station, char *certificates)
              !(a->len && a->len == b->len && !memcmp(a->p, b->p, a->len));
     }
     if (ok) {
+        pthread_mutex_lock(&records_mutex);
         nvs_handle_t h;
         ok = nvs_open_from_partition("update_meta", "gps_mtls", NVS_READWRITE, &h) == ESP_OK;
         if (ok) {
-            ok = nvs_set_blob(h, "leaves", record, used) == ESP_OK && nvs_commit(h) == ESP_OK;
+            ok = trial ? stage_generation(h, record, used) : save_generation(h, "leaves", record, used);
             nvs_close(h);
         }
+        pthread_mutex_unlock(&records_mutex);
     }
     mbedtls_x509_crt_free(&certs[0]);
     mbedtls_x509_crt_free(&certs[1]);
@@ -179,6 +273,16 @@ bool observer_tls_install(const char *station, char *certificates)
 
 // Owned exclusively by the pusher task. Console installs replace the NVS blob
 // atomically; an established TLS connection keeps its own parsed certificate.
+bool observer_tls_install(const char *station, char *certificates)
+{
+    return store_certificates(station, certificates, false);
+}
+
+bool observer_tls_stage(const char *station, char *certificates)
+{
+    return store_certificates(station, certificates, true);
+}
+
 static slot_key_t client_key;
 static mbedtls_x509_crt client_cert, server_ca;
 static bool attached;
@@ -211,26 +315,26 @@ int observer_tls_prepare(const char *station, const char *ca, unsigned preferred
     if (err == ESP_ERR_NVS_PART_NOT_FOUND &&
         !esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "update_meta")) return 0;
     if (err != ESP_OK) return -1;
-    size_t size = 0;
-    err = nvs_get_blob(h, "leaves", NULL, &size);
-    uint8_t *record = NULL;
-    if (err == ESP_OK && size > HEADER && size <= RECORD_CAP && (record = malloc(size)) != NULL)
-        err = nvs_get_blob(h, "leaves", record, &size);
+    size_t size = 0, first_size;
+    uint8_t *record = load_record(h, &size);
     nvs_close(h);
     int count = -1;
-    if (record && err == ESP_OK && size >= HEADER && record[0] == 1) {
-        size_t first = cert_length(record, 0), second = cert_length(record, 1);
-        if (first > 0 && first <= CERT_CAP && second <= CERT_CAP && HEADER + first + second == size) {
-            bool alt = second && (preferred & 1);
-            if (second) count = -2;
-            if (slot_key(&client_key) &&
-                checked_leaf(&client_cert, record + HEADER + (alt ? first : 0), alt ? second : first, station, &client_key) &&
-                (!ca || !mbedtls_x509_crt_parse(&server_ca, (const unsigned char *)ca, strlen(ca) + 1))) {
-                cfg->cacert_buf = NULL;
-                cfg->cacert_bytes = 0;
-                cfg->crt_bundle_attach = attach_credentials;
-                count = second ? 2 : 1;
-            }
+    selected_trial = false;
+    const uint8_t *first, *previous;
+    if (generations(record, size, &first, &first_size, &previous)) {
+        selected_trial = previous && !(preferred & 2);
+        const uint8_t *generation = previous && !selected_trial ? previous : first;
+        size_t a = cert_length(generation, 0), b = cert_length(generation, 1);
+        bool alt = b && (preferred & 1);
+        int choices = previous ? 4 : (b ? 2 : 1);
+        count = -choices;
+        if (slot_key(&client_key) &&
+            checked_leaf(&client_cert, generation + HEADER + (alt ? a : 0), alt ? b : a, station, &client_key) &&
+            (!ca || !mbedtls_x509_crt_parse(&server_ca, (const unsigned char *)ca, strlen(ca) + 1))) {
+            cfg->cacert_buf = NULL;
+            cfg->cacert_bytes = 0;
+            cfg->crt_bundle_attach = attach_credentials;
+            count = choices;
         }
     }
     free(record);
@@ -238,3 +342,32 @@ int observer_tls_prepare(const char *station, const char *ca, unsigned preferred
 }
 
 bool observer_tls_proved(void) { return attached && client_key.signed_digest; }
+
+// Called only after this exact leaf has authenticated and the collector accepted
+// HELLO. Permit the retirement poll only after durable local promotion.
+bool observer_tls_confirm(void)
+{
+    if (!selected_trial) return true;
+    bool ok = false;
+    pthread_mutex_lock(&records_mutex);
+    nvs_handle_t h;
+    if (nvs_open_from_partition("update_meta", "gps_mtls", NVS_READWRITE, &h) == ESP_OK) {
+        size_t size = 0, first_size;
+        uint8_t *record = load_record(h, &size);
+        const uint8_t *first, *previous;
+        if (generations(record, size, &first, &first_size, &previous) && previous) {
+            const size_t a = cert_length(first, 0), b = cert_length(first, 1);
+            const unsigned char *leaf = client_cert.raw.p;
+            size_t n = client_cert.raw.len;
+            if (n && ((a == n && !memcmp(first + HEADER, leaf, n)) ||
+                      (b == n && !memcmp(first + HEADER + a, leaf, n)))) {
+                ok = save_generation(h, "leaves", first, first_size);
+            }
+        }
+        free(record);
+        nvs_close(h);
+    }
+    pthread_mutex_unlock(&records_mutex);
+    if (ok) selected_trial = false;
+    return ok;
+}

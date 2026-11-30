@@ -219,26 +219,46 @@ func (s *Service) Validate(r Request) (Validated, error) {
 		out.Core, out.Commission, out.Statement = core[:], record[:], statement
 		c.CommissioningSignerSPKI = keys.SignerFingerprint(record.KeyID())
 	}
+	if err := s.validateCredentials(r, &c, &out); err != nil {
+		return out, err
+	}
+	var err error
+	if c, err = c.Normalize(); err != nil {
+		return out, invalid("%v", err)
+	}
+	out.Context = c
+	return out, nil
+}
+
+func parseCredentialCSR(r Request) (*x509.CertificateRequest, error) {
+	csrBlock, rest := pem.Decode([]byte(r.CSRPEM))
+	if csrBlock == nil || !bytes.HasPrefix(bytes.TrimSpace([]byte(r.CSRPEM)), []byte("-----BEGIN CERTIFICATE REQUEST-----")) || bytes.Count([]byte(r.CSRPEM), []byte("-----BEGIN")) != 1 || len(bytes.TrimSpace(rest)) != 0 || csrBlock.Type != "CERTIFICATE REQUEST" {
+		return nil, invalid("invalid CSR PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(csrBlock.Bytes)
+	if err != nil || csr.CheckSignature() != nil {
+		return nil, invalid("CSR proof of possession is invalid")
+	}
+	if len(csr.DNSNames) != 1 || csr.DNSNames[0] != r.ObserverID || len(csr.IPAddresses)+len(csr.EmailAddresses)+len(csr.URIs) != 0 {
+		return nil, invalid("CSR must request only the observer DNS SAN")
+	}
+	if r.ManufacturerAuthorityID != "" {
+		key, ok := csr.PublicKey.(*ecdsa.PublicKey)
+		if !ok || key.Curve != elliptic.P256() {
+			return nil, invalid("hardware operational key must be ECDSA P-256")
+		}
+	}
+	return csr, nil
+}
+
+func (s *Service) validateCredentials(r Request, c *identity.ObserverContext, out *Validated) error {
 	if (r.CSRPEM == "") != (r.CertificatePEM == "") || (r.AlternateCertificatePEM != "" && r.CertificatePEM == "") {
-		return out, invalid("CSR and issued certificate must be supplied together")
+		return invalid("CSR and issued certificate must be supplied together")
 	}
 	if r.CertificatePEM != "" {
-		csrBlock, rest := pem.Decode([]byte(r.CSRPEM))
-		if csrBlock == nil || len(bytes.TrimSpace(rest)) != 0 || csrBlock.Type != "CERTIFICATE REQUEST" {
-			return out, invalid("invalid CSR PEM")
-		}
-		csr, err := x509.ParseCertificateRequest(csrBlock.Bytes)
-		if err != nil || csr.CheckSignature() != nil {
-			return out, invalid("CSR proof of possession is invalid")
-		}
-		if len(csr.DNSNames) != 1 || csr.DNSNames[0] != r.ObserverID || len(csr.IPAddresses)+len(csr.EmailAddresses)+len(csr.URIs) != 0 {
-			return out, invalid("CSR must request only the observer DNS SAN")
-		}
-		if r.ManufacturerAuthorityID != "" {
-			key, ok := csr.PublicKey.(*ecdsa.PublicKey)
-			if !ok || key.Curve != elliptic.P256() {
-				return out, invalid("hardware operational key must be ECDSA P-256")
-			}
+		csr, err := parseCredentialCSR(r)
+		if err != nil {
+			return err
 		}
 		roots, now := s.Authorities.ClientPool(), s.now()
 		for i, value := range []string{r.CertificatePEM, r.AlternateCertificatePEM} {
@@ -248,29 +268,29 @@ func (s *Service) Validate(r Request) (Validated, error) {
 			data := bytes.TrimSpace([]byte(value))
 			block, tail := pem.Decode(data)
 			if !bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) || bytes.Count(data, []byte("-----BEGIN")) != 1 || block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(tail)) != 0 {
-				return out, invalid("expected one issued leaf certificate per credential")
+				return invalid("expected one issued leaf certificate per credential")
 			}
 			cert, err := x509.ParseCertificate(block.Bytes)
 			if err != nil {
-				return out, invalid("certificate: %v", err)
+				return invalid("certificate: %v", err)
 			}
 			if !bytes.Equal(cert.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) || cert.IsCA || cert.KeyUsage != x509.KeyUsageDigitalSignature || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(cert.UnknownExtKeyUsage) != 0 || len(cert.DNSNames) != 1 || cert.DNSNames[0] != r.ObserverID || len(cert.IPAddresses)+len(cert.EmailAddresses)+len(cert.URIs) != 0 {
-				return out, invalid("leaf does not bind the requested key and sole observer DNS SAN")
+				return invalid("leaf does not bind the requested key and sole observer DNS SAN")
 			}
 			chains, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
 			if err != nil {
-				return out, invalid("%v", err)
+				return invalid("%v", err)
 			}
 			pin, err := s.Authorities.MatchIssuer(chains, r.OperationalAuthorityID)
 			if err != nil {
-				return out, invalid("%v", err)
+				return invalid("%v", err)
 			}
 			if i == 0 {
 				c.IssuerSPKI, c.CredentialFingerprint = pin, authority.Fingerprint(cert.Raw)
 				out.CertificateExpires = &cert.NotAfter
 			} else {
 				if pin == c.IssuerSPKI {
-					return out, invalid("alternate certificate requires a distinct registered issuing key")
+					return invalid("alternate certificate requires a distinct registered issuing key")
 				}
 				c.AlternateIssuerSPKI, c.AlternateCredentialFingerprint = pin, authority.Fingerprint(cert.Raw)
 				out.AlternateCertificateExpires = &cert.NotAfter
@@ -281,12 +301,7 @@ func (s *Service) Validate(r Request) (Validated, error) {
 			c.CredentialTier = identity.CredentialHardwareMTLS
 		}
 	}
-	var err error
-	if c, err = c.Normalize(); err != nil {
-		return out, invalid("%v", err)
-	}
-	out.Context = c
-	return out, nil
+	return nil
 }
 
 func (s *Service) now() time.Time {

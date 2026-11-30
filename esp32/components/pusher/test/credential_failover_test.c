@@ -9,16 +9,20 @@ static int tls_error;
 #include "../src/pusher.c"
 
 enum outcome { ACCEPT, TLS_REJECT, NO_CLIENT_PROOF, HELLO_REJECT, DNS_FAILURE };
-static enum outcome result[2];
+static enum outcome result[4];
 static int credentials, attempts, connections, messages, welcomes, destroyed;
-static unsigned requested[2], current;
+static unsigned requested[4], current;
 static esp_tls_t transport;
+static bool renewal_writes;
+static uint8_t captured[128];
+static size_t captured_length;
+static unsigned staged;
 static uint8_t welcome[64];
 static size_t offset, length;
 
 static int prepare(const char *station, const char *ca, unsigned selected, esp_tls_cfg_t *cfg)
 {
-    assert(!strcmp(station, "observer") && !ca && cfg && attempts < 2);
+    assert(!strcmp(station, "observer") && !ca && cfg && attempts < 4);
     requested[attempts++] = selected;
     current = selected;
     return credentials;
@@ -44,6 +48,12 @@ int esp_tls_conn_new_sync(const char *host, int len, int port, const esp_tls_cfg
 ssize_t esp_tls_conn_write(esp_tls_t *tls, const void *buf, size_t n)
 {
     (void)tls;
+    if (renewal_writes) {
+        assert(n <= sizeof captured - captured_length);
+        memcpy(captured + captured_length, buf, n);
+        captured_length += n;
+        return n;
+    }
     if (n > GNF1_FRAME_HDR) {
         assert(strstr((const char *)buf, "\"token\":\"same-token\""));
         assert(strstr((const char *)buf, "\"session\":\"same-session\""));
@@ -78,6 +88,44 @@ int xTaskCreate(void (*f)(void *), const char *name, int stack, void *arg, int p
 
 static void run(void) { (void)serve("collector.invalid", NULL, false); assert(destroyed == connections); }
 
+static bool build_csr(const char *station, char *pem, size_t capacity)
+{
+    assert(!strcmp(station, "observer") && capacity == GNF1_RENEW_CSR);
+    strcpy(pem, "signed-csr");
+    return true;
+}
+
+static bool stage(const char *station, char *leaves)
+{
+    assert(!strcmp(station, "observer") && !strcmp(leaves, "AAA BBB"));
+    staged++;
+    return true;
+}
+
+static void renewal_flow(void)
+{
+    const char *id = "00112233445566778899aabbccddeeff";
+    s_cfg.renewal_csr = build_csr;
+    s_cfg.renewal_stage = stage;
+    renewal_writes = true;
+    snprintf((char *)s_control_frame, sizeof s_control_frame, "R%s", id);
+    assert(renewal_reply(&transport, 1 + strlen(id)));
+    assert(captured_length == GNF1_FRAME_HDR + 33 + strlen("signed-csr"));
+    assert(captured[0] == GNF1_F_RENEW_REQUEST && gnf1_rd_be32(captured + 1) == captured_length - GNF1_FRAME_HDR);
+    assert(captured[5] == 'S' && !memcmp(captured + 6, id, 32) && !memcmp(captured + 38, "signed-csr", 10));
+    size_t len = (size_t)snprintf((char *)s_control_frame, sizeof s_control_frame, "D%sAAA BBB", id);
+    assert(!renewal_reply(&transport, len) && staged == 1 && preferred_certificate == 0);
+    assert(renewal_reply(&transport, len) && staged == 1); // no reconnect loop on a repeated bad offer
+    s_control_frame[1] = '!';
+    assert(renewal_reply(&transport, len) && staged == 1);
+    renewal_writes = false;
+    scenario(4, HELLO_REJECT, TLS_REJECT);
+    result[2] = NO_CLIENT_PROOF;
+    result[3] = ACCEPT;
+    run();
+    assert(attempts == 4 && requested[0] == 0 && requested[1] == 1 && requested[2] == 2 && requested[3] == 3);
+    assert(messages == 2 && welcomes == 1);
+}
 int main(void)
 {
     s_cfg = (pusher_cfg_t){.station = "observer", .token = "same-token", .session = "same-session",
@@ -109,6 +157,7 @@ int main(void)
     scenario(0, ACCEPT, ACCEPT);
     run();
     assert(attempts == 1 && messages == 1 && welcomes == 1);
+    renewal_flow();
     puts("dual client TLS credential selection, bounded failover and downgrade prevention PASS");
     return 0;
 }

@@ -641,6 +641,9 @@ void app_main(void)
         .insecure = g_cfg.insecure,
         .prepare_client_tls = observer_tls_prepare,
         .client_tls_proved = observer_tls_proved,
+        .renewal_csr = observer_tls_csr,
+        .renewal_stage = observer_tls_stage,
+        .renewal_confirm = observer_tls_confirm,
         .tunnel_host = tunnel_collector_address(), // NULL without a started tunnel
         .tunnel_up = tunnel_up,
         .update_control = nvf_update_control,

@@ -41,6 +41,7 @@ import (
 	"github.com/ptudor/navlistener/internal/metrics"
 	"github.com/ptudor/navlistener/internal/orbitref"
 	"github.com/ptudor/navlistener/internal/reception"
+	"github.com/ptudor/navlistener/internal/renewal"
 	"github.com/ptudor/navlistener/internal/serve"
 	"github.com/ptudor/navlistener/internal/server"
 	"github.com/ptudor/navlistener/internal/state"
@@ -223,6 +224,9 @@ func run() int {
 		if err != nil {
 			log.Error("push endpoint init failed", "error", err)
 			return 1
+		}
+		if cfg.Authorization.RenewalSocket != "" {
+			pushSrv.SetRenewal(renewal.Client(cfg.Authorization.RenewalSocket))
 		}
 		pushSrv.SetReauthorization(cfg.Authorization.RecheckEvery, cfg.Authorization.CacheTTL)
 		pushSrv.SetCollectorInstance(cfg.Collector.InstanceID)

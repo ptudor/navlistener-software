@@ -72,6 +72,8 @@ const (
 	ReceptionExpectation FrameType = 0x0B
 	SnapshotRequest      FrameType = 0x0C
 	ReceptionPower       FrameType = 0x0D
+	RenewalRequest       FrameType = 0x0e
+	RenewalReply         FrameType = 0x0f
 )
 
 var (
@@ -146,6 +148,7 @@ func ValidSession(s string) bool {
 
 // WelcomeMsg is the collector's handshake reply (JSON).
 type WelcomeMsg struct {
+	Renewal       bool   `json:"renewal,omitempty"`
 	OK            bool   `json:"ok"`
 	Error         string `json:"error,omitempty"`
 	AckIntervalMS int    `json:"ack_interval_ms,omitempty"`

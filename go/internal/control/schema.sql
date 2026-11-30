@@ -191,3 +191,22 @@ WHERE e.active AND (e.certificate_expires IS NULL OR e.certificate_expires > now
  AND (e.manufacturer_authority_id IS NULL OR (m.enabled AND EXISTS (
  SELECT 1 FROM navl_authority_pairings p WHERE p.operational_authority_id=e.operational_authority_id
  AND p.manufacturer_authority_id=e.manufacturer_authority_id)));
+
+-- One operator decision and one immutable CSR per renewal. Keep the previous
+-- exact leaf/issuer bindings until a new credential authenticates after storage.
+CREATE TABLE IF NOT EXISTS navl_renewals (
+    sequence bigint GENERATED ALWAYS AS IDENTITY,
+    id text PRIMARY KEY CHECK (id ~ '^[0-9a-f]{32}$'),
+    enrollment_id text NOT NULL REFERENCES navl_enrollments(id),
+    state text NOT NULL CHECK (state IN ('requested','pending','approved','offered','installed','canceled')),
+    requested_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+    changed_at timestamptz NOT NULL DEFAULT now(), csr_pem text NOT NULL DEFAULT '',
+    approved_by text NOT NULL DEFAULT '', confirmed_fingerprint text NOT NULL DEFAULT '',
+    prior_expires timestamptz, prior_alt_expires timestamptz,
+    prior_fingerprint text NOT NULL DEFAULT '', prior_issuer text NOT NULL DEFAULT '',
+    prior_alt_fingerprint text NOT NULL DEFAULT '', prior_alt_issuer text NOT NULL DEFAULT '',
+    certificate_pem text NOT NULL DEFAULT '', alternate_certificate_pem text NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS navl_open_renewal ON navl_renewals(enrollment_id)
+ WHERE state IN ('requested','pending','approved','offered');
+CREATE INDEX IF NOT EXISTS navl_renewal_history ON navl_renewals(enrollment_id,sequence DESC);

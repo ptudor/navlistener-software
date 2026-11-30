@@ -259,3 +259,80 @@ a physical basic-board qualification. Before first enrollment, a reviewed board
 port must pass cold boot/time bootstrap, reconnect, interrupted commissioning,
 live board UID/ATECC/MCU mismatch and actual MCU session-proof checks. A new model code
 alone does not add a driver. No bench result is implied by host tests.
+
+## Remote GPS certificate renewal
+
+A commissioned hardware GPS checks for renewal on its authenticated GNF1 push
+connection at startup and every five minutes while connected. NavControl asks
+for a CSR 365 days before the earlier leaf expires, or one third of the
+certificate lifetime before expiry for terms shorter than three years. The GPS
+signs the CSR with its enrolled ATECC slot-0 key. An operator can start the
+same exchange at any time. A disconnected GPS picks it up on reconnect.
+
+Deploy NavControl first, enable the relay on the collector, then install the
+renewal-capable GPS firmware while its existing credentials are valid. Both
+service processes need access to the same local Unix socket. Give its directory
+to the NavControl service account, set its group to a dedicated group shared
+with the collector, and set directory mode 2750. Start NavControl with
+`-renewal-socket /var/run/navcontrol/renewal.sock`. Configure the collector
+with `renewal_socket = "/var/run/navcontrol/renewal.sock"` in
+`[authorization]`, its existing database DSN and
+`require_client_certificate = true` in `[push]`. The collector keeps its
+read-only database grants. Existing GPS firmware continues streaming with
+its current credentials.
+
+### Request, approve and deliver
+
+Set `NAVCONTROL_TOKEN_FILE` to the private operator token file (mode 0600).
+The tool uses the loopback operator API by default. Set `NAVCONTROL_URL` to
+the authenticated HTTPS operator endpoint for a remote bench. Supply a
+station's enrolled observer ID as `OBSERVER`.
+
+```sh
+python3 tools/renew_observer.py start "$OBSERVER"
+python3 tools/renew_observer.py list
+python3 tools/renew_observer.py due
+python3 tools/renew_observer.py status "$OBSERVER"
+```
+
+When the state is `pending`, inspect the observer, request ID, key fingerprint
+and expiry. For a rehearsal that exercises upload only, cancel the request you started for the drill with
+`python3 tools/renew_observer.py cancel "$OBSERVER" "$ID"` here. The installed
+certificates continue working. A cancellation suppresses automatic retries for
+24 hours. A new manual request can start immediately.
+
+For a full renewal, approve the exact request and save its CSR. Review the
+observer ID and key on each issuing unit. Sign the same CSR once with each
+configured independent issuer. With Factory CA, the commands below save the
+verified public results. Use the normal hardware approval once per issuer.
+The operator can move a single serial adapter between the two commands.
+
+```sh
+python3 tools/renew_observer.py approve "$OBSERVER" "$ID" --csr-out "$ID.csr.pem"
+cactl -port "$ISSUER_C_PORT" -root "$ROOT_BUNDLE" -subject "$OBSERVER" -kind observer \
+  -csr "$ID.csr.pem" sign > "$ID.c.json"
+cactl -port "$ISSUER_D_PORT" -root "$ROOT_BUNDLE" -subject "$OBSERVER" -kind observer \
+  -csr "$ID.csr.pem" sign > "$ID.d.json"
+python3 tools/renew_observer.py publish "$OBSERVER" "$ID" "$ID.c.json" "$ID.d.json"
+python3 tools/renew_observer.py status "$OBSERVER"
+```
+
+The tool also accepts leaf PEM files. Keep each CA's signing receipt. If a
+signing reply is lost, recover the original CA request using its recorded
+request ID before initiating another signature. Repeating a publish with
+the same results is safe. A leaf must fit within the selected issuing chain's
+validity. Renew the intermediate chain in time, or select a shorter leaf term.
+
+`offered` means the server has validated both leaves and accepts both
+generations. The GPS atomically stages the new pair alongside the old pair.
+The previous firmware can still read the installed credential record during a trial.
+After the GPS authenticates to its collector with a new leaf and durably promotes
+the pair, its next poll records `installed` and the fingerprint the collector
+actually saw. Either new issuer can complete that exchange. An interrupted
+delivery or restart resumes on reconnect. The token, slot key, enrollment ID,
+feed grants and publication policy carry through renewal. Revoking the
+enrollment withdraws both generations under the normal collector recheck bounds.
+
+Use `list` for pending approvals and `due` for fleet expiry, including offline units. A station that remains
+offline until every credential expires needs bench recovery. A station with
+legacy firmware needs its firmware update before expiry. The standard GPS signing term is five calendar years.

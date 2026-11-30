@@ -5,14 +5,17 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
+	"github.com/ptudor/navlistener/internal/renewal"
 	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -36,7 +39,20 @@ func run() error {
 	operator := flag.String("operator", "", "audit identity of the authorized operator")
 	hash := flag.String("operator-token-sha256", "", "SHA-256 of the operator's bearer token")
 	check := flag.Bool("check", false, "validate the flags, authority file and DSN file, then exit without connecting")
+	socket := flag.String("renewal-socket", "", "Unix socket shared with the collector for GPS renewal")
 	flag.Parse()
+	if *socket != "" {
+		if !filepath.IsAbs(*socket) {
+			return fmt.Errorf("renewal socket requires an absolute path")
+		}
+		dir, err := os.Stat(filepath.Dir(*socket))
+		if err != nil {
+			return err
+		}
+		if !dir.IsDir() || dir.Mode().Perm()&0022 != 0 {
+			return fmt.Errorf("renewal socket directory must be writable only by its owner")
+		}
+	}
 	if !identity.ValidScopeID(*operator) {
 		return fmt.Errorf("operator id is required")
 	}
@@ -90,6 +106,26 @@ func run() error {
 		return err
 	}
 	srv := &http.Server{Addr: *listen, Handler: svc.Handler(*operator, *hash), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	if *socket != "" {
+		// The directory owner controls the socket. Use a shared service group
+		// with traversal permission for the collector.
+		listener, err := net.Listen("unix", *socket)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		if err = os.Chmod(*socket, 0660); err != nil {
+			return err
+		}
+		device := &http.Server{Handler: renewal.Handler(svc.DeviceRenewal), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096}
+		defer device.Close()
+		go func() {
+			if err := device.Serve(listener); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+				log.Printf("device renewal relay: %v", err)
+				stop()
+			}
+		}()
+	}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

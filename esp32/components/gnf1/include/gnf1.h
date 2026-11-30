@@ -40,6 +40,11 @@ extern "C" {
 // Never-received sequences are skipped past, not waited for, and reconnect replay makes any
 // resulting duplicate harmless.
 #define GNF1_F_ACK         0x04 // collector->feeder: [8B seq] durable watermark (live-only mode: highest received)
+#define GNF1_F_RENEW_REQUEST 0x0e
+#define GNF1_F_RENEW_REPLY   0x0f
+#define GNF1_RENEW_ID        32u
+#define GNF1_RENEW_CSR       1024u
+#define GNF1_RENEW_OFFER     (1u + GNF1_RENEW_ID + 2u * 1868u + 1u)
 #define GNF1_F_PING        0x05 // keepalive
 #define GNF1_F_PONG        0x06 // keepalive
 #define GNF1_F_SIGNED_DATA 0x07 // P-hw: ATECC ECDSA batch (reserved)

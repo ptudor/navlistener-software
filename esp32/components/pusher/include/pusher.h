@@ -42,6 +42,9 @@ typedef struct {
     // A configured client must prove use of its ATECC before sending HELLO.
     int (*prepare_client_tls)(const char *station, const char *server_ca, unsigned preferred, esp_tls_cfg_t *cfg);
     bool (*client_tls_proved)(void);
+    bool (*renewal_csr)(const char *station, char *pem, size_t capacity);
+    bool (*renewal_stage)(const char *station, char *leaves);
+    bool (*renewal_confirm)(void);
     // tunnel_host is the collector's address inside the WireGuard tunnel, or NULL when no
     // tunnel is configured, and tunnel_up reports whether the peer session is valid (NULL
     // means never). While it is, connections go to tunnel_host and TLS still verifies

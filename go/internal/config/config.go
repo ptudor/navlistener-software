@@ -278,6 +278,7 @@ func (s Store) PoolConfig() (*pgxpool.Config, error) {
 // stale authority if NOTIFY is unavailable; RecheckEvery bounds active-feeder-session
 // closure after cache invalidation/expiry.
 type Authorization struct {
+	RenewalSocket string        `toml:"renewal_socket"`
 	DSN           string        `toml:"dsn"`
 	CacheTTLs     string        `toml:"cache_ttl"`
 	CacheTTL      time.Duration `toml:"-"`
@@ -888,6 +889,9 @@ func (c *Config) finalize() error {
 	}
 	if err := parseDurPositive("authorization.session_recheck_interval", c.Authorization.RecheckEverys, &c.Authorization.RecheckEvery, 10*time.Second); err != nil {
 		return err
+	}
+	if c.Authorization.RenewalSocket != "" && (!filepath.IsAbs(c.Authorization.RenewalSocket) || c.Authorization.DSN == "" || !c.Push.RequireClientCertificate) {
+		return fmt.Errorf("authorization.renewal_socket requires an absolute path, database authorization and push.require_client_certificate")
 	}
 	if c.Authorization.CacheTTL > 5*time.Minute {
 		return fmt.Errorf("authorization.cache_ttl %s: must not exceed 5m", c.Authorization.CacheTTL)
