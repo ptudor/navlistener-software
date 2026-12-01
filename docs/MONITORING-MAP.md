@@ -223,9 +223,12 @@ selection and policy-delivery fence. Its `data` contains:
   signals, without source identifiers.
 
 This endpoint is rendered on request rather than stored in the historian's
-fixed feed set. It does not expand that set or change existing feeds. The browser
-polls every 30 seconds, ages witness timestamps locally, and marks snapshots older
-than 90 seconds unknown. It clears observations and selected-location rows after
+fixed feed set. It does not expand that set or change existing feeds. The collector
+reuses one render for up to 30 seconds and the browser polls every 30 seconds, so a
+displayed snapshot can be a minute old. The browser counts a witness when it lies
+within `fresh_seconds` of the snapshot's own time, exactly as the collector counted
+it, shows that snapshot time beside the map, and marks snapshots older than 90
+seconds unknown. It clears observations and selected-location rows after
 a failed request or an audience change. Late responses from earlier requests are
 discarded. Read tokens remain only in tab memory and are cleared when leaving.
 

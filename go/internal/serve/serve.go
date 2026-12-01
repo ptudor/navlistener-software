@@ -85,9 +85,10 @@ func snapshotFeedNames() []string {
 // coverageTTL bounds how stale a served coverage body may be. Coverage is not
 // warmed by the refresh tickers: it is rendered on demand, single-flight, and
 // reused until this age so a stream of requests costs one shard walk and one
-// reference-catalogue propagation per TTL instead of one per request. It is
-// half the feed's declared fresh_seconds (60), so client-side witness ageing
-// (docs/MONITORING-MAP.md) stays inside the contract.
+// reference-catalogue propagation per TTL instead of one per request. A client
+// that polls every 30 s can therefore hold a body up to a minute old, so it
+// judges witness times against the envelope's own time, never its clock, and
+// treats a body older than 90 s as stale (docs/MONITORING-MAP.md).
 const coverageTTL = 30 * time.Second
 
 // cacheKey identifies one warmed envelope: a feed rendered for one audience.

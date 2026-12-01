@@ -43,9 +43,30 @@ test('one station observing most of the local sky meets the practical target', (
   assert.equal(result.uncertain, true);
   assert.equal(worldGrid(model, 10, 1, 10).coveredPercent, 0);
   // Loss of all fresh observations returns red; an absent sky stays unknown.
-  model = modelFromFeed(envelope, new Set([0]), at + 61000);
+  for (const observation of envelope.data.observations) observation.witness_times = [at / 1000 - 61];
+  model = modelFromFeed(envelope, new Set([0]), at);
   assert.equal(assess(model, 0, 0, 10, 1).status, 'gap');
   assert.equal(assess(model, 0, 180, 10, 1).status, 'unknown');
+});
+test('a held snapshot keeps the collector\'s station counts until it is stale', () => {
+  // Two stations heard the satellite 30 s and 59 s before the snapshot; a third
+  // reading is older than the window and a fourth is ahead of the snapshot.
+  const heard = { ...sv, witness_times: [at / 1000 - 30, at / 1000 - 59, at / 1000 - 61, at / 1000 + 5] };
+  const envelope = feed([sv], [heard]);
+  // The collector may reuse a render for 30 s and the page polls every 30 s.
+  for (const held of [0, 10000, 31000, 60000, 89000]) {
+    const model = modelFromFeed(envelope, new Set([0]), at + held);
+    assert.equal(model.stale, false, `held ${held} ms`);
+    assert.equal(model.satellites[0].witnesses, 2, `held ${held} ms`);
+  }
+  const expired = modelFromFeed(envelope, new Set([0]), at + 91000);
+  assert.equal(expired.stale, true);
+  assert.equal(expired.satellites[0].witnesses, 0);
+  // The window is the feed's own, when it states one.
+  envelope.data.fresh_seconds = 45;
+  assert.equal(modelFromFeed(envelope, new Set([0]), at).satellites[0].witnesses, 1);
+  envelope.data.fresh_seconds = 'soon';
+  assert.equal(modelFromFeed(envelope, new Set([0]), at).satellites[0].witnesses, 2);
 });
 test('50% and 80% boundaries grade coverage without hiding individual gaps', () => {
   const satellites = Array.from({ length: 10 }, (_, i) => ({ ...sv, name: `G${i + 1}` }));
@@ -65,8 +86,12 @@ test('redundancy and receipt expiry are independent of orbit availability', () =
   const model = modelFromFeed(envelope, new Set([0]), at);
   assert.equal(assess(model, 0, 0, 10, 1).status, 'covered');
   assert.equal(assess(model, 0, 0, 10, 2).status, 'thin');
-  const expired = modelFromFeed(envelope, new Set([0]), at + 61000);
+  // A receipt older than the window at the snapshot has expired...
+  const expired = modelFromFeed(feed([sv], [observer(1, 61)]), new Set([0]), at);
   assert.equal(assess(expired, 0, 0, 10, 1).status, 'gap');
+  // ...while a fresh one is not turned into a gap by the page holding the snapshot.
+  const held = modelFromFeed(envelope, new Set([0]), at + 61000);
+  assert.equal(assess(held, 0, 0, 10, 1).status, 'covered');
   const stale = modelFromFeed(envelope, new Set([0]), at + 91000);
   assert.equal(assess(stale, 0, 0, 10, 1).status, 'unknown');
 });
@@ -132,7 +157,7 @@ test('position source distinguishes ephemeris, almanac and reference geometry', 
   assert.equal(assess(model, 0, 180, 10, 1).status, 'gap');
   assert.equal(assess(model, 0, 180, 10, 1).unmapped, false);
 });
-test('staleness and witness ageing follow the collector clock from the Date header', () => {
+test('snapshot age follows the collector clock from the Date header', () => {
   const header = new Date(at).toUTCString();
   const fastBrowser = at + 5 * 60000;
   assert.equal(serverOffset(header, fastBrowser), -5 * 60000);

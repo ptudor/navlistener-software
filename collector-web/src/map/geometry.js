@@ -57,9 +57,9 @@ function validPosition(position) {
 export const REFERENCE_STATUSES = new Set(['current', 'delayed', 'unavailable'])
 
 // How far the collector's clock, read from a same-origin response's Date
-// header, is ahead of the browser's. Feed times are collector times, so the
-// staleness and witness windows must be measured on that clock, not the
-// browser's. null when the header is absent or unparsable.
+// header, is ahead of the browser's. Feed times are collector times, so a
+// snapshot's age must be measured on that clock, not the browser's. null when
+// the header is absent or unparsable.
 export function serverOffset(dateHeader, local = Date.now()) {
   const server = Date.parse(dateHeader)
   return Number.isFinite(server) ? server - local : null
@@ -73,6 +73,12 @@ export function modelFromFeed(envelope, selected, now = Date.now()) {
   const sampled = Date.parse(envelope.time)
   if (!Number.isFinite(sampled)) throw new Error('Invalid coverage time')
   const stale = now - sampled > 90000 || sampled - now > 10000
+  // A witness is fresh when it lies inside the feed's window at the snapshot's own
+  // time, which is how the collector counted it. The body can be up to a minute
+  // old by the next poll (the collector reuses a render for 30 s), so measuring
+  // against the browser's advancing clock dropped satellites that were still being
+  // heard. A snapshot that stops being renewed is handled as a whole by `stale`.
+  const fresh = Number.isFinite(data.fresh_seconds) && data.fresh_seconds > 0 ? data.fresh_seconds * 1000 : 60000
   // Parsed once here so the template formats a number or shows "pending";
   // an unknown status is never mistaken for a current reference.
   const fetchedAt = Date.parse(data.reference.fetched_at)
@@ -89,7 +95,7 @@ export function modelFromFeed(envelope, selected, now = Date.now()) {
   const satellites = [...all.values()].filter((satellite) => selected.has(satellite.gnssid)).map((satellite) => {
     const seen = observations.get(satellite.name)
     const witnesses = !stale && Array.isArray(seen?.witness_times)
-      ? seen.witness_times.filter((time) => Number.isFinite(time) && time * 1000 <= now + 1000 && now - time * 1000 <= 60000).length
+      ? seen.witness_times.filter((time) => Number.isFinite(time) && time * 1000 <= sampled + 1000 && sampled - time * 1000 <= fresh).length
       : 0
     const local = !stale && validPosition(seen?.ecef_m)
     const position = local

@@ -40,7 +40,7 @@ let request
 let revision = 0
 let hitTargets = []
 // The collector's clock relative to the browser's, from the latest response.
-// Snapshot and witness times are collector times, so staleness is judged on it.
+// Snapshot times are collector times, so a snapshot's age is judged on it.
 let clockOffset = 0
 const now = () => Date.now() + clockOffset
 
@@ -518,7 +518,11 @@ function draw() {
 }
 
 function handleVisibility() {
-  if (!document.hidden) refresh()
+  if (document.hidden) return
+  // Timers are throttled in a hidden tab: show the held snapshot at its true age
+  // at once, then replace it.
+  recalculate()
+  refresh()
 }
 
 watch([selectedSystems, elevationLimit, stationTarget], recalculate, { deep: true })
