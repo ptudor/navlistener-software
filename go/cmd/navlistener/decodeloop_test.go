@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,13 +62,16 @@ func TestSeptentrioMeasurementLastSeen(t *testing.T) {
 	if len(public.FeedCapabilityReports(now)) != 0 || len(public.FeedStationRF(now)) != 0 {
 		t.Fatal("station timestamp created capability or RF evidence")
 	}
+	if got := public.MonitoringSatellites(now); len(got) != 0 {
+		t.Fatalf("ranging measurement counted on coverage map: %+v", got)
+	}
 	public.Reset()
 	if len(public.ReceiverLastSeen(now)) != 0 {
 		t.Fatal("measurement survived authorization reset")
 	}
 }
 
-func TestSeptentrioNavigationCardUsesPermittedPages(t *testing.T) {
+func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
 	// Synthetic GALRawINAV blocks, encoded with Python's binascii.crc_hqx.
 	const e1 = "2440c145b70f34000000000000004d0100110000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	const mixed = "2440ed62b70f34000000000000004d0100310000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
@@ -132,9 +136,17 @@ func TestSeptentrioNavigationCardUsesPermittedPages(t *testing.T) {
 	if len(public.FeedStationRF(now)) != 0 {
 		t.Fatal("navigation page published RF telemetry")
 	}
+	sats := public.MonitoringSatellites(now)
+	want := []int64{now.Unix(), now.Unix(), now.Add(-time.Second).Unix()}
+	if len(sats) != 1 || sats[0].Name != "E07" || !slices.Equal(sats[0].WitnessTimes, want) || sats[0].Position != nil {
+		t.Fatalf("coverage from permitted pages = %+v, want E07 times %v", sats, want)
+	}
+	if len(public.FeedSVs(now)) != 0 {
+		t.Fatal("page header created decoded navigation state")
+	}
 	public.Reset()
-	if len(public.FeedStationCapabilities(now)) != 0 {
-		t.Fatal("capabilities survived policy reset")
+	if len(public.FeedStationCapabilities(now)) != 0 || len(public.MonitoringSatellites(now)) != 0 {
+		t.Fatal("page evidence survived policy reset")
 	}
 }
 

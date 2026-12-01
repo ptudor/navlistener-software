@@ -5,8 +5,35 @@ import (
 	"sort"
 	"time"
 
+	"github.com/ptudor/gnss"
 	"github.com/ptudor/gnss/gnsstime"
+	"github.com/ptudor/navlistener/internal/ingest"
 )
+
+type monitoringKey struct {
+	system gnss.GNSSID
+	sv     int
+}
+
+// SBF raw navigation pages provide reception evidence. Keep it separate from
+// centrally decoded words, which also feed orbit, health and integrity checks.
+func (s *Store) recordSBFWitness(page ingest.SBFNavigationPage, source string, at time.Time) {
+	if at.IsZero() || !svIDInRange(page.System, page.SvID) || page.System == gnss.SBAS ||
+		page.System == gnss.NavIC || (page.System == gnss.GLONASS && page.SvID > 24) {
+		return
+	}
+	key := monitoringKey{page.System, page.SvID}
+	s.monitoringMu.Lock()
+	defer s.monitoringMu.Unlock()
+	seen := s.monitoringRoster[key]
+	if seen == nil {
+		seen = make(map[string]time.Time)
+		s.monitoringRoster[key] = seen
+	}
+	if at.After(seen[source]) {
+		seen[source] = at
+	}
+}
 
 // MonitoringSatellite reports observation evidence even before a complete
 // ephemeris is assembled. Witnesses are distinct sources across all signals,
@@ -24,6 +51,17 @@ type MonitoringSatellite struct {
 func (s *Store) MonitoringSatellites(now time.Time) []MonitoringSatellite {
 	byName := map[string]*MonitoringSatellite{}
 	witnesses := map[string]map[string]time.Time{}
+	mergeWitnesses := func(name string, seen map[string]time.Time) {
+		for id, at := range seen {
+			if at.After(now) || now.Sub(at) > freshReceiverWindow || !at.After(witnesses[name][id]) {
+				continue
+			}
+			if witnesses[name] == nil {
+				witnesses[name] = make(map[string]time.Time)
+			}
+			witnesses[name][id] = at
+		}
+	}
 	bestSig := map[string]int{}
 	for _, sh := range s.shards {
 		sh.mu.Lock()
@@ -36,13 +74,8 @@ func (s *Store) MonitoringSatellites(now time.Time) []MonitoringSatellite {
 			if sv == nil {
 				sv = &MonitoringSatellite{Name: name, GNSS: int(st.key.G), WitnessTimes: []int64{}}
 				byName[name] = sv
-				witnesses[name] = map[string]time.Time{}
 			}
-			for id, at := range st.seenBy {
-				if !at.After(now) && now.Sub(at) <= freshReceiverWindow && at.After(witnesses[name][id]) {
-					witnesses[name][id] = at
-				}
-			}
+			mergeWitnesses(name, st.seenBy)
 			if sig, ok := bestSig[name]; !ok || st.key.Sig < sig {
 				if st.havePos && !st.posAt.IsZero() && !st.posAt.After(now) && now.Sub(st.posAt) <= posStaleBound && finiteECEF(st.pos) && st.monitoringOrbitCurrent(now) {
 					sv.Position = &[3]float64{st.pos.X, st.pos.Y, st.pos.Z}
@@ -65,10 +98,12 @@ func (s *Store) MonitoringSatellites(now time.Time) []MonitoringSatellite {
 		}
 	}
 	s.monitoringMu.Lock()
-	for name, g := range s.monitoringRoster {
+	for key, seen := range s.monitoringRoster {
+		name := fmt.Sprintf("%c%02d", key.system.Letter(), key.sv)
 		if byName[name] == nil {
-			byName[name] = &MonitoringSatellite{Name: name, GNSS: g, WitnessTimes: []int64{}}
+			byName[name] = &MonitoringSatellite{Name: name, GNSS: int(key.system), WitnessTimes: []int64{}}
 		}
+		mergeWitnesses(name, seen)
 	}
 	s.monitoringMu.Unlock()
 	out := make([]MonitoringSatellite, 0, len(byName))

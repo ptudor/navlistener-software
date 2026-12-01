@@ -679,7 +679,7 @@ type Store struct {
 
 	generation       storeGeneration
 	monitoringMu     sync.Mutex
-	monitoringRoster map[string]int // expired navigation identities, scoped to this view
+	monitoringRoster map[monitoringKey]map[string]time.Time // retained satellite IDs and recent SBF pages by source
 
 	sbasMu sync.Mutex
 	sbas   map[int]*sbasState
@@ -740,7 +740,7 @@ func New(n int) *Store {
 	}
 	s := &Store{
 		shards:           make([]*shard, n),
-		monitoringRoster: make(map[string]int),
+		monitoringRoster: make(map[monitoringKey]map[string]time.Time),
 		sbas:             make(map[int]*sbasState),
 		gloAlmanac:       make(map[int]gloAlmSlot),
 		almanacs:         make(map[almanacKey]keplerAlmanac),
@@ -827,7 +827,9 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 	if f.Obs == nil && f.Words == nil {
 		if page, ok := f.SBFNavigation(); ok {
 			if f.Source != "" {
-				s.recordCapability(f.Source, page.System, page.Signal, f.ObservationTime())
+				at := f.ObservationTime()
+				s.recordCapability(f.Source, page.System, page.Signal, at)
+				s.recordSBFWitness(page, f.Source, at)
 			}
 			return
 		}
@@ -2707,7 +2709,10 @@ func (s *Store) Expire(now time.Time, ttl time.Duration) {
 			if now.Sub(st.lastSeen) > ttl {
 				if st.seenBy != nil {
 					s.monitoringMu.Lock()
-					s.monitoringRoster[fmt.Sprintf("%c%02d", k.G.Letter(), k.Sv)] = int(k.G)
+					id := monitoringKey{k.G, k.Sv}
+					if _, retained := s.monitoringRoster[id]; !retained {
+						s.monitoringRoster[id] = nil
+					}
 					s.monitoringMu.Unlock()
 				}
 				delete(sh.m, k)
@@ -2718,6 +2723,15 @@ func (s *Store) Expire(now time.Time, ttl time.Duration) {
 		}
 		sh.mu.Unlock()
 	}
+	s.monitoringMu.Lock()
+	for _, seen := range s.monitoringRoster {
+		for source, at := range seen {
+			if now.Sub(at) > freshReceiverWindow {
+				delete(seen, source)
+			}
+		}
+	}
+	s.monitoringMu.Unlock()
 }
 
 // stationEvictAfter is how long a filtered-stale sbas/rf entry stays in RAM

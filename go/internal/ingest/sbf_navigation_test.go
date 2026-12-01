@@ -12,17 +12,17 @@ func TestSBFNavigationPages(t *testing.T) {
 		block, words int
 		svid, source byte
 		system       gnss.GNSSID
-		signal       int
+		signal, sv   int
 	}{
-		{"GPS L1", 4017, 10, 1, 0, gnss.GPS, 0}, {"GPS L2", 4018, 10, 2, 3, gnss.GPS, 3},
-		{"GPS L5", 4019, 10, 32, 4, gnss.GPS, 6}, {"GLONASS L1", 4026, 3, 38, 8, gnss.GLONASS, 0},
-		{"GLONASS L2", 4026, 3, 68, 11, gnss.GLONASS, 2}, {"Galileo E1", 4023, 8, 71, 17, gnss.Galileo, 0},
-		{"Galileo E5b", 4023, 8, 106, 21, gnss.Galileo, 5}, {"Galileo mixed", 4023, 8, 74, 49, gnss.Galileo, 0},
-		{"Galileo E5a", 4022, 8, 80, 20, gnss.Galileo, 3}, {"SBAS L1", 4020, 8, 215, 24, gnss.SBAS, 0},
-		{"BeiDou B1I", 4047, 10, 141, 28, gnss.BeiDou, 0}, {"BeiDou B2I", 4047, 10, 180, 29, gnss.BeiDou, 2},
-		{"BeiDou B3I", 4047, 10, 223, 30, gnss.BeiDou, 4}, {"BeiDou B2a", 4219, 18, 245, 14, gnss.BeiDou, 8},
-		{"QZSS L1CA", 4066, 10, 181, 6, gnss.QZSS, 0}, {"QZSS L1CB", 4066, 10, 183, 38, gnss.QZSS, 12},
-		{"QZSS L2", 4067, 10, 187, 7, gnss.QZSS, 4}, {"QZSS L5", 4068, 10, 190, 26, gnss.QZSS, 8},
+		{"GPS L1", 4017, 10, 1, 0, gnss.GPS, 0, 1}, {"GPS L2", 4018, 10, 2, 3, gnss.GPS, 3, 2},
+		{"GPS L5", 4019, 10, 32, 4, gnss.GPS, 6, 32}, {"GLONASS L1", 4026, 3, 38, 8, gnss.GLONASS, 0, 1},
+		{"GLONASS L2", 4026, 3, 68, 11, gnss.GLONASS, 2, 30}, {"Galileo E1", 4023, 8, 71, 17, gnss.Galileo, 0, 1},
+		{"Galileo E5b", 4023, 8, 106, 21, gnss.Galileo, 5, 36}, {"Galileo mixed", 4023, 8, 74, 49, gnss.Galileo, 0, 4},
+		{"Galileo E5a", 4022, 8, 80, 20, gnss.Galileo, 3, 10}, {"SBAS L1", 4020, 8, 215, 24, gnss.SBAS, 0, 158},
+		{"BeiDou B1I", 4047, 10, 141, 28, gnss.BeiDou, 0, 1}, {"BeiDou B2I", 4047, 10, 180, 29, gnss.BeiDou, 2, 40},
+		{"BeiDou B3I", 4047, 10, 223, 30, gnss.BeiDou, 4, 41}, {"BeiDou B2a", 4219, 18, 245, 14, gnss.BeiDou, 8, 63},
+		{"QZSS L1CA", 4066, 10, 181, 6, gnss.QZSS, 0, 1}, {"QZSS L1CB", 4066, 10, 183, 38, gnss.QZSS, 12, 3},
+		{"QZSS L2", 4067, 10, 187, 7, gnss.QZSS, 4, 7}, {"QZSS L5", 4068, 10, 190, 26, gnss.QZSS, 8, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := make([]byte, 12+4*tc.words)
@@ -33,7 +33,7 @@ func TestSBFNavigationPages(t *testing.T) {
 				t.Fatal(err)
 			}
 			p, ok := f.SBFNavigation()
-			if !ok || p.System != tc.system || p.Signal != tc.signal || p.MixedINAV != (tc.source == 49) {
+			if !ok || p.System != tc.system || p.SvID != tc.sv || p.Signal != tc.signal || p.MixedINAV != (tc.source == 49) {
 				t.Fatalf("page %+v ok=%v", p, ok)
 			}
 		})

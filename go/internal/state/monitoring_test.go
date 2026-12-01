@@ -1,6 +1,8 @@
 package state
 
 import (
+	"encoding/hex"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,6 +64,70 @@ func TestMonitoringReplayCannotRefreshOrRewindWitness(t *testing.T) {
 	apply(now.Add(61*time.Second), now.Add(61*time.Second), false)
 	if len(s.MonitoringSatellites(now.Add(61 * time.Second))[0].WitnessTimes) != 0 {
 		t.Fatal("retry or unstamped receipt renewed an expired witness")
+	}
+}
+
+func TestMonitoringMergesGPSWitnessesAcrossFormats(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	s := New(1)
+	for _, source := range []string{"first", "second"} {
+		s.Apply(&ingest.RawFrame{Source: source, Recv: now.Add(-5 * time.Second),
+			GnssID: gnss.GPS, SvID: 5, Words: sf1Words(85)})
+	}
+	// Synthetic G05 L1 and L5 pages. Header CRCs were generated with binascii.crc_hqx.
+	for _, tc := range []struct {
+		source string
+		block  int
+		signal byte
+		header string
+		age    time.Duration
+	}{
+		{"third", 4017, 0, "2440ce55b10f3c00", 3 * time.Second},
+		{"third", 4019, 4, "2440496cb30f3c00", time.Second},
+		{"third", 4017, 0, "2440ce55b10f3c00", time.Minute},
+		{"first", 4017, 0, "2440ce55b10f3c00", 2 * time.Second},
+	} {
+		body := make([]byte, 52)
+		body[6], body[7], body[9] = 5, 1, tc.signal
+		hdr, err := hex.DecodeString(tc.header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := ingest.RestoreSBF(tc.block, body, hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Source, f.Recv, f.RecvLocal, f.RecvStamped = tc.source, now.Add(-tc.age), now, true
+		s.Apply(f)
+	}
+	for _, tc := range []struct {
+		at   time.Time
+		want []int64
+	}{
+		{now, []int64{now.Unix() - 1, now.Unix() - 2, now.Unix() - 5}},
+		{now.Add(58 * time.Second), []int64{now.Unix() - 1, now.Unix() - 2}},
+		{now.Add(59 * time.Second), []int64{now.Unix() - 1}},
+		{now.Add(time.Minute), nil},
+	} {
+		s.Expire(tc.at, time.Minute)
+		got := s.MonitoringSatellites(tc.at)
+		if len(got) != 1 || got[0].Name != "G05" || !slices.Equal(got[0].WitnessTimes, tc.want) {
+			t.Fatalf("at %s got %+v, want G05 times %v", tc.at, got, tc.want)
+		}
+	}
+}
+
+func TestMonitoringScopeForSBF(t *testing.T) {
+	s := New(1)
+	now := time.Now()
+	for _, page := range []ingest.SBFNavigationPage{
+		{System: gnss.GPS, SvID: 33}, {System: gnss.GLONASS, SvID: 25},
+		{System: gnss.SBAS, SvID: 120}, {System: gnss.NavIC, SvID: 1},
+	} {
+		s.recordSBFWitness(page, "station", now)
+	}
+	if got := s.MonitoringSatellites(now); len(got) != 0 {
+		t.Fatalf("out-of-scope satellites on map: %+v", got)
 	}
 }
 

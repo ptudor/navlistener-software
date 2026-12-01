@@ -61,9 +61,12 @@ and every remaining gap, even above the 80% threshold. This maps observations of
 shared satellites anywhere in the audience, not a reception radius around a station.
 
 Station counts deduplicate sources across navigation signals for each satellite.
-They measure recent structural navigation decoding, not bitwise agreement, full
-ephemeris reception on every signal, physical separation, or authenticated RF.
-RAWX measurements and reference downloads never count as navigation witnesses.
+Each station counts once when the collector decodes navigation words or receives
+a CRC-checked Septentrio raw navigation block identifying the satellite and
+signal with a successful broadcast parity or CRC check. A verified page shows
+reception even before a complete ephemeris is available. Ranging measurements
+(RAWX or MeasEpoch) and reference downloads do not contribute. Station counts
+do not establish bitwise agreement, physical separation, or authenticated RF.
 Witness times retain the original observation time across retries. Historical
 spool replay is stored and acknowledged after persistence but cannot refresh
 live observations, receiver telemetry, or detector inputs. Live admission requires

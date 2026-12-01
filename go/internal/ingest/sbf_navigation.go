@@ -6,6 +6,7 @@ import "github.com/ptudor/gnss"
 // broadcast parity or CRC check, inside a separately CRC-checked SBF block.
 type SBFNavigationPage struct {
 	System gnss.GNSSID
+	SvID   int // PRN or GLONASS slot within System
 	Signal int
 	// A combined Galileo I/NAV page uses an E1-B and an E5b sub-page.
 	// SBF attributes the complete page to E1-B. Both bands must be publishable.
@@ -39,26 +40,34 @@ var sbfNavSources = [...]struct {
 	38: {4066, 10, gnss.QZSS, 12},  // QZSRawL1CA, L1 C/B
 }
 
-// sbfSatelliteSystem follows the SVID table (§4.1.9). A reserved ID, an L-band
+// sbfSatellite follows the SVID table (§4.1.9). A reserved ID, an L-band
 // beam or a GLONASS satellite with unknown slot provides no identified satellite.
-func sbfSatelliteSystem(svid byte) (gnss.GNSSID, bool) {
+func sbfSatellite(svid byte) (gnss.GNSSID, int, bool) {
 	switch {
 	case svid >= 1 && svid <= 37:
-		return gnss.GPS, true
-	case svid >= 38 && svid <= 61, svid >= 63 && svid <= 68:
-		return gnss.GLONASS, true
+		return gnss.GPS, int(svid), true
+	case svid >= 38 && svid <= 61:
+		return gnss.GLONASS, int(svid) - 37, true
+	case svid >= 63 && svid <= 68:
+		return gnss.GLONASS, int(svid) - 38, true
 	case svid >= 71 && svid <= 106:
-		return gnss.Galileo, true
-	case svid >= 120 && svid <= 140, svid >= 198 && svid <= 215:
-		return gnss.SBAS, true
-	case svid >= 141 && svid <= 180, svid >= 223 && svid <= 245:
-		return gnss.BeiDou, true
+		return gnss.Galileo, int(svid) - 70, true
+	case svid >= 120 && svid <= 140:
+		return gnss.SBAS, int(svid), true
+	case svid >= 141 && svid <= 180:
+		return gnss.BeiDou, int(svid) - 140, true
 	case svid >= 181 && svid <= 190:
-		return gnss.QZSS, true
-	case svid >= 191 && svid <= 197, svid >= 216 && svid <= 222:
-		return gnss.NavIC, true
+		return gnss.QZSS, int(svid) - 180, true
+	case svid >= 191 && svid <= 197:
+		return gnss.NavIC, int(svid) - 190, true
+	case svid >= 198 && svid <= 215:
+		return gnss.SBAS, int(svid) - 57, true
+	case svid >= 216 && svid <= 222:
+		return gnss.NavIC, int(svid) - 208, true
+	case svid >= 223 && svid <= 245:
+		return gnss.BeiDou, int(svid) - 182, true
 	default:
-		return 0, false
+		return 0, 0, false
 	}
 }
 
@@ -82,7 +91,7 @@ func (f *RawFrame) SBFNavigation() (SBFNavigationPage, bool) {
 	if spec.words == 0 || f.MsgType != spec.block || len(body) != 12+4*spec.words {
 		return SBFNavigationPage{}, false
 	}
-	system, known := sbfSatelliteSystem(body[6])
+	system, sv, known := sbfSatellite(body[6])
 	if !known || system != spec.system {
 		return SBFNavigationPage{}, false
 	}
@@ -90,5 +99,5 @@ func (f *RawFrame) SBFNavigation() (SBFNavigationPage, bool) {
 	if mixed && source != 17 { // the combined page must identify E1 as its source
 		return SBFNavigationPage{}, false
 	}
-	return SBFNavigationPage{System: system, Signal: spec.signal, MixedINAV: mixed}, true
+	return SBFNavigationPage{System: system, SvID: sv, Signal: spec.signal, MixedINAV: mixed}, true
 }

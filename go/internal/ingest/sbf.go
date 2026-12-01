@@ -121,7 +121,7 @@ func (f *RawFrame) HasSBFCodeMeasurement() bool {
 		if size > len(remaining) {
 			return false
 		}
-		_, knownSV := sbfSatelliteSystem(primary[2])
+		_, _, knownSV := sbfSatellite(primary[2])
 		// Both CodeMSB and CodeLSB are zero when the code is unavailable.
 		if knownSV && (primary[3]&0x0f != 0 || binary.LittleEndian.Uint32(primary[4:8]) != 0) {
 			measured = true
