@@ -125,7 +125,7 @@ table):
 | 0 GPS | 6,7 | L5 I/Q | `GpsCnav` |
 | 2 Gal | 0,1 | E1 C/B | `GalInav` |
 | 2 Gal | 3,4 | E5a I/Q | `GalFnav` |
-| 2 Gal | 5,6 | E5b I/Q | `GalInav` page-layout label only — **not dispatched**: carried raw, counted `gal_e5b_deferred`; no `E##@5`/`@6` state or capability is served |
+| 2 Gal | 5,6 | E5b I/Q | `GalInav` page-layout label only — **not dispatched**: carried raw, counted `gal_e5b_deferred`; no `E##@5`/`@6` state or capability is served from a u-blox frame. A Septentrio receiver's verified page gives a reception-only `E##@5` row and the `2:5` capability (OUTPUT.md §1.1) |
 | 3 BDS | 0 | B1I D1 | `BdsD1` |
 | 3 BDS | 1,3 | B1I/B2I D2 | planned/unsupported (`BdsD2` reserved) |
 | 3 BDS | 2 | B2I D1 | planned/unsupported (needs capture-verified ID mapping) |

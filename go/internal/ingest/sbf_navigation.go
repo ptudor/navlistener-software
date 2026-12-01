@@ -15,14 +15,18 @@ type SBFNavigationPage struct {
 
 // The P3 Res3 output, per mosaic-G5 firmware reference 1.0.1 §§4.1.10, 4.2.2.
 // Index by SBF Source and require its specific block and NAVBits array length.
-// Signal IDs on the API use the canonical u-blox numbering (X20 HPG 2.10, table 4).
+// Each signal is the u-blox identifier (X20 HPG 2.10, table 4) of the component
+// that carries the message, the one a u-blox receiver reports with the same
+// broadcast, so both receivers share one satellite row. GPS L2C rides L2 CM
+// (sigId 4, as a ZED-F9P reports it). Capabilities and publication grants
+// compare these in the canonical signal space, where that signal is 0:3.
 var sbfNavSources = [...]struct {
 	block, words int
 	system       gnss.GNSSID
 	signal       int
 }{
 	0:  {4017, 10, gnss.GPS, 0},    // GPSRawCA
-	3:  {4018, 10, gnss.GPS, 3},    // GPSRawL2C
+	3:  {4018, 10, gnss.GPS, 4},    // GPSRawL2C, L2 CM
 	4:  {4019, 10, gnss.GPS, 6},    // GPSRawL5
 	6:  {4066, 10, gnss.QZSS, 0},   // QZSRawL1CA, L1 C/A
 	7:  {4067, 10, gnss.QZSS, 4},   // QZSRawL2C

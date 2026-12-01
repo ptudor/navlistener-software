@@ -152,10 +152,11 @@ func TestSBFNavigationSatelliteSignals(t *testing.T) {
 	apply(l5MT11, 0)
 	apply(l2MT10, 2*time.Second)
 	apply(l2MT11, time.Second)
-	// A u-blox and a Septentrio report the same L2C message.
-	s.Apply(cnavStateFrame(gnss.GPS, 5, 3, cnavMT10(5, 2288, 1, 0, 400), now))
+	// A u-blox and a Septentrio report the same L2C message. The u-blox tags it
+	// L2 CM (sigId 4), as the ZED-F9P capture in ingest/testdata does.
+	s.Apply(cnavStateFrame(gnss.GPS, 5, 4, cnavMT10(5, 2288, 1, 0, 400), now))
 	rows = s.FeedSVs(now)
-	l2, l5 := rows["G05@3"], rows["G05@6"]
+	l2, l5 := rows["G05@4"], rows["G05@6"]
 	if len(rows) != 3 || l2.HealthCode != 1 || l2.Conf != 2 || l5.HealthCode != 3 || l5.IOD == nil || l5.Alert == nil {
 		t.Fatalf("per-carrier CNAV data: %+v", rows)
 	}

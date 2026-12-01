@@ -105,7 +105,10 @@ All of that is what §6.1 migrates. None of it constrains this contract.
 
 Object keyed `name@sigid`. A receiver-verified Septentrio navigation page can
 establish reception before an ephemeris is available. GPS and QZSS L2C and L5
-pages also undergo the collector's CNAV CRC and PRN checks. Each row reports
+pages also undergo the collector's CNAV CRC and PRN checks. A page uses the
+u-blox identifier of the component that carries its message, so one broadcast
+heard by a u-blox and a Septentrio receiver is one row: GPS L2C is `@4`
+(L2 CM), not the `0:3` its capability is named by. Each row reports
 health from that signal's decoded broadcast when available. Otherwise its
 `health_code` is 0. The global navigation totals count these same rows.
 
@@ -581,11 +584,17 @@ fields plus `position_source: "almanac"`, and does not invent `sigid` or `conf`.
 Both are absent—not healthy—while the independent reference is delayed, coasted,
 missing that SV, or outside its orbit fit window.
 
-**Galileo E5b (u-blox sigId 5/6) has no served rows**. E5b I/NAV pages are carried
-raw under the `GalInav` page-layout label and counted under the `gal_e5b_deferred` decode
-label; no `E##@5`/`E##@6` SV entries, station capabilities, or events exist until the E5b
-dispatch ships (it needs E5bSHS/E5bDVS health from I/NAV Word 5 and the E5b single-frequency
-group-delay scaling of OS-SIS-ICD §5.1.5 Eq. 19, and a live E5b capture to validate against).
+**Galileo E5b from a u-blox receiver (sigId 5/6) has no served rows**. Its E5b I/NAV
+pages are carried raw under the `GalInav` page-layout label and counted under the
+`gal_e5b_deferred` decode label; they give no `E##@5`/`E##@6` SV entries, station
+capabilities, or events until the E5b dispatch ships (it needs E5bSHS/E5bDVS health from
+I/NAV Word 5 and the E5b single-frequency group-delay scaling of OS-SIS-ICD §5.1.5 Eq. 19,
+and a live E5b capture to validate against). A Septentrio receiver's verified E5b page is
+different evidence: it gives a reception-only `E##@5` row (§1.1) and the `2:5` capability,
+with no health, orbit or events. The same holds for the other signals the collector does
+not decode (BeiDou B2I, B3I and the GEO D2 message, GLONASS L2OF as its own row): a
+Septentrio page shows their reception, a u-blox frame does not yet, so the two receiver
+families' signal and frame totals are not comparable for those signals.
 
 ---
 

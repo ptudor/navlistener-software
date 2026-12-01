@@ -14,7 +14,7 @@ func TestSBFNavigationPages(t *testing.T) {
 		system       gnss.GNSSID
 		signal, sv   int
 	}{
-		{"GPS L1", 4017, 10, 1, 0, gnss.GPS, 0, 1}, {"GPS L2", 4018, 10, 2, 3, gnss.GPS, 3, 2},
+		{"GPS L1", 4017, 10, 1, 0, gnss.GPS, 0, 1}, {"GPS L2", 4018, 10, 2, 3, gnss.GPS, 4, 2},
 		{"GPS L5", 4019, 10, 32, 4, gnss.GPS, 6, 32}, {"GLONASS L1", 4026, 3, 38, 8, gnss.GLONASS, 0, 1},
 		{"GLONASS L2", 4026, 3, 68, 11, gnss.GLONASS, 2, 30}, {"Galileo E1", 4023, 8, 71, 17, gnss.Galileo, 0, 1},
 		{"Galileo E5b", 4023, 8, 106, 21, gnss.Galileo, 5, 36}, {"Galileo mixed", 4023, 8, 74, 49, gnss.Galileo, 0, 4},
