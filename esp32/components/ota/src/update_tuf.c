@@ -354,7 +354,17 @@ int nvf_tuf_refresh(nvf_tuf_trust_t *trust,unsigned channel_index,const nvf_upda
         for(unsigned role=UP_TIMESTAMP;role<=UP_SNAPSHOT;role++) {
             if(same_authority(&root,&newer,role))continue;
             candidate->versions[role]=0;memset(candidate->digests[role],0,32);
-            if(role==UP_SNAPSHOT)memset(candidate->snapshot_versions,0,sizeof candidate->snapshot_versions);
+            if(role!=UP_SNAPSHOT)continue;
+            // The snapshot is what binds every targets-family version, so a root that
+            // replaces its keys starts those floors and the channel generations again
+            // (TUF 5.3.11). Otherwise whoever held the old online keys could publish a
+            // role or a channel at the largest version once and no later publication
+            // could ever be accepted. The new floors come from the first snapshot the
+            // new key signs.
+            memset(candidate->snapshot_versions,0,sizeof candidate->snapshot_versions);
+            for(unsigned family=UP_TARGETS;family<UP_ROLES;family++){candidate->versions[family]=0;memset(candidate->digests[family],0,32);}
+            memset(candidate->generations,0,sizeof candidate->generations);
+            memset(candidate->generation_digests,0,sizeof candidate->generation_digests);
         }
         candidate->root_length=size;memcpy(candidate->root,bytes,size);candidate->root[size]=0;
         if(!io->save(io->context,candidate)){close_meta(&newer);err=UP_STORAGE;goto done;}

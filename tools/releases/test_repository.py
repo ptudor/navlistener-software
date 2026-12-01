@@ -171,6 +171,35 @@ class RepositoryTests(unittest.TestCase):
         (old / "metadata/2.root.json").write_bytes(self.signers.sign("root", root))
         self.client(0, second=(old, 2004))
 
+    def test_new_snapshot_keys_restart_the_floors_the_old_keys_ran_forward(self):
+        # One channel key with the snapshot and timestamp keys can publish that
+        # channel at the largest version and generation a device reads. Nothing
+        # higher exists, so only a restart of those floors lets it follow again.
+        self.repo.publish_local()
+        self.repo.versions["lab"] = 2**64 - 2
+        self.repo.set_channel("lab", 31, "releases/31.json", generation=2**64 - 1)
+        self.repo.online()
+        self.repo.publish_local()
+        attacked = self.directory.parent / "attacked"
+        shutil.copytree(self.directory, attacked)
+        # The root hands the snapshot and timestamp roles to new keys and the
+        # channel is published again at ordinary numbers.
+        fresh = json.loads(init_test_keys(self.directory.parent / "TEST-ONLY-next").read_bytes())
+        merged = copy.deepcopy(self.signers.config)
+        for role in ("root", "targets", "snapshot", "timestamp"):
+            merged["roles"][role] = fresh["roles"][role]
+        path = self.directory.parent / "TEST-ONLY-next/handover.json"
+        atomic(path, encoded(merged), private=True)
+        self.repo.rotate_root(Signers(path, profile="test"))
+        self.repo.versions["lab"] = 1000
+        self.repo.set_channel("lab", 31, "releases/31.json", generation=7)
+        self.repo.online()
+        self.assertIn("sequence=31", self.client(0))
+        # A device that fetched the run-forward metadata follows the new keys too.
+        output = self.client(0, first=attacked, second=(self.directory, 0))
+        self.assertIn("refresh=0 sequence=31", output)
+        self.assertIn("second=0", output)
+
     def body(self, role):
         value = self.repo.metadata[role].signed.to_dict()
         return {key: value[key] for key in value if key not in ("version", "expires")}

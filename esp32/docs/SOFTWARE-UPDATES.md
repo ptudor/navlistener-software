@@ -540,7 +540,13 @@ The device persists the highest trusted version for every TUF role, the channel
 generation, installed release sequence, and last trusted time. A check requires
 each verified metadata role to be committed before fetching its descendants;
 a later missing file or failed verification must not erase a rollback floor,
-including across reboot. A signed withdrawal takes effect even when the
+including across reboot. Only the root can restart a floor: a new root that
+replaces the timestamp keys restarts the timestamp floor, and one that replaces
+the snapshot keys restarts the snapshot floor, the floor of every targets-family
+role and each channel generation, since the snapshot is what binds those
+versions. That is the recovery from online keys that published a role or a
+channel at a number nothing can exceed; renewing a root under the same keys
+restarts nothing. A signed withdrawal takes effect even when the
 withdrawn release's manifest cannot be downloaded. A check also requires
 trusted time; the current firmware already needs it for HTTPS certificate
 validation. A verified, staged image may survive metadata expiry, but automatic
@@ -565,7 +571,11 @@ requires an authorized TUF release-manifest target file and a Secure Boot
 signature. Compromise of the origin or collector cannot produce a valid new
 application without both. Compromise of a promotion or timestamp key can
 disrupt availability, so the app reports expired or invalid metadata distinctly
-and the offline root can rotate those roles.
+and the offline root can replace the snapshot and timestamp keys, which also
+restarts the version floors those keys could have run forward. A channel key is
+named by the targets role and stays delegated after that; without the snapshot
+key it can no longer place anything in a snapshot. Replacing a delegated key
+itself is not yet a release command.
 
 The production baseline provisions exactly three independently generated
 RSA-3072 Secure Boot keys and digest slots: active, rotation, and recovery. The
