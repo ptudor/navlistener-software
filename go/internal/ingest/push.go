@@ -1310,10 +1310,10 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 			} else {
 				f.Observer = observerContext // trusted handshake result; never record metadata
 				f.Admission, _ = ctx.Value(admissionContextKey{}).(*Admission)
-				f.Seq, f.HasSeq = seq, true        // historian dedup key : this connection may be a replay
-				f.Session = session                // boot-identity half of the dedup key
-				if f.RF == nil && f.Words != nil { // byte frames use CapturedOnlyTotal, not gnssid=0
-					metrics.FramesTotal.WithLabelValues(observer, fmt.Sprint(int(f.GnssID))).Inc()
+				f.Seq, f.HasSeq = seq, true // historian dedup key : this connection may be a replay
+				f.Session = session         // boot-identity half of the dedup key
+				if f.RF == nil {
+					countNavigationFrame(observer, f)
 				}
 				// register receipt BEFORE the decode handoff, so the
 				// store's resolution can never race its own arrival. Board and RF

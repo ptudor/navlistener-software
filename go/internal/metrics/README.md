@@ -101,6 +101,11 @@ counter is the unconditional signal for longer outages.
 | `navlistener_decode_panics_total` | counter | gnssid |
 | `navlistener_captured_only_frames_total` | counter | — |
 
+**`frames_total`** counts navigation frames as they are received, before any decode: a
+u-blox word frame under its constellation, and a Septentrio navigation page the receiver
+marked as passing its parity or CRC check under the page's constellation. A station of
+either receiver family therefore shows its navigation rate here.
+
 **`nav_crc_fail_total`** counts frames dropped for a failed parity/CRC check. When the historian
 is enabled, raw bytes are enqueued *before* live-state decode, so they remain available for
 forensics even when this check rejects the frame. The `source` label is what makes a noisy
@@ -114,7 +119,9 @@ every few seconds, or crafted frames replay it deliberately. Any nonzero value h
 investigating immediately.
 
 **`captured_only_frames_total`** counts valid raw frames persisted but intentionally not decoded
-into live state — the `capture_only` sources (SBF, RTCM) pending central decoders. An SBF
+into live state — the `capture_only` sources (SBF, RTCM) pending central decoders. A verified
+SBF navigation page is counted under `frames_total` instead, and one the receiver marked as
+failing its check stays here. An SBF
 ReceiverStatus block is decoded and is not counted here; one that fails to decode is, and is
 also counted as `sbf_receiver_status` under `ingest_errors_total` (dial) or
 `push_errors_total` (push).

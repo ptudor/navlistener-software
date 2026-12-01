@@ -314,14 +314,30 @@ func (m *Manager) emit(ctx context.Context, src config.Source) func(*RawFrame) {
 	}
 	return func(f *RawFrame) {
 		f.Observer = observer
-		if f.Obs == nil && f.RF == nil && f.Words != nil { // byte frames use CapturedOnlyTotal
-			metrics.FramesTotal.WithLabelValues(src.Name, strconv.Itoa(int(f.GnssID))).Inc()
+		if f.Obs == nil && f.RF == nil {
+			countNavigationFrame(src.Name, f)
 		}
 		select {
 		case m.out <- f:
 		case <-ctx.Done():
 		}
 	}
+}
+
+// countNavigationFrame adds one frame to navlistener_frames_total: a word frame
+// under its header's constellation, a receiver-verified SBF navigation page
+// under the page's. Any other byte frame has no constellation of its own; it is
+// counted where it is applied (CapturedOnlyTotal), never under gnssid=0.
+func countNavigationFrame(source string, f *RawFrame) {
+	system := f.GnssID
+	if f.Words == nil {
+		page, ok := f.SBFNavigation()
+		if !ok {
+			return
+		}
+		system = page.System
+	}
+	metrics.FramesTotal.WithLabelValues(source, strconv.Itoa(int(system))).Inc()
 }
 
 func dialCtx(ctx context.Context, addr string) (net.Conn, error) {

@@ -1,9 +1,12 @@
 package ingest
 
 import (
+	"strconv"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/ptudor/gnss"
+	"github.com/ptudor/navlistener/internal/metrics"
 )
 
 func TestSBFNavigationPages(t *testing.T) {
@@ -74,5 +77,33 @@ func TestSBFNavigationRejectsUnverifiedPages(t *testing.T) {
 	body[6], body[7] = 1, 1
 	if _, ok := (&RawFrame{MsgType: 4017, Bytes: body}).SBFNavigation(); ok {
 		t.Fatal("published legacy body without verified SBF header")
+	}
+}
+
+// A Septentrio station's navigation pages belong in the per-source frame counter
+// beside a u-blox station's word frames, under the page's own constellation.
+func TestNavigationFrameCounterIncludesSBFPages(t *testing.T) {
+	const source = "frame-counter-test"
+	count := func(system gnss.GNSSID) float64 {
+		return testutil.ToFloat64(metrics.FramesTotal.WithLabelValues(source, strconv.Itoa(int(system))))
+	}
+	page := func(block, words int, svid, passed, signal byte) *RawFrame {
+		body := make([]byte, 12+4*words)
+		body[6], body[7], body[9] = svid, passed, signal
+		wire := sbfWrap(uint16(block), body)
+		f, err := RestoreSBF(block, body, wire[:8])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	countNavigationFrame(source, page(4017, 10, 5, 1, 0))                                     // GPS L1 C/A
+	countNavigationFrame(source, page(4023, 8, 77, 1, 17))                                    // Galileo E1
+	countNavigationFrame(source, page(4023, 8, 77, 1, 21))                                    // Galileo E5b
+	countNavigationFrame(source, page(4023, 8, 77, 0, 17))                                    // failed the receiver's CRC
+	countNavigationFrame(source, page(SBFMeasEpochBlock, 10, 5, 1, 0))                        // not a navigation page
+	countNavigationFrame(source, &RawFrame{GnssID: gnss.BeiDou, SvID: 7, Words: []uint32{0}}) // a u-blox word frame
+	if gps, gal, bds := count(gnss.GPS), count(gnss.Galileo), count(gnss.BeiDou); gps != 1 || gal != 2 || bds != 1 {
+		t.Fatalf("frames counted: GPS %v, Galileo %v, BeiDou %v; want 1, 2, 1", gps, gal, bds)
 	}
 }

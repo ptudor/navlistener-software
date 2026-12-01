@@ -36,10 +36,11 @@ var (
 		Help: "Build identity; value is always 1.",
 	}, []string{"version", "build_number", "revision", "build_time"})
 
-	// FramesTotal counts raw nav frames ingested, by source and constellation.
+	// FramesTotal counts raw nav frames ingested, by source and constellation:
+	// word frames and receiver-verified Septentrio navigation pages alike.
 	FramesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "navlistener_frames_total",
-		Help: "Raw nav frames ingested, by source and gnssId.",
+		Help: "Raw nav frames and receiver-verified SBF navigation pages ingested, by source and gnssId.",
 	}, []string{"source", "gnssid"})
 
 	LiveProjectionRejectedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
