@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -61,21 +62,34 @@ func TestCurrentPositionRefusesDelayedAndCoastedReference(t *testing.T) {
 	}
 	c.data = diskCatalogue{FetchedAt: at, Orbits: orbits}
 
-	var name string
-	for candidate := range c.data.Orbits {
-		name = candidate
-		break
+	// The fixture keeps each satellite's newest record, and only some of those
+	// cover the test epoch. Every satellite that is current is checked, in name
+	// order: taking whichever one the map yielded first made this test fail
+	// whenever that satellite's record did not cover the epoch.
+	names := make([]string, 0, len(c.data.Orbits))
+	for name := range c.data.Orbits {
+		names = append(names, name)
 	}
-	if name == "" {
-		t.Fatal("fixture contains no reference orbits")
+	sort.Strings(names)
+	current := 0
+	for _, name := range names {
+		sv, ok := c.CurrentPosition(name, at, at)
+		if !ok {
+			continue
+		}
+		current++
+		if sv.Position == nil || sv.Extrapolated {
+			t.Fatalf("%s: current position = %+v", name, sv)
+		}
+		if _, ok := c.CurrentPosition(name, at.Add(36*time.Minute), at); ok {
+			t.Fatalf("%s: delayed reference was admitted to the integrity comparison", name)
+		}
+		if _, ok := c.CurrentPosition(name, at, at.Add(time.Second)); ok {
+			t.Fatalf("%s: future observation epoch was admitted", name)
+		}
 	}
-	if sv, ok := c.CurrentPosition(name, at, at); !ok || sv.Position == nil || sv.Extrapolated {
-		t.Fatalf("current position = %+v, %v", sv, ok)
+	if current == 0 {
+		t.Fatal("fixture has no reference orbit that is current at the test epoch")
 	}
-	if _, ok := c.CurrentPosition(name, at.Add(36*time.Minute), at); ok {
-		t.Fatal("delayed reference was admitted to the integrity comparison")
-	}
-	if _, ok := c.CurrentPosition(name, at, at.Add(time.Second)); ok {
-		t.Fatal("future observation epoch was admitted")
-	}
+	t.Logf("%d of %d fixture orbits are current at the test epoch", current, len(names))
 }
