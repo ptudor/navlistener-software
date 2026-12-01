@@ -141,12 +141,64 @@ func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
 	if len(sats) != 1 || sats[0].Name != "E07" || !slices.Equal(sats[0].WitnessTimes, want) || sats[0].Position != nil {
 		t.Fatalf("coverage from permitted pages = %+v, want E07 times %v", sats, want)
 	}
-	if len(public.FeedSVs(now)) != 0 {
-		t.Fatal("page header created decoded navigation state")
+	svs := public.FeedSVs(now)
+	e1row, e5row := svs["E07@0"], svs["E07@5"]
+	if len(svs) != 2 || e1row.Name != "E07" || e1row.LastSeenS != 0 ||
+		e5row.SigID != 5 || e5row.LastSeenS != 1 || e5row.HealthCode != 0 || e5row.IOD != nil {
+		t.Fatalf("published per-signal reception: %+v", svs)
+	}
+	if g := public.FeedGlobal(now); g.TotalLiveSVs != 1 || g.TotalLiveSignals != 2 {
+		t.Fatalf("published navigation counts: %+v", g)
+	}
+	if len(public.DecodedSVs(now)) != 0 {
+		t.Fatal("page header created decoded integrity data")
 	}
 	public.Reset()
-	if len(public.FeedStationCapabilities(now)) != 0 || len(public.MonitoringSatellites(now)) != 0 {
+	if len(public.FeedStationCapabilities(now)) != 0 || len(public.MonitoringSatellites(now)) != 0 ||
+		len(public.FeedSVs(now)) != 0 || public.FeedGlobal(now).TotalLiveSignals != 0 {
 		t.Fatal("page evidence survived policy reset")
+	}
+}
+
+func TestSBFNavigationSignalGrantsApplyToSatelliteFeed(t *testing.T) {
+	block, err := hex.DecodeString("24404e31b30f3c0000000000000005010004000000a0148b00041e010000c8000000000000000000000000000000000000000000b605000000006093")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		mode    identity.AggregateUse
+		signals []identity.Signal
+		want    int
+	}{
+		{"public-l5", identity.AggregatePublicAttributed, []identity.Signal{{GnssID: 0, SigID: 6}}, 1},
+		{"only-l1", identity.AggregatePublicAttributed, []identity.Signal{{GnssID: 0, SigID: 0}}, 0},
+		{"private", identity.AggregatePrivate, nil, 0},
+		{"anonymous", identity.AggregatePublicAnonymous, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			f := scanOne(t, block, now)
+			f.Source, f.Recv, f.RecvStamped, f.RecvLocal = "station", now, true, now
+			f.Observer = identity.NewPrivateContext(f.Source, identity.CredentialToken)
+			f.Observer.Publication.AggregateUse = tc.mode
+			f.Observer.Publication.Signals = tc.signals
+			if tc.mode == identity.AggregatePublicAttributed {
+				f.Observer.Publication.StationMetadata = identity.MetadataCoarse
+			}
+			frames := make(chan *ingest.RawFrame, 1)
+			frames <- f
+			close(frames)
+			op, public := state.New(1), state.NewProjection(1)
+			var last atomic.Int64
+			decodeLoop(frames, op, public, state.NewProjection(1), nil, slog.New(slog.NewTextHandler(io.Discard, nil)), &last, nil, nil, nil)
+			if op.FeedSVs(now)["G05@6"].HealthCode != 3 {
+				t.Fatal("operator did not decode the L5 health bit")
+			}
+			if len(public.FeedSVs(now)) != tc.want || public.FeedGlobal(now).TotalLiveSignals != tc.want {
+				t.Fatal("satellite row or signal count disagrees with the publication grant")
+			}
+		})
 	}
 }
 

@@ -264,19 +264,51 @@ type SBASEntry struct {
 
 // FeedSVs builds the svs feed as of now (docs/OUTPUT.md §1.1).
 func (s *Store) FeedSVs(now time.Time) map[string]FeedSV {
+	return s.feedSVs(now, s.sbfSignalTimes())
+}
+
+// DecodedSVs supplies the integrity detector with independently decoded
+// navigation and observables. A page receipt alone cannot refresh that evidence.
+func (s *Store) DecodedSVs(now time.Time) map[string]FeedSV {
+	return s.feedSVs(now, nil)
+}
+
+func (st *svState) hasFeedData() bool {
+	return st.haveEph || st.haveGloEph || len(st.ionoBySource) != 0
+}
+
+func (s *Store) feedSVs(now time.Time, receipts map[Key]time.Time) map[string]FeedSV {
 	out := make(map[string]FeedSV)
 	weights := s.sourceVoteWeights(now)
 	for _, sh := range s.shards {
 		sh.mu.Lock()
-		for _, st := range sh.m {
-			if !st.haveEph && !st.haveGloEph && len(st.ionoBySource) == 0 {
-				continue // neither ephemeris nor observables yet: nothing to publish
+		for key, st := range sh.m {
+			at, received := receipts[key]
+			if !received && !st.hasFeedData() {
+				continue
 			}
-			out[st.key.Name()] = st.feedSV(now, weights)
+			row := st.feedSV(now, weights)
+			if at.After(st.lastSeen) {
+				row.LastSeenS = int(now.Sub(at).Seconds())
+			}
+			out[key.Name()] = row
+			delete(receipts, key)
 		}
 		sh.mu.Unlock()
 	}
+	for key, at := range receipts {
+		out[key.Name()] = signalRow(key, at, now)
+	}
 	return out
+}
+
+func signalRow(key Key, seen, now time.Time) FeedSV {
+	return FeedSV{
+		FullName: fullName(key.G, key.Sv, key.Sig),
+		Name:     fmt.Sprintf("%c%02d", key.G.Letter(), key.Sv),
+		GnssID:   int(key.G), SvID: key.Sv, SigID: key.Sig,
+		LastSeenS: int(now.Sub(seen).Seconds()),
+	}
 }
 
 // freshReceiverWindow bounds how recently a source must have observed a decoded
@@ -299,17 +331,8 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 	if st.haveHealth {
 		code, level = healthFor(g, st.key.Sig, st.health)
 	}
-	e := FeedSV{
-		FullName:         fullName(g, st.key.Sv, st.key.Sig),
-		Name:             fmt.Sprintf("%c%02d", g.Letter(), st.key.Sv),
-		GnssID:           int(g),
-		SvID:             st.key.Sv,
-		SigID:            st.key.Sig,
-		HealthCode:       code,
-		HealthIssueLevel: level,
-		HealthSubcode:    st.health,
-		LastSeenS:        int(now.Sub(st.lastSeen).Seconds()),
-	}
+	e := signalRow(st.key, st.lastSeen, now)
+	e.HealthCode, e.HealthIssueLevel, e.HealthSubcode = code, level, st.health
 	// count the sources corroborating this entry within the fresh
 	// window; prune the rest so the map stays bounded by the CURRENT fleet (a
 	// renamed source ages out here rather than lingering). Mutating under the
@@ -608,23 +631,30 @@ func (s *Store) FeedGlobal(now time.Time) GlobalFeed {
 	g := GlobalFeed{LeapSeconds: int(gpsUTCOffset), Counts: map[string]int{}}
 	svs := map[gnss.GNSSID]map[int]bool{} // distinct SVIDs per constellation
 	var last time.Time
+	signals := s.sbfSignalTimes()
 	for _, sh := range s.shards {
 		sh.mu.Lock()
-		for _, st := range sh.m {
-			if !st.haveEph && !st.haveGloEph {
+		for key, st := range sh.m {
+			at, received := signals[key]
+			if !received && !st.hasFeedData() {
 				continue
 			}
-			g.TotalLiveSignals++
-			g.Counts[st.key.G.String()+"_sigs"]++
-			if svs[st.key.G] == nil {
-				svs[st.key.G] = map[int]bool{}
-			}
-			svs[st.key.G][st.key.Sv] = true
-			if st.lastSeen.After(last) {
-				last = st.lastSeen
+			if !received || st.lastSeen.After(at) {
+				signals[key] = st.lastSeen
 			}
 		}
 		sh.mu.Unlock()
+	}
+	g.TotalLiveSignals = len(signals)
+	for key, at := range signals {
+		g.Counts[key.G.String()+"_sigs"]++
+		if svs[key.G] == nil {
+			svs[key.G] = map[int]bool{}
+		}
+		svs[key.G][key.Sv] = true
+		if at.After(last) {
+			last = at
+		}
 	}
 	for id, set := range svs {
 		g.Counts[id.String()+"_svs"] = len(set)
@@ -632,8 +662,7 @@ func (s *Store) FeedGlobal(now time.Time) GlobalFeed {
 	}
 	// SBAS nav state lives in s.sbas (never the shards), so its counts were
 	// structurally absent even with live WAAS/EGNOS reception. Count fresh PRNs — one SV and
-	// one signal each. (total_live_* stays shard-derived; the finding scopes this to the
-	// per-constellation counts, not the live totals.)
+	// one signal each. The navigation totals above cover the rows in the svs feed.
 	s.sbasMu.Lock()
 	sbasN := 0
 	for _, st := range s.sbas {

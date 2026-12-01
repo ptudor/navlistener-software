@@ -1237,7 +1237,7 @@ func detectEvents(live *state.Store, det *detect.Detector, audienceKey string, r
 	// the detector reads the UNFILTERED SBAS view (SBASDetect) so a dark
 	// GEO stays classifiable after the served feed drops it — the sbas_lost event
 	// has no input otherwise. The served /gnss feed keeps using FeedSBAS.
-	svs := live.FeedSVs(now)
+	svs := live.DecodedSVs(now)
 	events := det.Tick(now, svs, live.SBASDetect(now), live.LiveReceivers(now))
 	events = append(events, det.TickOrbitReference(now, referenceOrbitComparisons(
 		reference, now, svs, live.AlmanacReferencePositions(now)))...)

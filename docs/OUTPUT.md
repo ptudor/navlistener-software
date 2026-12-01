@@ -103,8 +103,13 @@ All of that is what §6.1 migrates. None of it constrains this contract.
 
 ### 1.1 `svs` — one entry per satellite×signal
 
-Object keyed `name@sigid`. Fields (absent = unknown; a present field always has the type
-below):
+Object keyed `name@sigid`. A receiver-verified Septentrio navigation page can
+establish reception before an ephemeris is available. GPS and QZSS L2C and L5
+pages also undergo the collector's CNAV CRC and PRN checks. Each row reports
+health from that signal's decoded broadcast when available. Otherwise its
+`health_code` is 0. The global navigation totals count these same rows.
+
+Optional fields are absent until known.
 
 | Field | Type | Meaning / source |
 |---|---|---|

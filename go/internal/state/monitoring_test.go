@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"slices"
 	"testing"
@@ -67,6 +68,24 @@ func TestMonitoringReplayCannotRefreshOrRewindWitness(t *testing.T) {
 	}
 }
 
+// Synthetic SBF blocks with independent broadcast and transport CRCs.
+const sbfGPSL1 = "2440ce55b10f3c0000000000000005010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+const sbfGPSL5MT12 = "2440078eb30f3c0000000000000005010004000000c0148b00000000000000000000000000000000000000000000000000000000c30a0000000060d7"
+
+func gpsSBFFrame(t *testing.T, wire, source string, observed, arrival time.Time) *ingest.RawFrame {
+	t.Helper()
+	block, err := hex.DecodeString(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ingest.RestoreSBF(int(binary.LittleEndian.Uint16(block[4:6])), block[8:], block[:8])
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Source, f.Recv, f.RecvLocal, f.RecvStamped = source, observed, arrival, true
+	return f
+}
+
 func TestMonitoringMergesGPSWitnessesAcrossFormats(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	s := New(1)
@@ -74,31 +93,16 @@ func TestMonitoringMergesGPSWitnessesAcrossFormats(t *testing.T) {
 		s.Apply(&ingest.RawFrame{Source: source, Recv: now.Add(-5 * time.Second),
 			GnssID: gnss.GPS, SvID: 5, Words: sf1Words(85)})
 	}
-	// Synthetic G05 L1 and L5 pages. Header CRCs were generated with binascii.crc_hqx.
 	for _, tc := range []struct {
-		source string
-		block  int
-		signal byte
-		header string
-		age    time.Duration
+		source, block string
+		age           time.Duration
 	}{
-		{"third", 4017, 0, "2440ce55b10f3c00", 3 * time.Second},
-		{"third", 4019, 4, "2440496cb30f3c00", time.Second},
-		{"third", 4017, 0, "2440ce55b10f3c00", time.Minute},
-		{"first", 4017, 0, "2440ce55b10f3c00", 2 * time.Second},
+		{"third", sbfGPSL1, 3 * time.Second},
+		{"third", sbfGPSL5MT12, time.Second},
+		{"third", sbfGPSL1, time.Minute},
+		{"first", sbfGPSL1, 2 * time.Second},
 	} {
-		body := make([]byte, 52)
-		body[6], body[7], body[9] = 5, 1, tc.signal
-		hdr, err := hex.DecodeString(tc.header)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f, err := ingest.RestoreSBF(tc.block, body, hdr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.Source, f.Recv, f.RecvLocal, f.RecvStamped = tc.source, now.Add(-tc.age), now, true
-		s.Apply(f)
+		s.Apply(gpsSBFFrame(t, tc.block, tc.source, now.Add(-tc.age), now))
 	}
 	for _, tc := range []struct {
 		at   time.Time
@@ -114,6 +118,56 @@ func TestMonitoringMergesGPSWitnessesAcrossFormats(t *testing.T) {
 		if len(got) != 1 || got[0].Name != "G05" || !slices.Equal(got[0].WitnessTimes, tc.want) {
 			t.Fatalf("at %s got %+v, want G05 times %v", tc.at, got, tc.want)
 		}
+	}
+}
+
+func TestSBFNavigationSatelliteSignals(t *testing.T) {
+	const (
+		l5MT10  = "24404e31b30f3c0000000000000005010004000000a0148b00041e010000c8000000000000000000000000000000000000000000b605000000006093"
+		l5MT11  = "24405b44b30f3c0000000000000005010004000000b0148b0000c800000000000000000000000000000000000000000000000000cf01000000000019"
+		l2MT10  = "24401e75b20f3c0000000000000005010003000000a0148b00041e010000c8000000000000000000000000000000000000000000b605000000006093"
+		l2MT11  = "24400b00b20f3c0000000000000005010003000000b0148b0000c800000000000000000000000000000000000000000000000000cf01000000000019"
+		badCRC  = "2440c939b30f3c0000000000000006010004000000a0188b00041e010000c8000000000000000000000000000000000000000000860000000000a06e"
+		wrongSV = "24409d70b30f3c0000000000000007010004000000a0148b00041e010000c8000000000000000000000000000000000000000000b605000000006093"
+	)
+	s := New(2)
+	now := time.Unix(1700000000, 0)
+	apply := func(block string, age time.Duration) {
+		s.Apply(gpsSBFFrame(t, block, "receiver", now.Add(-age), now))
+	}
+	apply(sbfGPSL1, time.Second)
+	apply(sbfGPSL5MT12, 2*time.Second)
+	apply(sbfGPSL5MT12, 10*time.Second)
+	apply(badCRC, 0)
+	apply(wrongSV, 0)
+	rows := s.FeedSVs(now)
+	l5, ok := rows["G05@6"]
+	if len(rows) != 2 || !ok || l5.LastSeenS != 2 || l5.HealthCode != 0 || l5.IOD != nil || l5.XM != nil || l5.Conf != 0 {
+		t.Fatalf("reception-only rows: %+v", rows)
+	}
+	if got := s.DecodedSVs(now); len(got) != 0 {
+		t.Fatalf("receipt reached integrity detector: %+v", got)
+	}
+	apply(l5MT10, time.Second)
+	apply(l5MT11, 0)
+	apply(l2MT10, 2*time.Second)
+	apply(l2MT11, time.Second)
+	// A u-blox and a Septentrio report the same L2C message.
+	s.Apply(cnavStateFrame(gnss.GPS, 5, 3, cnavMT10(5, 2288, 1, 0, 400), now))
+	rows = s.FeedSVs(now)
+	l2, l5 := rows["G05@3"], rows["G05@6"]
+	if len(rows) != 3 || l2.HealthCode != 1 || l2.Conf != 2 || l5.HealthCode != 3 || l5.IOD == nil || l5.Alert == nil {
+		t.Fatalf("per-carrier CNAV data: %+v", rows)
+	}
+	if caps := s.FeedStationCapabilities(now)["receiver"]; len(caps) != 3 || caps[0].Count != 1 || caps[1].Count != 2 || caps[2].Count != 4 {
+		t.Fatalf("each accepted page must count once: %+v", caps)
+	}
+	if g := s.FeedGlobal(now); g.TotalLiveSVs != 1 || g.TotalLiveSignals != 3 || g.Counts["gps_sigs"] != 3 || g.LastSeen != now.Unix() {
+		t.Fatalf("global disagrees with signal rows: %+v", g)
+	}
+	s.Expire(now.Add(10*time.Minute), 5*time.Minute)
+	if len(s.FeedSVs(now)) != 0 || s.FeedGlobal(now).TotalLiveSignals != 0 {
+		t.Fatal("expired satellite signals still published")
 	}
 }
 

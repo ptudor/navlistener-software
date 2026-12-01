@@ -2,6 +2,7 @@ package state
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -25,6 +26,10 @@ func (s *Store) recordSBFWitness(page ingest.SBFNavigationPage, source string, a
 	key := monitoringKey{page.System, page.SvID}
 	s.monitoringMu.Lock()
 	defer s.monitoringMu.Unlock()
+	signal := Key{G: page.System, Sv: page.SvID, Sig: page.Signal}
+	if at.After(s.sbfSignals[signal]) {
+		s.sbfSignals[signal] = at
+	}
 	seen := s.monitoringRoster[key]
 	if seen == nil {
 		seen = make(map[string]time.Time)
@@ -33,6 +38,12 @@ func (s *Store) recordSBFWitness(page ingest.SBFNavigationPage, source string, a
 	if at.After(seen[source]) {
 		seen[source] = at
 	}
+}
+
+func (s *Store) sbfSignalTimes() map[Key]time.Time {
+	s.monitoringMu.Lock()
+	defer s.monitoringMu.Unlock()
+	return maps.Clone(s.sbfSignals)
 }
 
 // MonitoringSatellite reports observation evidence even before a complete

@@ -53,6 +53,7 @@ func (s *Store) Reset() {
 	// station through capability reports/events even with no new nav frames.
 	s.declared = nil
 	clear(s.monitoringRoster)
+	clear(s.sbfSignals)
 	s.generation.Add(1)
 
 	s.monitoringMu.Unlock()

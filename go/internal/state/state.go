@@ -10,6 +10,7 @@
 package state
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -680,6 +681,7 @@ type Store struct {
 	generation       storeGeneration
 	monitoringMu     sync.Mutex
 	monitoringRoster map[monitoringKey]map[string]time.Time // retained satellite IDs and recent SBF pages by source
+	sbfSignals       map[Key]time.Time                      // newest verified navigation page per signal, retained for the SV TTL
 
 	sbasMu sync.Mutex
 	sbas   map[int]*sbasState
@@ -742,6 +744,7 @@ func New(n int) *Store {
 	s := &Store{
 		shards:           make([]*shard, n),
 		monitoringRoster: make(map[monitoringKey]map[string]time.Time),
+		sbfSignals:       make(map[Key]time.Time),
 		sbas:             make(map[int]*sbasState),
 		gloAlmanac:       make(map[int]gloAlmSlot),
 		almanacs:         make(map[almanacKey]keplerAlmanac),
@@ -827,11 +830,7 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 	// byte frame), not as an out-of-envelope GPS header.
 	if f.Obs == nil && f.Words == nil {
 		if page, ok := f.SBFNavigation(); ok {
-			if f.Source != "" {
-				at := f.ObservationTime()
-				s.recordCapability(f.Source, page.System, page.Signal, at)
-				s.recordSBFWitness(page, f.Source, at)
-			}
+			s.applySBFNavigation(f, page)
 			return
 		}
 		if f.Source != "" && f.HasSBFCodeMeasurement() {
@@ -1092,15 +1091,53 @@ func cnavGroupDelay(id gnss.GNSSID, sig int, m *frame.GPSCNAV) float64 {
 // comparison consumes these entries exactly the way the E1-B-vs-E5a pair
 // already does — two independently decoded positions/clocks for one SV.
 func (s *Store) applyGPSCNAV(f *ingest.RawFrame) {
+	m := s.decodeGPSCNAV(f)
+	if m == nil {
+		return
+	}
+	if f.Source != "" {
+		s.recordCapability(f.Source, f.GnssID, f.SigID, f.LocalRecv())
+	}
+	s.foldGPSCNAV(f, m, f.LocalRecv())
+}
+
+func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigationPage) {
+	at := f.ObservationTime()
+	if f.Source == "" || at.IsZero() {
+		return
+	}
+	switch f.MsgType {
+	case 4018, 4019, 4067, 4068: // GPS and QZSS RawL2C / RawL5
+		if !svIDInRange(page.System, page.SvID) {
+			return
+		}
+		// SBF NAVBits holds the 300 broadcast bits MSB-first in ten
+		// little-endian U4s. SBFNavigation already checked the block length.
+		var words [10]uint32
+		for i := range words {
+			words[i] = binary.LittleEndian.Uint32(f.Bytes[12+4*i:])
+		}
+		nav := *f
+		nav.GnssID, nav.SvID, nav.SigID, nav.Words = page.System, page.SvID, page.Signal, words[:]
+		m := s.decodeGPSCNAV(&nav)
+		if m == nil {
+			return
+		}
+		s.foldGPSCNAV(&nav, m, at)
+	}
+	s.recordCapability(f.Source, page.System, page.Signal, at)
+	s.recordSBFWitness(page, f.Source, at)
+}
+
+func (s *Store) decodeGPSCNAV(f *ingest.RawFrame) *frame.GPSCNAV {
 	m, err := frame.DecodeGPSCNAV(f.GnssID, f.Words)
 	if err != nil {
 		s.countDecodeFailure(f, kindCNAV, err)
-		return
+		return nil
 	}
 	if !s.projection {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "cnav").Inc()
 	}
-	recv := f.LocalRecv() // collector-local clock for staleness/expiry math
 	// validation follow-up to regression fix/AssembleGPSCNAV's PRN gate
 	// protects only assembly, but the freshest-wins scalars below (alert,
 	// health, URA_ED, WN) apply before any assembly. A frame whose header PRN
@@ -1116,12 +1153,12 @@ func (s *Store) applyGPSCNAV(f *ingest.RawFrame) {
 		if !s.projection {
 			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "cnav_prn").Inc()
 		}
-		return
+		return nil
 	}
-	// capability evidence only after a structurally valid, correctly attributed decode.
-	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
-	}
+	return m
+}
+
+func (s *Store) foldGPSCNAV(f *ingest.RawFrame, m *frame.GPSCNAV, observed time.Time) {
 	// Only the ephemeris (10/11) and clock (30–37) messages build SV state; the
 	// almanac/EOP/UTC types are capability evidence only — the B-CNAV2
 	// types-31/32/33/40 precedent.
@@ -1138,7 +1175,9 @@ func (s *Store) applyGPSCNAV(f *ingest.RawFrame) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if observed.After(st.lastSeen) {
+		st.lastSeen = observed
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
 	// the alert flag rides every applied message's header (types
 	// outside 10/11/30–37 returned above) — freshest-wins, as LNAV. Alert is
@@ -1197,6 +1236,7 @@ func (s *Store) applyGPSCNAV(f *ingest.RawFrame) {
 		return
 	}
 	if ephChanged {
+		recv := f.LocalRecv()
 		if st.haveEph {
 			s.computeDisco(st, eph, clk, recv)
 			// Time-disco needs a coherent decoded clock on BOTH sides (the regression fix
@@ -2725,6 +2765,11 @@ func (s *Store) Expire(now time.Time, ttl time.Duration) {
 		sh.mu.Unlock()
 	}
 	s.monitoringMu.Lock()
+	for key, at := range s.sbfSignals {
+		if now.Sub(at) > ttl {
+			delete(s.sbfSignals, key)
+		}
+	}
 	for _, seen := range s.monitoringRoster {
 		for source, at := range seen {
 			if now.Sub(at) > freshReceiverWindow {
