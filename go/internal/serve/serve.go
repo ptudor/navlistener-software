@@ -789,10 +789,14 @@ type observer struct {
 	// reads (state.StationLastSeen), not the RF model, which is withheld once
 	// stale. A station the collector has never heard from omits both; a station
 	// that went dark keeps a climbing age, so a client can show it offline.
-	LastSeen  *int64              `json:"last_seen,omitempty"`
-	LastSeenS *int                `json:"last_seen_s,omitempty"`
-	Board     *state.StationBoard `json:"board,omitempty"`
-	RF        *state.StationRF    `json:"rf,omitempty"`
+	LastSeen  *int64 `json:"last_seen,omitempty"`
+	LastSeenS *int   `json:"last_seen_s,omitempty"`
+	// Satellites is how many navigation satellites the station hears now and the
+	// most it heard at once in the past day, from the same navigation evidence as
+	// the rest of this row. Absent for a station that has heard none in that time.
+	Satellites *state.StationSatellites `json:"satellites,omitempty"`
+	Board      *state.StationBoard      `json:"board,omitempty"`
+	RF         *state.StationRF         `json:"rf,omitempty"`
 	// Integrity is the station's assurance assessment
 	// (docs/proposals/STATION-ASSURANCE.md): the fused state, every check's state
 	// with its measured values and thresholds, and the configuration hash. It
@@ -935,6 +939,12 @@ func (s *Server) observers(now time.Time, st *state.Store, sources []config.Sour
 		}
 		liveness(&o)
 		out = append(out, o)
+	}
+	satellites := st.StationSatellites(now)
+	for i := range out {
+		if heard, ok := satellites[out[i].ID]; ok {
+			out[i].Satellites = &heard
+		}
 	}
 	if selected.Kind == identity.AudiencePublic {
 		for i := range out {

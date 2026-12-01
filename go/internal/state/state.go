@@ -734,6 +734,11 @@ type Store struct {
 	declared map[string][]CapSignal
 	// Latest measured SBF epoch per station, guarded by capMu.
 	sbfLastMeasured map[string]time.Time
+
+	// Each station's sampled satellite counts over the past day (station_satellites.go).
+	skyMu      sync.Mutex
+	sky        map[string]*stationSky
+	skySampled time.Time
 }
 
 // New builds a Store with n shards (n >= 1).
@@ -756,6 +761,7 @@ func New(n int) *Store {
 		gainRestore:      make(map[string]map[uint8]agcBaseline),
 		caps:             make(map[string]*capStation),
 		sbfLastMeasured:  make(map[string]time.Time),
+		sky:              make(map[string]*stationSky),
 	}
 	for i := range s.shards {
 		s.shards[i] = &shard{m: make(map[Key]*svState)}

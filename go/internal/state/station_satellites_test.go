@@ -1,0 +1,69 @@
+package state
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ptudor/gnss"
+)
+
+func TestStationSatellitesHeardNowAndDailyPeak(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s := New(4)
+	hear := func(source string, at time.Time, satellites ...int) {
+		for _, sv := range satellites {
+			f := navFrame(source, gnss.GPS, 0, at)
+			f.SvID = sv
+			s.Apply(f)
+		}
+	}
+	hear("roof", now, 1, 2, 3)
+	hear("window", now, 2)
+	// A verified Septentrio page counts its satellite once, with or without a
+	// decoded frame of the same satellite from the same station.
+	s.Apply(gpsSBFFrame(t, sbfGPSL1, "roof", now, now)) // G05
+	hear("roof", now, 5)
+	s.SampleStationSatellites(now)
+	got := s.StationSatellites(now)
+	if got["roof"] != (StationSatellites{Heard: 4, Peak: 4}) || got["window"] != (StationSatellites{Heard: 1, Peak: 1}) || len(got) != 2 {
+		t.Fatalf("first sample: %+v", got)
+	}
+
+	// Ten minutes on, only one satellite is still heard. The peak stays.
+	later := now.Add(10 * time.Minute)
+	hear("roof", later, 3)
+	s.SampleStationSatellites(later)
+	if got := s.StationSatellites(later)["roof"]; got != (StationSatellites{Heard: 1, Peak: 4, PeakWindowS: 600}) {
+		t.Fatalf("after ten minutes: %+v", got)
+	}
+	// A count rising between samples is never below the peak that is reported.
+	hear("roof", later, 6, 7, 8, 9, 10)
+	if got := s.StationSatellites(later)["roof"]; got.Heard != 6 || got.Peak != 6 {
+		t.Fatalf("between samples: %+v", got)
+	}
+	s.SampleStationSatellites(later.Add(time.Second)) // inside the sampling interval: not recorded
+	if got := s.StationSatellites(later.Add(2 * time.Minute))["roof"]; got.Heard != 0 || got.Peak != 4 {
+		t.Fatalf("unsampled count entered the peak: %+v", got)
+	}
+
+	// The window is the day behind now, and no more.
+	day := now.Add(23*time.Hour + 50*time.Minute)
+	s.SampleStationSatellites(day)
+	if got := s.StationSatellites(day)["roof"]; got != (StationSatellites{Heard: 0, Peak: 4, PeakWindowS: 85800}) {
+		t.Fatalf("near the end of the day: %+v", got)
+	}
+	hear("roof", now.Add(25*time.Hour), 4)
+	s.SampleStationSatellites(now.Add(25 * time.Hour))
+	if got := s.StationSatellites(now.Add(25 * time.Hour))["roof"]; got != (StationSatellites{Heard: 1, Peak: 1, PeakWindowS: 86400}) {
+		t.Fatalf("yesterday's peak still reported: %+v", got)
+	}
+	// A station silent for a whole day is forgotten; an authorization reset forgets all.
+	if got := s.StationSatellites(now.Add(25 * time.Hour)); len(got) != 1 {
+		t.Fatalf("silent station kept: %+v", got)
+	}
+	s.Reset()
+	s.SampleStationSatellites(now.Add(26 * time.Hour))
+	if got := s.StationSatellites(now.Add(26 * time.Hour)); len(got) != 0 {
+		t.Fatalf("counts survived a reset: %+v", got)
+	}
+}

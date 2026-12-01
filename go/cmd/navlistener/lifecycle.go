@@ -63,6 +63,7 @@ func stateLoopTicks(ctx context.Context, cfg config.State, registry *audience.Re
 			}
 			if propagate {
 				s.Propagate(now)
+				s.SampleStationSatellites(now)
 			} else {
 				s.Expire(now, cfg.SVTTL)
 				s.ExpireStations(now)

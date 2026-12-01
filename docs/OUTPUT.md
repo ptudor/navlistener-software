@@ -233,7 +233,13 @@ lists is the signal's canonical primary u-blox sigId, the same vocabulary the
 Galileo E1-B pages as sigId 1 and GPS L2 CM as sigId 4, but the fingerprint
 records them as `2:0` and `0:3` (CONSTELLATIONS.md §2.1 lists the pairs). GLONASS
 L1OF (`6:0`) and L2OF (`6:2`) are separate bands and stay distinct. The per-SV
-`svs` keys are not canonicalized: E5a F/NAV entries remain `E##@3`. A capability's `count`
+`svs` keys are not canonicalized: E5a F/NAV entries remain `E##@3`. `satellites` says how
+much of the sky the station hears: `heard` is the number of distinct navigation satellites
+(SBAS excluded) with a decoded frame or verified page from it in the last 60 seconds, the
+evidence and window of the coverage map; `peak` is the largest value sampled over the past
+`peak_window_s` seconds, which is 86400 once the collector has watched the station for a day
+and less after a restart. The object is absent for a station that has heard none in that
+time. A capability's `count`
 is the number of distinct navigation frames, or verified Septentrio pages, received on that
 signal since the collector started; a record a feeder sends again after a reconnect is
 counted once. Operator-supplied strings (`vendor`,
