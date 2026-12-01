@@ -116,11 +116,12 @@ GAL-OS-SIS-ICD-2.2 §5.1.12 Table 91:
 | 126–254 | spare | — |
 | **255** | **NAPA** — No Accuracy Prediction Available | — |
 
-Both the spare range and NAPA return `valid = false`, but only 255 is NAPA. The OS SDD explicitly
-treats 126–254 as "not NAPA" when determining SIS status. It also fixes SISA to 125 during
-Extended Operations Mode and says that value is not representative of ranging error; NavListen
-therefore retains `acc_index=125` but withholds `sisa_m` while EOM is active. The raw index is what
-lets the caller distinguish all of these from "no SISA decoded yet."
+Both the spare range and NAPA return `valid = false`, but only 255 is NAPA.
+GAL-OS-SDD-1.3 Table 5 treats 126–254 as "not NAPA" when determining SIS status.
+Section 2.3.1.3 also fixes SISA to 125 during Extended Operations Mode and says that value is not
+representative of ranging error; NavListen therefore retains `acc_index=125` but withholds
+`sisa_m` while EOM is active. The raw index is what lets the caller distinguish all of these from
+"no SISA decoded yet."
 
 ### `GlonassFT` — a table, not a formula
 

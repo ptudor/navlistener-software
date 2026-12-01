@@ -472,7 +472,7 @@ type svState struct {
 	// st.health's zero value is indistinguishable from a genuinely decoded
 	// "healthy" and healthFor silently (and wrongly) reports OK.
 	haveHealth bool
-	// Galileo SIS status is not SHS alone. The OS SDD decision combines the
+	// Galileo SIS status is not SHS alone. GAL-OS-SDD-1.3 Table 6 combines the
 	// per-signal SHS with DVS, SISA and dummy-message state. SHS remains in
 	// health for the frozen generic health_subcode contract; these fields retain
 	// the other independently refreshed inputs and their receipt ordering so a
@@ -1569,7 +1569,7 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 	// §2.2) and refresh the already-assembled clock's TGD without treating this as
 	// a new ephemeris (no IODnav change, so no disco recompute). st.galW[5]
 	// retains the full decoded word. The E1B DVS is folded beside SHS so the
-	// public status can apply the OS SDD decision table rather than treating SHS
+	// public status can apply GAL-OS-SDD-1.3 Table 6 rather than treating SHS
 	// alone as complete health; the E5b pair is consumed by the E5b partial
 	// decoder on that signal's own row.
 	if w.Type == 5 {

@@ -202,7 +202,7 @@
       "current": "Rail current",
       "shunt_voltage": "Shunt voltage"
     },
-    "heading": "On the receiving end",
+    "heading": "Receivers",
     "description": "The receivers contributing to this public view.",
     "waiting": "Waiting for data",
     "listed": "{count} listed",
@@ -233,8 +233,8 @@
   },
   "about": {
     "label": "About this view",
-    "context_heading": "A little context for the numbers",
-    "context_copy": "GNSS is the family of satellite systems used for navigation and timing. These counts describe this collector’s public observations, not the total satellites in orbit or the sky at your location. Multiple signals from the same satellite are grouped together.",
+    "context_heading": "Statistical scope",
+    "context_copy": "Statistics reflect this collector’s public observations, not a complete inventory of satellites in orbit or a sky view for a particular location. Multiple signals from the same satellite are grouped together.",
     "health_heading": "Broadcast health, with reception in view",
     "health_copy": "“OK” is a signal’s reported health state. Galileo SIS status combines dummy-message state, SHS, DVS, and SISA; Extended Operations Mode and incomplete E5 reception are shown separately. OSNMA protocol data is never presented as authenticated unless cryptographic verification exists. Neither reception nor reported health certifies a position fix or receiver integrity.",
     "explore": "Explore Integrity Satellite"

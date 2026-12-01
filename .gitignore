@@ -53,7 +53,7 @@ navlistener.toml
 # redistribution-permitted documents are vendored explicitly (negated below);
 # all others remain local-only until their licenses are cleared. Terms per
 # document are recorded in REFERENCES.md; add a negation line when a doc's
-# reproduction grant is confirmed from the document itself.
+# reproduction grant is confirmed from the document or its official publisher.
 reference/icd/*.pdf
 # US Government works — public domain (Distribution Statement A / no © asserted):
 !reference/icd/IS-GPS-200N.pdf
@@ -61,8 +61,10 @@ reference/icd/*.pdf
 !reference/icd/IS-GPS-800J.pdf
 !reference/icd/ICD-GPS-240D.pdf
 !reference/icd/WAAS-PS.pdf
-# EU — conditional "© European Union" reproduction grant printed in the document
-# (redistribution permitted with the Terms of Use carried unmodified alongside):
+# EU — reproduction permitted either by terms printed in the document or by the
+# official publisher's terms recorded in REFERENCES.md; attribution and document
+# terms remain unmodified alongside each file:
+!reference/icd/GAL-OS-SDD-1.3.pdf
 !reference/icd/GAL-OS-SIS-ICD-2.2.pdf
 !reference/icd/GAL-OSNMA-SIS-ICD.pdf
 !reference/icd/GAL-OSNMA-RXG.pdf

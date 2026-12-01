@@ -29,7 +29,7 @@ type FeedSV struct {
 	HealthIssueLevel int    `json:"health_issue_level"`
 	HealthSubcode    int    `json:"health_subcode"`
 	// GalileoSHS/DVS preserve the exact signal-specific broadcast inputs. The
-	// derived GalileoSISStatus applies the Galileo OS SDD decision table across
+	// derived GalileoSISStatus applies GAL-OS-SDD-1.3 Table 6 across
 	// dummy-message state, SHS, DVS and SISA: healthy, marginal, unhealthy,
 	// extended_operations or inconsistent. It is absent until the required
 	// inputs have actually decoded. A dummy page is immediately unhealthy.
@@ -353,7 +353,7 @@ const (
 	GalileoSISInconsistent       = "inconsistent"
 )
 
-// galileoSIS applies Galileo OS SDD v1.3 Table 6. SHS alone is not a complete
+// galileoSIS applies GAL-OS-SDD-1.3 Table 6. SHS alone is not a complete
 // SIS status: DVS and SISA have higher precedence than Extended Operations
 // Mode, while an out-of-service/in-test SHS or dummy message is immediately
 // unhealthy. EOM's defined signature is SHS=2, DVS=0, SISA=125; another
@@ -487,7 +487,7 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 		e.WnMismatch = &w
 	}
 	// SISA 125 ordinarily maps to 6 m, but in Galileo EOM it is a fixed mode
-	// marker explicitly not representative of ranging accuracy (OS SDD v1.3
+	// marker explicitly not representative of ranging accuracy (GAL-OS-SDD-1.3
 	// §2.3.1.3). Keep acc_index=125 while withholding a false sisa_m claim.
 	galileoEOMIndicator := g == gnss.Galileo && galileoStatus == GalileoSISExtendedOperations && st.accIdx == 125
 	if m, ok := sisaFor(st.accKind, st.accIdx); ok && finite(m) && !galileoEOMIndicator {
@@ -1238,7 +1238,7 @@ func healthFor(g gnss.GNSSID, sig, raw int) (code, level int) {
 		// service", and mapping from that memory would mark every EOM
 		// satellite (a usable, published operational mode) dead on the map. Do
 		// NOT promote SHS=2 to do-not-use. SHS=3, however, is Unhealthy in the
-		// OS SDD v1.3 Table 6 decision table and therefore maps to do-not-use.
+		// GAL-OS-SDD-1.3 Table 6 decision table and therefore maps to do-not-use.
 		// feedSV applies the fuller SHS+DVS+SISA+dummy decision; this helper keeps
 		// the raw-SHS mapping correct for tests and non-composite callers.
 		switch raw {

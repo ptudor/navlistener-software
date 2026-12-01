@@ -76,12 +76,13 @@ func URAEDMeters(n int) (float64, bool) {
 // GalileoSISA decodes a Galileo SISA index (0–255) to metres in the four linear
 // bands of GAL-OS-SIS-ICD-2.2 §5.1.12 Table 91. 255 ("No Accuracy Prediction
 // Available (NAPA)") and the 126–254 spare range have no metres mapping
-// (valid=false). They are not equivalent: the OS SDD treats every spare value as
-// "not NAPA" for SIS status, while §5.1.12 says NAPA can indicate an anomalous
-// SIS. The caller must surface the raw acc_index and interpret it with status
-// context rather than folding either case into "not decoded". SISA 125 normally
-// maps to 6 m here; when SHS declares Extended Operations Mode the state layer
-// withholds that metres value because 125 is then a mode marker, not accuracy.
+// (valid=false). They are not equivalent: GAL-OS-SDD-1.3 Table 5 treats every
+// spare value as "not NAPA" for SIS status, while §5.1.12 says NAPA can
+// indicate an anomalous SIS. The caller must surface the raw acc_index and
+// interpret it with status context rather than folding either case into "not
+// decoded". SISA 125 normally maps to 6 m here; when SHS declares Extended
+// Operations Mode the state layer withholds that metres value because 125 is
+// then a mode marker, not accuracy.
 func GalileoSISA(n int) (float64, bool) {
 	switch {
 	case n < 0:

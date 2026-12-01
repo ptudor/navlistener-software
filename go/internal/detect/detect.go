@@ -509,7 +509,7 @@ func (d *Detector) detectSV(name string, sv state.FeedSV, now time.Time, liveRec
 		})
 	case sv.GnssID == 2 && sv.AccIndex != nil && *sv.AccIndex >= 126 && *sv.AccIndex <= 254:
 		// Galileo SISA 126..254 is spare in the numeric metres table, but the
-		// OS SDD explicitly classifies every value except 255 as "not NAPA".
+		// GAL-OS-SDD-1.3 Table 5 classifies every value except 255 as "not NAPA".
 		// Preserve the raw change without falsely announcing no prediction.
 		emit(name, "sisa", fmt.Sprintf("raw_%d", *sv.AccIndex), func(old string) Event {
 			return Event{

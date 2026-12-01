@@ -53,3 +53,12 @@ test('main navigation is Map, Satellites, Receivers', async () => {
   assert.equal(locale.nav.coverage_map, 'Map')
   assert.match(app, /nav\.coverage_map[\s\S]*nav\.satellites[\s\S]*nav\.receivers/)
 })
+
+test('receiver and statistical copy stays direct', async () => {
+  for (const localeName of SUPPORTED_LOCALES) {
+    const locale = JSON.parse(await readFile(path.join(root, `src/i18n/locales/${localeName}.json`), 'utf8'))
+    assert.equal(locale.receiver.heading, 'Receivers')
+    assert.equal(locale.about.context_heading, 'Statistical scope')
+    assert.doesNotMatch(locale.about.context_copy, /GNSS is the family|little context/i)
+  }
+})

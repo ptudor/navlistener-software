@@ -22,13 +22,14 @@ unverified rather than filling them in from memory.
   a corrupted or substituted committed ICD breaks the build gate; to prove the whole library,
   `make -C reference missing && make -C reference verify STRICT=1`.
 
-**Retrieved:** 2026-07-17. **Editions are the current in-force ones as of that date;** a new
+**Edition audit:** 2026-07-17. **Latest pinned retrieval:** 2026-12-01
+(`GAL-OS-SDD-1.3`). Editions were current in force at their audit or addition date; a new
 upstream edition means a new row + SHA-256, not an in-place overwrite (that is what `verify`'s
 mismatch detection is for).
 
 ---
 
-## 1. Vendored ICDs — committed to git (redistribution permitted by the document's terms)
+## 1. Vendored reference PDFs — committed to git
 
 | cite-key | title | authority | edition | date | redistribution terms | SHA-256 |
 |---|---|---|---|---|---|---|
@@ -37,6 +38,7 @@ mismatch detection is for).
 | **IS-GPS-800J** | GPS L1C Space Segment / User Interfaces (L1C, CNAV-2) | US Space Force (SSC) | Rev J | 2022-08-01 | Public domain — Distribution Statement A | `c4aad71058a0eba1ba90672e9511566d2d124b49801cfaa42a51c21241815d0a` |
 | **ICD-GPS-240D** | GPS Control Segment to User Support (SEM/YUMA almanac formats) | US Space Force (SSC) | Rev D | 2021-03-04 | Public domain — Distribution Statement A | `f458baf07aedac518c807fd21897539257183ba563bde6921ca54d8cdc7d77a5` |
 | **WAAS-PS** | FAA WAAS Performance Standard | FAA | 1st Ed | 2008-10-31 | Public domain — "Approved for public release; distribution is unlimited." (no © asserted) | `745bbfddc975c17b3797da5a7d4802cb82c2ceb24c8bdd42d2d8b3da1383463f` |
+| **GAL-OS-SDD-1.3** | Galileo Open Service Service Definition Document | EUSPA / EU | Issue 1.3 | 2023-11 | Official GSC publication; the GSC copyright notice authorizes downloading, reproduction, and use of published documents with source acknowledgement. Vendored unmodified with the required acknowledgement: © EU 2011-2026. | `01df6cf7ac9d7302021cb17e882adc566a9a7c764e38a80d93ea26df2c281a63` |
 | **GAL-OS-SIS-ICD-2.2** | Galileo Open Service SIS ICD (E1/E5/E6, I/NAV+F/NAV) | EUSPA / EU | Issue 2.2 | 2025-11 | Conditional © grant — "may only be partly or wholly reproduced and/or transmitted to a third party… [if] the 'Terms of Use and Disclaimers'… are accepted, reproduced and transmitted entirely and unmodified… the copyright notice '© European Union 2025' is not removed." | `1ca51b26c970140d2a5fd932fdf6086e5dcf945cbe216ccb081c300136504671` |
 | **GAL-OSNMA-SIS-ICD** | Galileo OSNMA (nav-message authentication) SIS ICD | EUSPA / EU | Issue 1.1 | 2023-10 | Conditional © grant (same shape as OS SIS ICD; Terms of Use + Annex E travel unmodified; "© European Union 2023" preserved) | `0f8e385af744924cd64cea476684d399f63af0d65384d368b0765ea94d6176c3` |
 | **GAL-OSNMA-RXG** | Galileo OSNMA Receiver Guidelines | EUSPA / EU | Issue 1.3 | 2024-01 | Conditional © grant (Terms of Use unmodified; "© European Union 2024" preserved) | `4b005862f5d1fbb53e9f51ae3f182cee1c7b890ea8236578669b56abc7d3b651` |
