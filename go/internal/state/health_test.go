@@ -208,7 +208,7 @@ func TestGalileoSHSMapping(t *testing.T) {
 		{0, 1, 0, "Signal OK"},
 		{1, 3, 2, "Signal out of service: do-not-use"},
 		{2, 2, 1, "EOM (Issue 2.1 redefinition, carried in 2.2): usable mode — warning, NOT do-not-use"},
-		{3, 2, 1, "Signal Component currently in Test: warning"},
+		{3, 3, 2, "Signal Component currently in Test: unhealthy / do-not-use"},
 	}
 	for _, c := range cases {
 		code, level := healthFor(gnss.Galileo, 0, c.raw)

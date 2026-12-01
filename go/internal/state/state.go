@@ -63,16 +63,15 @@ func (s *Store) countDecodeFailure(f *ingest.RawFrame, kind decodeKind, err erro
 		}
 		return
 	}
-	// a Galileo I/NAV alert page (Page Type 1) is a deliberate, CRC'd
+	// A Galileo I/NAV alert page (Page Type 1) is a deliberate, CRC'd
 	// transmission mode whose content the ICD reserves (GAL-OS-SIS-ICD-2.2
 	// §4.3.2 Table 39) — regression fix rightly refuses to decode it as a nav word, but
 	// lumping it into the generic decode-error bucket collapsed "the
 	// constellation is transmitting its attention-worthy page type" into "my
 	// input is garbage". Its own label makes an alert-mode SV visible as a
-	// metric signature (an inav_alert uptick with a QUIET inav/CRC counter)
-	// instead of anonymous bit-rot. Whether an alert-page streak should also
-	// raise a per-SV event is a P6/INTEGRITY.md decision — the ICD reserves the
-	// page's semantics, so no health may be invented from one here.
+	// metric signature (an inav_alert uptick with a quiet inav/CRC counter)
+	// instead of anonymous bit-rot. The state layer also records its live window
+	// and event, but the ICD reserves the payload, so no health is invented here.
 	if errors.Is(err, frame.ErrGalileoAlertPage) {
 		if !s.projection {
 			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), decodeKindLabels[kind].alert).Inc()
@@ -234,6 +233,10 @@ const (
 	// DSM/MACK block) is absorbed rather than flapping the flag. The detector's
 	// debounce then confirms the transition on top of this.
 	osnmaLiveWindow = 60 * time.Second
+	// Alert pages are a live transmission mode, not a sticky satellite health
+	// bit. Keep their explicit flag for two I/NAV subframes; the last-seen age
+	// remains available after that while the SV state itself is retained.
+	galileoPageLiveWindow = 60 * time.Second
 )
 
 // gpsUTCOffset is the current GPS−UTC (ΔtLS), the leap-second count applied to
@@ -469,7 +472,17 @@ type svState struct {
 	// st.health's zero value is indistinguishable from a genuinely decoded
 	// "healthy" and healthFor silently (and wrongly) reports OK.
 	haveHealth bool
-	ura        int
+	// Galileo SIS status is not SHS alone. The OS SDD decision combines the
+	// per-signal SHS with DVS, SISA and dummy-message state. SHS remains in
+	// health for the frozen generic health_subcode contract; these fields retain
+	// the other independently refreshed inputs and their receipt ordering so a
+	// post-dummy status set can safely re-enable classification.
+	galileoDVS                                int
+	haveGalileoDVS                            bool
+	galileoDummy                              bool
+	galileoPostDummySHS, galileoPostDummySISA bool
+	galileoDummyAt, galileoAlertAt            time.Time
+	ura                                       int
 	// alert is the GPS/QZSS broadcast URA-alert flag : LNAV HOW
 	// bit 18 / CNAV header bit 38 — the SV's own "URA may be worse than indicated,
 	// use at own risk" declaration (IS-GPS-200N §20.3.3.2, §6.4.6.3). Freshest-wins
@@ -544,16 +557,13 @@ type svState struct {
 	// the BDS-3 gap — recorded, not hidden.
 	bdtUTC *clock.UTCParams
 
-	// OSNMA presence (regression fix, Galileo E1-B @0 only — the INTEGRITY.md §7 v1
-	// slice: presence/absence, not TESLA verification). haveOSNMA: at least one
-	// nominal non-dummy page's 40-bit OSNMA field has been observed;
-	// osnmaLastLive: the last reception whose field was NONZERO. A satellite
-	// outside the OSNMA-distributing subset transmits all-zeros in the field
-	// (GAL-OSNMA-SIS-ICD §2), so "distributing" = nonzero-within-window, and
-	// "observed but off" (haveOSNMA with lastLive stale/never) is a real served
-	// state — the off half of the osnma_change on↔off transition.
-	haveOSNMA     bool
-	osnmaLastLive time.Time
+	// OSNMA protocol-data observation (Galileo E1-B @0 only). This is deliberately
+	// NOT an authentication result: full TESLA-root/key/tag verification is not
+	// implemented. lastObserved separates a recently observed all-zero field (this
+	// SV is not in the distributing subset) from reception going stale; lastLive
+	// is the most recent nonzero 40-bit field.
+	haveOSNMA                        bool
+	osnmaLastObserved, osnmaLastLive time.Time
 
 	pos     gnss.ECEF
 	havePos bool
@@ -870,34 +880,11 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 	case f.GnssID == gnss.Galileo && (f.SigID == 3 || f.SigID == 4): // E5a F/NAV (regression fix; validated 2026-07-12 vs I/NAV — see applyGalileoFNAV)
 		s.applyGalileoFNAV(f)
 	case f.GnssID == gnss.Galileo && (f.SigID == 5 || f.SigID == 6):
-		// E5b-I/E5b-Q I/NAV (u-blox (2,5)/(2,6), CONSTELLATIONS.md §2.1) — CARRIED RAW,
-		// TRACKED DEFERRAL, not dispatched. The page LAYOUT is the E1-B one
-		// (GAL-OS-SIS-ICD-2.2 Table 38/40: the E5b-I and E1-B components carry the same
-		// 240-bit nominal pages and the same word set), so the 0x20 GalInav wire label
-		// is the correct re-decodable page label for raw history. What is NOT the same
-		// is everything a served E##@5 entry would have to say, and feeding these pages
-		// through applyGalileoINAV would misstate all of it:
-		//   - health/validity: an E5b entry must serve E5bSHS/E5bDVS, not the E1BSHS the
-		//     E1 path serves (Word 5, Table 46) — and DVS is itself an open served-health
-		// contract;
-		//   - group delay: an E5b single-frequency user subtracts (f_E1/f_E5b)²·BGD(E1,E5b)
-		//     (§5.1.5 Eq. 19), not the raw BGD the E1 entry carries (Eq. 18);
-		//   - OSNMA: the 40-bit OSNMA field exists "on E1-B only" (§4.3.2.3); the E5b-I odd
-		//     page carries "Reserved 1" there, so the E1 fold would fabricate `osnma`.
-		// Dispatching to a separate @5 key with those semantics is a real decoder deliverable
-		// that also needs a live E5b capture to validate (the fleet's validated F9 is
-		// E5a-configured; an F9 tracks E5a or E5b, not both). Until then the honest state is
-		// "carried raw": no decoded SV state, counted under its own label so real E5b
-		// traffic is visible in /metrics instead of vanishing into the label-free
-		// "unsupported" bucket (the navic_deferred idiom, regression fix).
-		//
-		// Reception is a different claim and is served. The page passes the same I/NAV
-		// flag and CRC check as an E1-B page (every E5b page in the ZED-F9P capture under
-		// ingest/testdata does), and that structural check is what earns the station the
-		// E5b capability and the satellite a reception-only row: the evidence a
-		// Septentrio receiver's verified E5b page already counts for.
-		_, err := frame.DecodeGalileoINAV(f.Words)
-		s.applyReception(f, "gal_e5b_deferred", kindINAV, err)
+		// E5b carries I/NAV's layout but its own SHS/DVS pair, no OSNMA, and a
+		// different single-frequency group-delay application. Decode the status
+		// subset on its own @5 row; ephemeris/clock application remains deferred
+		// until that E5b-specific clock path is capture-validated.
+		s.applyGalileoE5b(f)
 	case f.GnssID == gnss.BeiDou && f.SigID == 0: // B1I D1 NAV
 		s.applyBeiDouD1(f)
 	case f.GnssID == gnss.BeiDou && f.SigID == 8: // B2a data component, B-CNAV2
@@ -1442,9 +1429,69 @@ func (s *Store) applyGPSLNAV(f *ingest.RawFrame) {
 	st.accKind, st.accIdx = accURA, st.sf1.URAIndex
 }
 
+func (st *svState) markGalileoDummy(at time.Time) {
+	st.galileoDummy = true
+	st.galileoDummyAt = at
+	st.galileoPostDummySHS = false
+	st.galileoPostDummySISA = false
+}
+
+func (st *svState) setGalileoHealth(shs, dvs int) {
+	st.health, st.haveHealth = shs, true
+	st.galileoDVS, st.haveGalileoDVS = dvs, true
+	if st.galileoDummy {
+		st.galileoPostDummySHS = true
+		st.clearGalileoDummyAfterStatus()
+	}
+}
+
+func (st *svState) setGalileoSISA(index int) {
+	st.accKind, st.accIdx = accSISA, index
+	if st.galileoDummy {
+		st.galileoPostDummySISA = true
+		st.clearGalileoDummyAfterStatus()
+	}
+}
+
+func (st *svState) clearGalileoDummyAfterStatus() {
+	if st.galileoPostDummySHS && st.galileoPostDummySISA {
+		st.galileoDummy = false
+	}
+}
+
+// markGalileoAlertPage records only a CRC-valid alert page. Its payload is
+// reserved, so it is reception and operational-mode evidence, never invented
+// health or ephemeris data.
+func (s *Store) markGalileoAlertPage(f *ingest.RawFrame) {
+	recv := f.LocalRecv()
+	sig := 0
+	if f.SigID == 5 || f.SigID == 6 {
+		sig = 5
+	}
+	if f.Source != "" {
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
+		s.recordReception(f.GnssID, f.SvID, sig, f.Source, f.ObservationTime())
+	}
+	key := Key{G: f.GnssID, Sv: f.SvID, Sig: sig}
+	sh := s.shardFor(key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	st := sh.m[key]
+	if st == nil {
+		st = &svState{key: key}
+		sh.m[key] = st
+	}
+	st.lastSeen = recv
+	st.markSeenBy(f.Source, f.ObservationTime())
+	st.galileoAlertAt = recv
+}
+
 func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 	w, err := frame.DecodeGalileoINAV(f.Words)
 	if err != nil {
+		if errors.Is(err, frame.ErrGalileoAlertPage) {
+			s.markGalileoAlertPage(f)
+		}
 		s.countDecodeFailure(f, kindINAV, err)
 		return
 	}
@@ -1489,9 +1536,17 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 	// whose word types are otherwise ignored (0, 6-9, spare…) still feed it.
 	if w.HasOSNMA {
 		st.haveOSNMA = true
+		st.osnmaLastObserved = recv
 		if w.OSNMA != 0 {
 			st.osnmaLastLive = recv
 		}
+	}
+	if w.Type == 63 {
+		st.markGalileoDummy(recv)
+		return
+	}
+	if w.Type == 3 {
+		st.setGalileoSISA(w.SISA)
 	}
 
 	// Word types 7–10 carry almanacs for other satellites. A satellite's
@@ -1513,12 +1568,12 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 	// ephemeris set); fold its health in as it arrives (docs/CONSTELLATIONS.md
 	// §2.2) and refresh the already-assembled clock's TGD without treating this as
 	// a new ephemeris (no IODnav change, so no disco recompute). st.galW[5]
-	// retains the full decoded word, so the flags word 5 carries beyond served
-	// health — E1BDVS/E5bDVS and E5bSHS — are available here
-	// decoded-but-unserved until the health-enum contract decision and
-	// the multi-signal keying policy pick their served shape.
+	// retains the full decoded word. The E1B DVS is folded beside SHS so the
+	// public status can apply the OS SDD decision table rather than treating SHS
+	// alone as complete health; the E5b pair is consumed by the E5b partial
+	// decoder on that signal's own row.
 	if w.Type == 5 {
-		st.health, st.haveHealth = w.Health, true
+		st.setGalileoHealth(w.Health, w.E1BDVS)
 		st.galW[5] = w
 		// word 5's GST WN/TOW is the SV's live broadcast time (Table
 		// 69), decoded since regression fix but consumed by nothing — cross-check the
@@ -1570,7 +1625,57 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 	st.haveClk = true     // this format's ephemeris set always carries the clock
 	st.ephAt = recv       // regression fix (collector-local, regression fix)
 	st.ephRecvAt = f.Recv // forensic stamp for the replay-aware serving cap
-	st.accKind, st.accIdx = accSISA, st.galW[3].SISA
+	st.setGalileoSISA(st.galW[3].SISA)
+}
+
+// applyGalileoE5b decodes the signal-specific SIS-status subset of E5b I/NAV.
+// E5b shares I/NAV page/word framing with E1-B, but word 5 carries separate
+// E5b SHS/DVS bits and the OSNMA-shaped field is reserved on E5b. Ephemeris and
+// clock application stay deferred because their group-delay semantics require a
+// separately capture-validated E5b clock path; status does not need that path.
+func (s *Store) applyGalileoE5b(f *ingest.RawFrame) {
+	w, err := frame.DecodeGalileoINAV(f.Words)
+	if err != nil {
+		if errors.Is(err, frame.ErrGalileoAlertPage) {
+			s.markGalileoAlertPage(f)
+		}
+		s.countDecodeFailure(f, kindINAV, err)
+		return
+	}
+	if w.Type == 4 && w.SVID != f.SvID {
+		if !s.projection {
+			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "prn_mismatch").Inc()
+		}
+		return
+	}
+	if !s.projection {
+		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "inav_e5b_status").Inc()
+	}
+	recv := f.LocalRecv()
+	if f.Source != "" {
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
+		s.recordReception(f.GnssID, f.SvID, 5, f.Source, f.ObservationTime())
+	}
+	key := Key{G: f.GnssID, Sv: f.SvID, Sig: 5}
+	sh := s.shardFor(key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	st := sh.m[key]
+	if st == nil {
+		st = &svState{key: key}
+		sh.m[key] = st
+	}
+	st.lastSeen = recv
+	st.markSeenBy(f.Source, f.ObservationTime())
+	switch w.Type {
+	case 63:
+		st.markGalileoDummy(recv)
+	case 3:
+		st.setGalileoSISA(w.SISA)
+	case 5:
+		st.setGalileoHealth(w.E5bSHS, w.E5bDVS)
+		st.checkBroadcastWN(f.Recv, gnsstime.SysGalileo, w.WN, 12)
+	}
 }
 
 // applyGalileoFNAV decodes a Galileo E5a F/NAV page and folds it into a SEPARATE per-signal SV
@@ -1602,7 +1707,8 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 // session (not soaked across many IODnav changeovers / health flips); E5a-Q (sigId 4) is a
 // dataless pilot never exercised; the served wn still derives from system time per the regression fix
 // week convention (the page-1 GST WN is now decoded and cross-checked → wn_mismatch, regression fix,
-// but is not what wn serves); and E5b-I I/NAV (sigId 5) is still undispatched.
+// but is not what wn serves); and E5b-I I/NAV (sigId 5) currently serves only
+// its status subset, not an independently applied ephemeris/clock.
 func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
 	w, err := frame.DecodeGalileoFNAV(f.Words)
 	if err != nil {
@@ -1613,6 +1719,22 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
 		if !s.projection {
 			metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "fnav_dummy").Inc()
 		}
+		recv := f.LocalRecv()
+		if f.Source != "" {
+			s.recordCapability(f, f.GnssID, f.SigID, recv)
+		}
+		key := Key{G: f.GnssID, Sv: f.SvID, Sig: f.SigID}
+		sh := s.shardFor(key)
+		sh.mu.Lock()
+		st := sh.m[key]
+		if st == nil {
+			st = &svState{key: key}
+			sh.m[key] = st
+		}
+		st.lastSeen = recv
+		st.markSeenBy(f.Source, f.ObservationTime())
+		st.markGalileoDummy(recv)
+		sh.mu.Unlock()
 		return
 	}
 	// regression fix (IODnav-completeness): a right-length frame whose page type is outside the F/NAV
@@ -1668,15 +1790,12 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
 
 	st.fnav[w.PageType] = w
-	// Page 1 carries SISA + the E5a Signal Health Status outside the IODnav-matched eph set;
-	// fold them in as they arrive (mirrors the I/NAV word-5 health/SISA pattern). st.fnav[1]
-	// retains the full decoded page, so E5aDVS — the E5a signal's second integrity
-	// flag, Table 79/81 — is available here decoded-but-unserved until the regression fix health-enum
-	// decision lands; served health rests on E5aHS alone until then, by explicit contract
-	// choice, not omission.
+	// Page 1 carries the complete E5a status input: SISA, SHS and DVS. Fold all
+	// three together so a maintenance-window DVS=1 cannot appear healthy merely
+	// because SHS remains zero.
 	if w.PageType == 1 {
-		st.health, st.haveHealth = w.E5aHS, true
-		st.accKind, st.accIdx = accSISA, w.SISA
+		st.setGalileoHealth(w.E5aHS, w.E5aDVS)
+		st.setGalileoSISA(w.SISA)
 		// regression fix (closing the regression fix F/NAV residual): page 1's live GST WN
 		// cross-checks against wall clock on this @3 entry, independently of
 		// the I/NAV @0 check — two signals, two broadcast time channels.

@@ -57,6 +57,32 @@ export const GALILEO_E5_RECEPTION_STATUS = Object.freeze({
   reviewed: '2026-12-01',
 })
 
+function galileoSISHealth(signal) {
+  switch (signal.galileo_sis_status) {
+    case 'healthy':
+      return { name: 'OK', tone: 'ok', kind: 'ok', galileoSISStatus: 'healthy' }
+    case 'extended_operations':
+      return { name: 'Extended operations', tone: 'warning', kind: 'galileoeom', galileoSISStatus: 'extended_operations', galileoEOM: true }
+    case 'marginal': {
+      let name = 'Marginal'
+      if (signal.galileo_dvs === 1 && signal.acc_index !== 255) name = 'Working without guarantee'
+      if (signal.galileo_dvs !== 1 && signal.acc_index === 255) name = 'No accuracy prediction'
+      return { name, tone: 'warning', kind: 'flagged', galileoSISStatus: 'marginal' }
+    }
+    case 'unhealthy': {
+      let name = 'Unhealthy'
+      if (signal.galileo_dummy === true) name = 'Dummy navigation'
+      else if (signal.galileo_shs === 1) name = 'Out of service'
+      else if (signal.galileo_shs === 3) name = 'In test'
+      return { name, tone: 'error', kind: 'flagged', galileoSISStatus: 'unhealthy' }
+    }
+    case 'inconsistent':
+      return { name: 'Inconsistent status', tone: 'error', kind: 'flagged', galileoSISStatus: 'inconsistent' }
+    default:
+      return null
+  }
+}
+
 export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS, galileoE5Status = GALILEO_E5_RECEPTION_STATUS) {
   const broadcast = health([signal])
   const preOperational = l5ServiceStatus.phase === 'pre-operational'
@@ -68,6 +94,18 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS, ga
     && signal.alert === false && signal.wn_mismatch !== true
     && signal.acc_index !== 15 && signal.acc_index !== -16
   if (expectedFlag) return { name: 'Pre-operational', tone: 'warning', kind: 'preoperational', preOperational, galileoE5Exception: false }
+
+  if (signal.gnssid === 2) {
+    const sis = galileoSISHealth(signal)
+    if (sis?.tone === 'error') return { ...sis, preOperational, galileoE5Exception: false }
+    if (signal.wn_mismatch === true) {
+      return { name: 'Warning', tone: 'warning', kind: 'flagged', preOperational, galileoE5Exception: false, galileoSISStatus: sis?.galileoSISStatus }
+    }
+    if (signal.galileo_alert_page === true) {
+      return { name: 'Alert page observed', tone: 'warning', kind: 'flagged', preOperational, galileoE5Exception: false, galileoAlertPage: true, galileoSISStatus: sis?.galileoSISStatus }
+    }
+    if (sis) return { ...sis, preOperational, galileoE5Exception: false }
+  }
 
   const galileoE5Exception = galileoE5Status.phase === 'reception-only'
     && signal.gnssid === 2 && [3, 5].includes(signal.sigid)

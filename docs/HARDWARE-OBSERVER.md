@@ -397,8 +397,9 @@ What this product uses:
 | 15 | `SLOT_DEVICE_CONFIG` | genealogy/provenance record (mutable), shared shape with shepherd. |
 
 Slot 12 (`SLOT_PNT_AUTH_PRIMARY`) remains scoped to GNSS broadcast and correction
-authentication — unused for now (navlistener verifies OSNMA centrally), but the natural home if
-broadcast authentication ever needs an on-device key at the edge.
+authentication — unused for now because NavListen observes OSNMA protocol data but does not yet
+perform cryptographic verification. It is the natural home if broadcast authentication later
+needs an on-device trust anchor at the edge.
 
 ### 4.1b Manufacturer attestation — a signature, not a key
 

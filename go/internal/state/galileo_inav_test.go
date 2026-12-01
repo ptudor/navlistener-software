@@ -199,9 +199,8 @@ func TestFeedGalileoGSTWnMismatch(t *testing.T) {
 // TestApplyGalileoINAVAlertPageMetric guards an I/NAV alert page (a
 // deliberate, reserved-content transmission mode, GAL-OS-SIS-ICD-2.2 §4.3.2
 // Table 39) must count under its own inav_alert metric label — NOT the generic
-// inav decode-error bucket, where "the constellation is transmitting its
-// attention-worthy page type" is indistinguishable from corrupted input — and
-// must not build SV state.
+// inav decode-error bucket — and surface only alert/reception evidence, never
+// invented navigation health.
 func TestApplyGalileoINAVAlertPageMetric(t *testing.T) {
 	s := New(4)
 	now := time.Unix(1_700_000_000, 0)
@@ -209,6 +208,8 @@ func TestApplyGalileoINAVAlertPageMetric(t *testing.T) {
 
 	words := inavWordN(1, svid, 3, nil)
 	words[0] |= 1 << 30 // page bit 1: even-part Page Type = 1 (alert)
+	words[4] |= 1 << 30 // page bit 129: odd-part Page Type = 1 (alert)
+	frame.StampGalileoINAVCRC(words)
 
 	alertCounter := metrics.DecodeErrorsTotal.WithLabelValues("2", "inav_alert")
 	genericCounter := metrics.DecodeErrorsTotal.WithLabelValues("2", "inav")
@@ -223,9 +224,9 @@ func TestApplyGalileoINAVAlertPageMetric(t *testing.T) {
 	if got := testutil.ToFloat64(genericCounter) - genericBefore; got != 0 {
 		t.Errorf("generic inav decode-error delta = %v, want 0 (alert is not corruption)", got)
 	}
-	key := Key{G: gnss.Galileo, Sv: svid, Sig: 0}
-	if st := s.shardFor(key).m[key]; st != nil {
-		t.Errorf("alert page created SV state: %+v", st)
+	row, ok := s.FeedSVs(now)["E27@0"]
+	if !ok || row.GalileoAlertPage == nil || !*row.GalileoAlertPage || row.HealthCode != 0 || row.GalileoSISStatus != "" {
+		t.Errorf("alert page feed row = %+v, want live alert with unknown SIS health", row)
 	}
 }
 
@@ -255,11 +256,9 @@ func inavWithOSNMA(words []uint32, v uint64) []uint32 {
 	return words
 }
 
-// TestFeedGalileoOSNMA guards state/feed half: a live (nonzero)
-// OSNMA field serves osnma=true; once the SV transmits only all-zero fields
-// for longer than the live window, the flag decays to false (the on→off
-// transition the osnma_change detector consumes); an SV with no I/NAV nominal
-// page at all serves no flag.
+// TestFeedGalileoOSNMA guards the evidence-exact status: distributing means a
+// recent nonzero protocol field, not_distributing means a recent all-zero field,
+// and stale means no recent field. None of these claims authentication.
 func TestFeedGalileoOSNMA(t *testing.T) {
 	s := New(4)
 	now := time.Unix(1_700_000_000, 0)
@@ -275,8 +274,8 @@ func TestFeedGalileoOSNMA(t *testing.T) {
 	if !ok {
 		t.Fatal("E19@0 missing from svs feed")
 	}
-	if sv.Osnma == nil || !*sv.Osnma {
-		t.Fatalf("osnma = %v after live field, want true", sv.Osnma)
+	if sv.Osnma == nil || !*sv.Osnma || sv.OsnmaDataStatus != "distributing" {
+		t.Fatalf("OSNMA = %v/%q after live field, want true/distributing", sv.Osnma, sv.OsnmaDataStatus)
 	}
 
 	// Zero-field pages keep arriving (word 5 here) but nothing live: within the
@@ -286,8 +285,12 @@ func TestFeedGalileoOSNMA(t *testing.T) {
 	later := now.Add(2 * time.Minute)
 	s.Apply(galileoFrame(svid, inavWordN(1, svid, iod, nil), later))
 	sv = s.FeedSVs(later)["E19@0"]
-	if sv.Osnma == nil || *sv.Osnma {
-		t.Fatalf("osnma = %v two minutes past the last live field, want false", sv.Osnma)
+	if sv.Osnma == nil || *sv.Osnma || sv.OsnmaDataStatus != "not_distributing" {
+		t.Fatalf("OSNMA = %v/%q after recent zero field, want false/not_distributing", sv.Osnma, sv.OsnmaDataStatus)
+	}
+	stale := s.FeedSVs(later.Add(2 * time.Minute))["E19@0"]
+	if stale.Osnma == nil || *stale.Osnma || stale.OsnmaDataStatus != "stale" {
+		t.Fatalf("OSNMA = %v/%q after reception ages, want false/stale", stale.Osnma, stale.OsnmaDataStatus)
 	}
 
 	// An SV that never carried an OSNMA observation serves no flag at all: the
@@ -299,8 +302,8 @@ func TestFeedGalileoOSNMA(t *testing.T) {
 			Words: fnavPageWords(14, pt, 7),
 		})
 	}
-	if sv := s2.FeedSVs(now)["E14@3"]; sv.Osnma != nil {
-		t.Errorf("F/NAV @3 entry serves osnma = %v, want absent (E1-B-only field)", sv.Osnma)
+	if sv := s2.FeedSVs(now)["E14@3"]; sv.Osnma != nil || sv.OsnmaDataStatus != "" {
+		t.Errorf("F/NAV @3 entry serves OSNMA = %v/%q, want absent (E1-B-only field)", sv.Osnma, sv.OsnmaDataStatus)
 	}
 }
 

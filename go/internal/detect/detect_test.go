@@ -257,30 +257,27 @@ func TestURAAlertTransition(t *testing.T) {
 	}
 }
 
-// TestOsnmaChangeClassifies guards the served osnma flag must drive
-// its own debounced state machine, so authentication presence going away (or
-// arriving) fires the INTEGRITY.md-promised osnma_change — and an SV with no
-// OSNMA field observed (nil) is never classified (regression fix absence rule).
+// TestOsnmaChangeClassifies guards the evidence-exact protocol-data status. It
+// must never turn field presence into an authentication claim, and an SV with
+// no observed OSNMA field is never classified.
 func TestOsnmaChangeClassifies(t *testing.T) {
 	d := New(time.Minute)
 	t0 := time.Unix(6_000_000, 0)
-	on := true
 	sv := gps("E05", 5, 1)
 	sv.GnssID = 2
-	sv.Osnma = &on
+	sv.OsnmaDataStatus = "distributing"
 	d.Tick(t0, map[string]state.FeedSV{"E05@0": sv}, nil, 1) // seed
 
-	off := false
-	sv.Osnma = &off
+	sv.OsnmaDataStatus = "not_distributing"
 	m := map[string]state.FeedSV{"E05@0": sv}
 	d.Tick(t0.Add(10*time.Second), m, nil, 1)
 	evs := d.Tick(t0.Add(80*time.Second), m, nil, 1)
 	e, ok := find(evs, "osnma_change")
-	if !ok || e.NewValue != "off" || e.OldValue != "on" || e.Severity != SevInfo {
-		t.Fatalf("osnma_change = %+v (ok=%v), want confirmed on→off at info severity", e, ok)
+	if !ok || e.NewValue != "not_distributing" || e.OldValue != "distributing" || e.Severity != SevInfo || e.Params["osnma_data_status"] != "not_distributing" {
+		t.Fatalf("osnma_change = %+v (ok=%v), want confirmed distributing→not_distributing at info severity", e, ok)
 	}
 
-	// nil (no OSNMA field observed): no classification, no phantom event.
+	// Empty (no OSNMA field observed): no classification, no phantom event.
 	d2 := New(time.Minute)
 	blank := gps("E07", 7, 1)
 	blank.GnssID = 2
@@ -289,6 +286,74 @@ func TestOsnmaChangeClassifies(t *testing.T) {
 		if _, ok := find(evs, "osnma_change"); ok {
 			t.Fatal("OSNMA-less SV classified an osnma state")
 		}
+	}
+}
+
+func TestGalileoExactSISStatusClassifiesWithinGenericHealthCode(t *testing.T) {
+	d := New(time.Minute)
+	t0 := time.Unix(6_100_000, 0)
+	shs, dvs, sisa := 2, 0, 125
+	sv := gps("E12", 12, 2)
+	sv.GnssID = 2
+	sv.GalileoSHS, sv.GalileoDVS, sv.AccIndex = &shs, &dvs, &sisa
+	sv.GalileoSISStatus = state.GalileoSISExtendedOperations
+	d.Tick(t0, map[string]state.FeedSV{"E12@0": sv}, nil, 1)
+
+	// DVS=1 changes EOM to Marginal while generic health_code remains 2.
+	dvs = 1
+	sv.GalileoSISStatus = state.GalileoSISMarginal
+	m := map[string]state.FeedSV{"E12@0": sv}
+	d.Tick(t0.Add(10*time.Second), m, nil, 1)
+	evs := d.Tick(t0.Add(80*time.Second), m, nil, 1)
+	e, ok := find(evs, "galileo_sis_status_change")
+	if !ok || e.OldValue != state.GalileoSISExtendedOperations || e.NewValue != state.GalileoSISMarginal || e.Severity != SevWarning {
+		t.Fatalf("galileo_sis_status_change = %+v (ok=%v), want EOM→marginal warning", e, ok)
+	}
+}
+
+func TestGalileoEOMSISAIsModeMarkerNotAccuracyAlarm(t *testing.T) {
+	d := New(time.Minute)
+	t0 := time.Unix(6_150_000, 0)
+	shs, dvs, sisa := 0, 0, 0
+	metres := 0.0
+	sv := gps("E12", 12, 1)
+	sv.GnssID = 2
+	sv.GalileoSHS, sv.GalileoDVS, sv.AccIndex, sv.SISAM = &shs, &dvs, &sisa, &metres
+	sv.GalileoSISStatus = state.GalileoSISHealthy
+	d.Tick(t0, map[string]state.FeedSV{"E12@0": sv}, nil, 1)
+
+	shs, sisa = 2, 125
+	sv.HealthCode, sv.HealthIssueLevel = 2, 1
+	sv.GalileoSISStatus = state.GalileoSISExtendedOperations
+	sv.SISAM = nil
+	m := map[string]state.FeedSV{"E12@0": sv}
+	d.Tick(t0.Add(10*time.Second), m, nil, 1)
+	evs := d.Tick(t0.Add(80*time.Second), m, nil, 1)
+	e, ok := find(evs, "sisa_change")
+	if !ok || e.NewValue != "eom_indicator" || e.Severity != SevInfo {
+		t.Fatalf("EOM sisa_change = %+v (ok=%v), want informational eom_indicator", e, ok)
+	}
+}
+
+func TestGalileoAlertPageClassifiesWithoutInventingHealth(t *testing.T) {
+	d := New(time.Minute)
+	t0 := time.Unix(6_200_000, 0)
+	clear, observed := false, true
+	sv := gps("E19", 19, 0)
+	sv.GnssID = 2
+	sv.HealthCode = 0
+	sv.GalileoAlertPage = &clear
+	d.Tick(t0, map[string]state.FeedSV{"E19@0": sv}, nil, 1)
+	sv.GalileoAlertPage = &observed
+	m := map[string]state.FeedSV{"E19@0": sv}
+	d.Tick(t0.Add(10*time.Second), m, nil, 1)
+	evs := d.Tick(t0.Add(80*time.Second), m, nil, 1)
+	e, ok := find(evs, "galileo_alert_page")
+	if !ok || e.NewValue != "observed" || e.Severity != SevWarning {
+		t.Fatalf("galileo_alert_page = %+v (ok=%v), want observed warning", e, ok)
+	}
+	if _, ok := find(evs, "health_change"); ok {
+		t.Fatal("alert page invented a health transition")
 	}
 }
 

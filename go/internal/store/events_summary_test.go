@@ -27,6 +27,8 @@ func TestIntegrationEventSummarySubjectContracts(t *testing.T) {
 		{"navic_health", "I14@0", "navic"},
 		{"health_change", "R24@1", "glonass"},
 		{"bds_integrity_flag", "C63@8", "beidou"},
+		{"galileo_sis_status_change", "E12@0", "galileo"},
+		{"galileo_alert_page", "E19@0", "galileo"},
 		{"reference_orbit_divergence", "G05@0", "gps"},
 		{"reference_almanac_divergence", "C51", "beidou"},
 		{"station_offline", "G01", ""},

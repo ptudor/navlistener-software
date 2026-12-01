@@ -333,7 +333,10 @@ alert at 3 m):
   `N≤6 ⇒ 2^(1+N/2)` (rounded per table), `N≥7 ⇒ 2^(N−2)`; `N=15` = "no accuracy / do not use".
 - **Galileo SISA (0–255)** → metres in four linear bands (OS-SIS-ICD §5.1.12): `0–49: 0–0.49 m`
   (1 cm step), `50–74: 0.5–0.98 m` (2 cm), `75–99: 1–1.96 m` (4 cm), `100–125: 2–6 m` (16 cm),
-  `126–254` spare, `255` = **"NO SISA AVAILABLE"** (SISA-invalid → `sisa_valid=false`).
+  `126–254` spare, `255` = **"NO SISA AVAILABLE"**. Spare values have no metres mapping but are
+  explicitly *not NAPA* for Galileo SIS status. During Extended Operations Mode, 125 is a fixed
+  mode marker rather than a ranging-accuracy value, so the feed retains `acc_index=125` with
+  `sisa_valid=false` instead of serving a misleading 6 m.
 - **GLONASS F_T (0–15)** → metres by the ICD F_T table (GLO-ICD-5.1 Table 4.4) — **mapping
   implemented (`accuracy.GlonassFT`) but deliberately unserved** (regression fix, pending calibration:
   serve as `sisa_m` vs declare P6+ scope; the string-4 F_T field, bits 30–33, is not yet

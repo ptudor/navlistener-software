@@ -11,10 +11,10 @@ import (
 	"github.com/ptudor/navlistener/internal/ingest"
 )
 
-// A u-blox receiver's frames of signals the collector does not decode count as
-// reception by the rule a Septentrio receiver's verified pages follow, so what a
-// station is credited with does not depend on which receiver it has. The capture
-// is a real ZED-F9P: E1-B and E5b I/NAV, GLONASS L1OF and L2OF, GPS L1 and L2C.
+// A u-blox receiver's frames of signals without full navigation decoding count
+// as reception by the rule a Septentrio receiver's verified pages follow. E5b
+// additionally decodes its signal-specific SHS/DVS/SISA subset without
+// pretending its deferred ephemeris/clock path exists.
 func TestUbloxUndecodedSignalsCountAsReception(t *testing.T) {
 	data, err := os.ReadFile("../ingest/testdata/f9p_capture.ubx")
 	if err != nil {
@@ -65,12 +65,17 @@ func TestUbloxUndecodedSignalsCountAsReception(t *testing.T) {
 	for name, row := range rows {
 		switch {
 		case row.GnssID == 2 && row.SigID == 5:
-			if !e5b[row.SvID] || row.HealthCode != 0 || row.IOD != nil || row.XM != nil {
-				t.Fatalf("E5b row %s is not reception-only: %+v", name, row)
+			if !e5b[row.SvID] || row.IOD != nil || row.XM != nil || row.Osnma != nil {
+				t.Fatalf("E5b row %s invented deferred navigation data: %+v", name, row)
 			}
 			delete(e5b, row.SvID)
-			if _, integrity := decoded[name]; integrity {
-				t.Fatalf("reception-only row %s reached the detector", name)
+			_, integrity := decoded[name]
+			if row.GalileoSISStatus == "" {
+				if row.HealthCode != 0 || integrity {
+					t.Fatalf("incomplete E5b row %s classified or reached detector: %+v", name, row)
+				}
+			} else if row.GalileoSHS == nil || row.GalileoDVS == nil || !integrity {
+				t.Fatalf("decoded E5b status row %s missing inputs/detector evidence: %+v", name, row)
 			}
 		case row.GnssID == 6 && row.SigID == 2:
 			l2of++

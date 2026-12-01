@@ -87,6 +87,29 @@ test('Galileo E5 exception never hides decoded health or additional flags', () =
   assert.equal(signalHealth({ gnssid: 2, sigid: 5, health_code: 0 }, undefined, { phase: 'decoded' }).kind, 'unknown')
 })
 
+test('Galileo SIS states retain their exact operational meaning and precedence', () => {
+  const base = { gnssid: 2, sigid: 0, health_subcode: 0, health_issue_level: 0 }
+  assert.deepEqual(
+    { name: signalHealth({ ...base, health_code: 1, galileo_sis_status: 'healthy', galileo_shs: 0, galileo_dvs: 0 }).name,
+      kind: signalHealth({ ...base, health_code: 1, galileo_sis_status: 'healthy', galileo_shs: 0, galileo_dvs: 0 }).kind },
+    { name: 'OK', kind: 'ok' },
+  )
+  const eom = signalHealth({ ...base, health_code: 2, health_issue_level: 1, galileo_sis_status: 'extended_operations', galileo_shs: 2, galileo_dvs: 0, acc_index: 125 })
+  assert.equal(eom.name, 'Extended operations')
+  assert.equal(eom.kind, 'galileoeom')
+  assert.equal(eom.galileoEOM, true)
+  assert.equal(signalHealth({ ...base, health_code: 2, galileo_sis_status: 'marginal', galileo_shs: 0, galileo_dvs: 1, acc_index: 0 }).name, 'Working without guarantee')
+  assert.equal(signalHealth({ ...base, health_code: 2, galileo_sis_status: 'marginal', galileo_shs: 0, galileo_dvs: 0, acc_index: 255 }).name, 'No accuracy prediction')
+  assert.equal(signalHealth({ ...base, health_code: 3, galileo_sis_status: 'unhealthy', galileo_shs: 1 }).name, 'Out of service')
+  assert.equal(signalHealth({ ...base, health_code: 3, galileo_sis_status: 'unhealthy', galileo_shs: 3 }).name, 'In test')
+  assert.equal(signalHealth({ ...base, health_code: 3, galileo_sis_status: 'unhealthy', galileo_dummy: true }).name, 'Dummy navigation')
+  assert.equal(signalHealth({ ...base, health_code: 2, galileo_sis_status: 'inconsistent' }).name, 'Inconsistent status')
+  assert.equal(signalHealth({ ...base, health_code: 1, galileo_sis_status: 'healthy', galileo_alert_page: true }).name, 'Alert page observed')
+  assert.equal(signalHealth({ ...base, health_code: 3, galileo_sis_status: 'unhealthy', galileo_shs: 1, galileo_alert_page: true }).name, 'Out of service')
+  assert.equal(signalHealth({ ...base, health_code: 1, galileo_sis_status: 'healthy', osnma_data_status: 'distributing' }).name, 'OK')
+  assert.equal(signalHealth({ ...base, health_code: 2, galileo_sis_status: 'extended_operations', wn_mismatch: true }).kind, 'flagged')
+})
+
 test('mixed signal filters distinguish L5 context from other flags without hiding either', () => {
   const l1 = { ...l5Flag, sigid: 0, health_code: 1, health_subcode: 0, health_issue_level: 0, last_seen_s: 3600 }
   const feed = { svs: { l1, l5: l5Flag } }
@@ -107,6 +130,13 @@ test('satellite filters retain Galileo E5 reception-only beside decoded health',
     e5b: { gnssid: 2, svid: 21, sigid: 5, health_code: 0 },
   } })
   assert.deepEqual(satellite.healthKinds, ['ok', 'receptiononly'])
+})
+
+test('satellite filters retain Galileo extended operations as its own condition', () => {
+  const [satellite] = groupSatellites({ svs: {
+    e1: { gnssid: 2, svid: 12, sigid: 0, health_code: 2, health_issue_level: 1, galileo_sis_status: 'extended_operations', galileo_shs: 2, galileo_dvs: 0, acc_index: 125 },
+  } })
+  assert.deepEqual(satellite.healthKinds, ['galileoeom'])
 })
 
 test('GPS and QZSS CNAV signals use carrier names with distinct components', () => {

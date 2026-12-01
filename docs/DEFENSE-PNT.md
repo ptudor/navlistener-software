@@ -21,7 +21,7 @@ extends its detector, thresholds, and event contract; it does not replace them.
 
 > **The design rule, restated for RF.** "Verify physics, not signatures." Jamming and spoofing
 > defense is a *plausibility* discipline: does the RF environment agree with physics and with
-> what other receivers report? A cryptographic signature (OSNMA, our ATECC feeder auth) proves
+> what other receivers report? A verified cryptographic signature (OSNMA, our ATECC feeder auth) proves
 > a frame's *provenance*; it says nothing about whether the *signal that carried it* was honest.
 > A receiver fed a spoofing transmitter emits perfectly-authentic, perfectly-wrong PVT. So the
 > defense is layered: hardware auth proves who sent the telemetry, and these physics gates prove

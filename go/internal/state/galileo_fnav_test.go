@@ -238,9 +238,9 @@ func TestApplyGalileoFNAVDummyPageIsNotError(t *testing.T) {
 	if got := testutil.ToFloat64(errCounter) - before; got != 0 {
 		t.Errorf("dummy page decode-error delta = %v, want 0", got)
 	}
-	key := Key{G: gnss.Galileo, Sv: svid, Sig: 3}
-	if st := s.shardFor(key).m[key]; st != nil {
-		t.Errorf("dummy page created SV state: %+v", st)
+	row, ok := s.FeedSVs(now)["E22@3"]
+	if !ok || row.GalileoDummy == nil || !*row.GalileoDummy || row.GalileoSISStatus != GalileoSISUnhealthy || row.HealthCode != 3 {
+		t.Errorf("dummy page feed row = %+v, want explicit unhealthy dummy status", row)
 	}
 }
 

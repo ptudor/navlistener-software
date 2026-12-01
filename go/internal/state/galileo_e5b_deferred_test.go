@@ -10,27 +10,23 @@ import (
 	"github.com/ptudor/navlistener/internal/metrics"
 )
 
-// TestGalileoE5bINAVIsTrackedDeferral : E5b I/NAV pages (u-blox sigId 5/6)
-// are carried raw and counted under their own label — never decoded into SV
-// state, and never confused with the E1-B entry or the generic "unsupported"
-// bucket. A page that passes the I/NAV check is reception evidence all the
-// same: it gives the station the E5b capability and the satellite a
-// reception-only E5b row, as a Septentrio receiver's verified E5b page does.
-// The same CRC-valid word set on sigId 0 still produces the E1-B entry, so the
-// guard is keyed on the signal, not the payload.
-func TestGalileoE5bINAVIsTrackedDeferral(t *testing.T) {
+// TestGalileoE5bINAVDecodesSignalStatus verifies the E5b-specific status subset
+// on both u-blox component ids. Ephemeris/clock application remains deferred,
+// but SHS, DVS and SISA are real E5b inputs and must no longer be hidden behind
+// a reception-only row or confused with E1-B health.
+func TestGalileoE5bINAVDecodesSignalStatus(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	deferred := metrics.DecodeErrorsTotal.WithLabelValues("2", "gal_e5b_deferred")
+	decoded := metrics.DecodeTotal.WithLabelValues("2", "inav_e5b_status")
 	unsupported := metrics.DecodeErrorsTotal.WithLabelValues("2", "unsupported")
 	for _, sig := range []int{5, 6} {
 		s := New(1)
-		d0, u0 := testutil.ToFloat64(deferred), testutil.ToFloat64(unsupported)
+		d0, u0 := testutil.ToFloat64(decoded), testutil.ToFloat64(unsupported)
 		for wt := 1; wt <= 5; wt++ {
 			// A push frame is admitted to live state only with the observer's own stamp.
 			s.Apply(&ingest.RawFrame{GnssID: gnss.Galileo, SvID: 12, SigID: sig, Source: "obs-e5b", Recv: now, RecvLocal: now, RecvStamped: true, Words: inavWordN(wt, 12, 40, nil)})
 		}
-		if got := testutil.ToFloat64(deferred) - d0; got != 5 {
-			t.Fatalf("sigId %d: gal_e5b_deferred delta = %v, want 5", sig, got)
+		if got := testutil.ToFloat64(decoded) - d0; got != 5 {
+			t.Fatalf("sigId %d: inav_e5b_status delta = %v, want 5", sig, got)
 		}
 		if got := testutil.ToFloat64(unsupported) - u0; got != 0 {
 			t.Fatalf("sigId %d: unsupported delta = %v, want 0", sig, got)
@@ -41,14 +37,16 @@ func TestGalileoE5bINAVIsTrackedDeferral(t *testing.T) {
 				t.Fatalf("sigId %d: %s served from a deferred E5b page", sig, key)
 			}
 		}
-		// Reception only: the E5b row has no health, issue of data, position or OSNMA,
-		// and nothing reaches the detector.
+		// Status only: no ephemeris, position or OSNMA is invented, but the
+		// complete SHS+DVS+SISA decision is available to the detector.
 		row, has := svs["E12@5"]
-		if !has || len(svs) != 1 || row.HealthCode != 0 || row.IOD != nil || row.XM != nil || row.Osnma != nil || row.Conf != 0 {
-			t.Fatalf("sigId %d: E5b reception row = %+v (%v) of %d rows", sig, row, has, len(svs))
+		if !has || len(svs) != 1 || row.HealthCode != 1 || row.GalileoSISStatus != GalileoSISHealthy ||
+			row.GalileoSHS == nil || *row.GalileoSHS != 0 || row.GalileoDVS == nil || *row.GalileoDVS != 0 ||
+			row.IOD != nil || row.XM != nil || row.Osnma != nil || row.Conf != 1 {
+			t.Fatalf("sigId %d: E5b status row = %+v (%v) of %d rows", sig, row, has, len(svs))
 		}
-		if decoded := s.DecodedSVs(now); len(decoded) != 0 {
-			t.Fatalf("sigId %d: undecoded E5b pages reached the detector: %+v", sig, decoded)
+		if detectorRows := s.DecodedSVs(now); len(detectorRows) != 1 || detectorRows["E12@5"].GalileoSISStatus != GalileoSISHealthy {
+			t.Fatalf("sigId %d: E5b detector rows = %+v", sig, detectorRows)
 		}
 		// The capability is E5b in the canonical space (2:5 for either component), never E1.
 		caps := s.FeedStationCapabilities(now)["obs-e5b"]
@@ -62,8 +60,8 @@ func TestGalileoE5bINAVIsTrackedDeferral(t *testing.T) {
 		if _, has := s.FeedSVs(now)["E13@5"]; has || s.FeedStationCapabilities(now)["obs-e5b"][0].Count != 5 {
 			t.Fatalf("sigId %d: a page with a bad CRC counted as reception", sig)
 		}
-		if got := testutil.ToFloat64(deferred) - d0; got != 6 {
-			t.Fatalf("sigId %d: gal_e5b_deferred delta = %v after the damaged page, want 6", sig, got)
+		if got := testutil.ToFloat64(decoded) - d0; got != 5 {
+			t.Fatalf("sigId %d: damaged page incremented decoded total: delta %v, want 5", sig, got)
 		}
 	}
 	// Control: the identical pages on E1-B (sigId 0) still decode to the E1 entry.

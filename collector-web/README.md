@@ -17,12 +17,19 @@ the original broadcast health remains in the details and the API is unchanged.
 Additional accuracy alerts, broadcast-week mismatches, and no-accuracy-prediction
 indices keep that signal in the other-flags category.
 
-Verified Galileo E5a/E5b reception whose signal-specific broadcast health has
-not been decoded is presented as `Reception only`, not as an unexplained
-`Unknown`. The raw `health_code=0` remains visible in details and unchanged in
-the API. A decoded health value or an additional flag always takes precedence.
-`GALILEO_E5_RECEPTION_STATUS` records this presentation exception so it can be
-retired as the relevant ingest paths gain complete health decoding.
+Galileo uses the collector's derived SIS status, not SHS alone. Dummy navigation,
+SHS, DVS and SISA are presented with their defined precedence: Healthy,
+Marginal, Extended Operations Mode, Unhealthy or an inconsistent broadcast
+combination. EOM has its own category because it is a usable reduced-accuracy
+operating state, not an unhealthy signal. An E5a/E5b row with verified reception
+but incomplete SHS/DVS/SISA evidence remains `Reception only` rather than an
+unexplained `Unknown`. `GALILEO_E5_RECEPTION_STATUS` records that fallback.
+
+OSNMA is displayed only as protocol-data observation on Galileo E1-B. The
+collector does not yet verify the TESLA root, chain keys or navigation-data tags,
+so the dashboard never labels the current `osnma`/`osnma_data_status` evidence as
+authenticated. A recent all-zero field means that satellite is not distributing;
+it does not rule out cross-authentication by another Galileo satellite.
 
 `GPS_L5_SERVICE_STATUS` in `src/model.js` records the presentation policy, source,
 and review date. Review the [GPS.gov CNAV service status](https://www.gps.gov/civil-navigation-cnav-message)

@@ -35,10 +35,8 @@ type GalileoFNAV struct {
 	// 0 = navigation data valid, 1 = "Working without guarantee"
 	// (GAL-OS-SIS-ICD-2.2 Table 79/81). The ICD gives E5a TWO per-signal
 	// integrity flags — SHS and DVS — and neither alone suffices: an SV in a
-	// maintenance window can broadcast E5aHS=0 with E5aDVS=1. Decoded so the
-	// state layer has both halves when the regression fix health-contract decision
-	// (how DVS maps into the frozen health enum) lands; until then it is
-	// deliberately decoded-but-unserved, like I/NAV's E1B/E5b DVS bits.
+	// maintenance window can broadcast E5aHS=0 with E5aDVS=1. The state layer
+	// combines both with SISA and dummy-message state to derive Galileo SIS status.
 	E5aDVS int
 	// WN/TOW (page 1 only, regression fix): the live broadcast GST week (12 bits) and
 	// time-of-week (20 bits), plain integer counts (GAL-OS-SIS-ICD-2.2 Table

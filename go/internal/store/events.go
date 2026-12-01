@@ -343,7 +343,8 @@ var constellationByLetter = map[byte]string{
 var summarySignalEventTypes = []string{
 	"health_change", "qzss_health", "navic_health", "eph_aged", "orbit_disco",
 	"clock_jump", "sisa_change", "ura_alert", "wn_mismatch", "bds_integrity_flag",
-	"leap_mismatch", "osnma_change", "observation_lost", "position_unknown",
+	"leap_mismatch", "osnma_change", "galileo_sis_status_change", "galileo_alert_page",
+	"observation_lost", "position_unknown",
 	"reference_orbit_divergence",
 }
 

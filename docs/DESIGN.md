@@ -34,7 +34,7 @@ its ranging signal. That message contains, per satellite (SV):
   system time, plus group-delay terms per signal.
 - **Almanac** — a coarse, long-life orbit model for *all* SVs (for acquisition).
 - **Health, accuracy (URA/SISA), ionospheric coefficients, time-system offsets,** and
-  constellation-specific extras (Galileo OSNMA authentication, SBAS corrections, QZSS
+  constellation-specific extras (Galileo OSNMA protocol data, SBAS corrections, QZSS
   disaster messages, …).
 
 A commercial receiver (u-blox F9P/F9T, Septentrio mosaic) demodulates the signal and can

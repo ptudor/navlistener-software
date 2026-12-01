@@ -69,8 +69,11 @@ const presentSystems = computed(() => {
 const flaggedCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('flagged')).length)
 const preoperationalCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('preoperational')).length)
 const receptionOnlyCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('receptiononly')).length)
+const galileoEOMCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('galileoeom')).length)
 const hasGPSL5Context = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).preOperational)))
 const hasGalileoE5Context = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).galileoE5Exception)))
+const hasGalileoEOMContext = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).galileoEOM)))
+const hasOSNMAContext = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => typeof signal.osnma_data_status === 'string' && signal.osnma_data_status)))
 const activeSystems = computed(() => {
   return coverageActivity.value.map((activity) => ({
     ...SYSTEMS.find((system) => system.id === activity.id),
@@ -142,9 +145,42 @@ function toneClass(system) {
 }
 
 function signalAccuracy(signal) {
+  if (signal.gnssid === 2 && signal.galileo_sis_status === 'extended_operations' && signal.acc_index === 125) {
+    return t('satellite.eom_accuracy')
+  }
+  if (signal.gnssid === 2 && signal.acc_index === 255) return t('satellite.no_accuracy_prediction')
+  if (signal.gnssid === 2 && isNumber(signal.acc_index) && signal.acc_index >= 126 && signal.acc_index <= 254) {
+    return t('satellite.reserved_sisa', { index: signal.acc_index })
+  }
   return signal.sisa_valid === true && isNumber(signal.sisa_m)
     ? `${signal.sisa_m.toFixed(2)} m`
     : t('satellite.not_reported')
+}
+
+function galileoSHSText(value) {
+  return t({ 0: 'satellite.shs_ok', 1: 'satellite.shs_out_of_service', 2: 'satellite.shs_eom', 3: 'satellite.shs_test' }[value] || 'satellite.unknown')
+}
+
+function galileoDVSText(value) {
+  return t(value === 0 ? 'satellite.dvs_valid' : value === 1 ? 'satellite.dvs_wwg' : 'satellite.unknown')
+}
+
+function galileoSISStatusText(status) {
+  return t({
+    healthy: 'health.ok',
+    marginal: 'health.marginal',
+    unhealthy: 'health.unhealthy',
+    extended_operations: 'health.extended_operations',
+    inconsistent: 'health.inconsistent_status',
+  }[status] || 'health.unknown')
+}
+
+function osnmaText(status) {
+  return t({
+    distributing: 'satellite.osnma_distributing',
+    not_distributing: 'satellite.osnma_not_distributing',
+    stale: 'satellite.osnma_stale',
+  }[status] || 'satellite.unknown')
 }
 
 function displaySignalName(signal) {
@@ -161,6 +197,16 @@ function healthText(info) {
     'Partly known': 'health.partly_known',
     'Pre-operational': 'health.preoperational',
     'Reception only': 'health.reception_only',
+    'Extended operations': 'health.extended_operations',
+    Marginal: 'health.marginal',
+    'Working without guarantee': 'health.working_without_guarantee',
+    'No accuracy prediction': 'health.no_accuracy_prediction',
+    Unhealthy: 'health.unhealthy',
+    'Dummy navigation': 'health.dummy_navigation',
+    'Out of service': 'health.out_of_service',
+    'In test': 'health.in_test',
+    'Inconsistent status': 'health.inconsistent_status',
+    'Alert page observed': 'health.alert_page_observed',
     Unknown: 'health.unknown',
   }
   return t(keys[info.name] || 'health.unknown')
@@ -477,9 +523,10 @@ onBeforeUnmount(() => {
     <section id="satellites" class="content-section" aria-labelledby="satellite-heading">
       <div class="section-heading">
         <div><h2 id="satellite-heading"><span class="section-index" aria-hidden="true">01</span>{{ t('satellite.heading') }}</h2><p>{{ t('satellite.description') }}</p></div>
-        <div v-if="flaggedCount || preoperationalCount || receptionOnlyCount" class="health-summary">
+        <div v-if="flaggedCount || preoperationalCount || receptionOnlyCount || galileoEOMCount" class="health-summary">
           <button v-if="flaggedCount" class="flag-link" type="button" @click="selectHealth('flagged')">{{ t(flaggedCount === 1 ? 'satellite.flagged_count' : 'satellite.flagged_count_plural', { count: flaggedCount }) }}</button>
           <button v-if="preoperationalCount" class="flag-link" type="button" @click="selectHealth('preoperational')">{{ t(preoperationalCount === 1 ? 'satellite.preoperational_count' : 'satellite.preoperational_count_plural', { count: preoperationalCount }) }}</button>
+          <button v-if="galileoEOMCount" class="flag-link" type="button" @click="selectHealth('galileoeom')">{{ t(galileoEOMCount === 1 ? 'satellite.eom_count' : 'satellite.eom_count_plural', { count: galileoEOMCount }) }}</button>
           <button v-if="receptionOnlyCount" class="flag-link" type="button" @click="selectHealth('receptiononly')">{{ t(receptionOnlyCount === 1 ? 'satellite.reception_only_count' : 'satellite.reception_only_count_plural', { count: receptionOnlyCount }) }}</button>
         </div>
       </div>
@@ -493,7 +540,7 @@ onBeforeUnmount(() => {
             <label for="search" class="sr-only">{{ t('satellite.search') }}</label>
             <input id="search" v-model="query" type="search" :placeholder="t('satellite.search_placeholder')" autocomplete="off" maxlength="100">
             <label for="health-filter" class="sr-only">{{ t('satellite.health_filter') }}</label>
-            <select id="health-filter" v-model="healthFilter"><option value="all">{{ t('satellite.all_health') }}</option><option value="flagged">{{ t('satellite.broadcast_flags') }}</option><option value="preoperational">{{ t('satellite.preoperational_flags') }}</option><option value="receptiononly">{{ t('satellite.reception_only_flags') }}</option><option value="ok">{{ t('satellite.reported_ok') }}</option><option value="unknown">{{ t('satellite.unknown_health') }}</option></select>
+            <select id="health-filter" v-model="healthFilter"><option value="all">{{ t('satellite.all_health') }}</option><option value="flagged">{{ t('satellite.broadcast_flags') }}</option><option value="preoperational">{{ t('satellite.preoperational_flags') }}</option><option value="galileoeom">{{ t('satellite.eom_flags') }}</option><option value="receptiononly">{{ t('satellite.reception_only_flags') }}</option><option value="ok">{{ t('satellite.reported_ok') }}</option><option value="unknown">{{ t('satellite.unknown_health') }}</option></select>
           </div>
         </div>
         <div class="table-wrap">
@@ -510,6 +557,8 @@ onBeforeUnmount(() => {
                     <span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span>
                     <a v-if="signalHealth(signal).preOperational" class="signal-context" href="#gps-l5-note" :aria-label="t('satellite.l5_context')" :title="t('satellite.l5_note')">ⓘ</a>
                     <a v-if="signalHealth(signal).galileoE5Exception" class="signal-context" href="#galileo-e5-note" :aria-label="t('satellite.e5_context')" :title="t('satellite.e5_note')">ⓘ</a>
+                    <a v-if="signalHealth(signal).galileoEOM" class="signal-context" href="#galileo-eom-note" :aria-label="t('satellite.eom_context')" :title="t('satellite.eom_note')">ⓘ</a>
+                    <a v-if="signal.osnma_data_status === 'distributing'" class="signal-context" href="#osnma-note" :aria-label="t('satellite.osnma_context')" :title="t('satellite.osnma_note')">ⓘ</a>
                   </li></ul></td>
                   <td><ul class="signal-summary signal-reception"><li v-for="signal in satellite.signals" :key="signal.sigid"><span class="sr-only">{{ displaySignalName(signal) }}: </span><span class="age" :class="ageClass(signal.last_seen_s, 'svs')" :title="ageTitle(signal.last_seen_s, 'svs')">{{ ageText(signal.last_seen_s, 'svs') }}</span></li></ul></td>
                   <td class="expand-cell"><button class="expand" type="button" :aria-label="t('satellite.detail_label', { name: satellite.name })" :aria-expanded="opened.has(satellite.key)" :aria-controls="`detail-${satellite.key}`" @click="toggleSatellite(satellite.key)">{{ opened.has(satellite.key) ? '−' : '+' }}</button></td>
@@ -522,9 +571,17 @@ onBeforeUnmount(() => {
                         <h3><span>{{ displaySignalName(signal) }}</span><span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span></h3>
                         <p v-if="signalHealth(signal).preOperational" class="signal-note">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
                         <p v-if="signalHealth(signal).galileoE5Exception" class="signal-note">{{ t('satellite.e5_note') }}</p>
+                        <p v-if="signalHealth(signal).galileoEOM" class="signal-note">{{ t('satellite.eom_note') }}</p>
+                        <p v-if="signal.galileo_alert_page === true" class="signal-note">{{ t('satellite.alert_page_note') }}</p>
                         <dl class="facts">
                           <dt>{{ t('satellite.signal_id') }}</dt><dd>{{ count(signal.sigid) }}</dd>
                           <dt>{{ t('satellite.raw_broadcast_health') }}</dt><dd>{{ healthText(health([signal])) }}</dd>
+                          <template v-if="signal.galileo_sis_status"><dt>{{ t('satellite.sis_status') }}</dt><dd>{{ galileoSISStatusText(signal.galileo_sis_status) }}</dd></template>
+                          <template v-if="isNumber(signal.galileo_shs)"><dt>{{ t('satellite.shs') }}</dt><dd>{{ galileoSHSText(signal.galileo_shs) }}</dd></template>
+                          <template v-if="isNumber(signal.galileo_dvs)"><dt>{{ t('satellite.dvs') }}</dt><dd>{{ galileoDVSText(signal.galileo_dvs) }}</dd></template>
+                          <template v-if="signal.galileo_dummy === true"><dt>{{ t('satellite.dummy_message') }}</dt><dd>{{ t('satellite.observed') }}</dd></template>
+                          <template v-if="signal.galileo_alert_page === true"><dt>{{ t('satellite.alert_page') }}</dt><dd>{{ t('satellite.observed') }}</dd></template>
+                          <template v-if="signal.osnma_data_status"><dt>{{ t('satellite.osnma') }}</dt><dd>{{ osnmaText(signal.osnma_data_status) }}</dd></template>
                           <template v-if="signal.alert === true"><dt>{{ t('satellite.accuracy_alert') }}</dt><dd>{{ t('satellite.raised') }}</dd></template>
                           <template v-if="signal.wn_mismatch === true"><dt>{{ t('satellite.broadcast_week') }}</dt><dd>{{ t('satellite.mismatch') }}</dd></template>
                           <dt>{{ t('satellite.last_received') }}</dt><dd><span class="age" :class="ageClass(signal.last_seen_s, 'svs')" :title="ageTitle(signal.last_seen_s, 'svs')">{{ ageText(signal.last_seen_s, 'svs') }}</span></dd>
@@ -532,7 +589,7 @@ onBeforeUnmount(() => {
                           <dt>{{ t('satellite.orbit_reference') }}</dt><dd>{{ orbitReference(signal) }}</dd>
                           <template v-if="isNumber(signal.iod)"><dt>{{ t('satellite.issue_of_data') }}</dt><dd>{{ count(signal.iod) }}</dd></template>
                           <template v-if="isNumber(signal.freq_ch)"><dt>{{ t('satellite.frequency_channel') }}</dt><dd>{{ signal.freq_ch }}</dd></template>
-                          <template v-if="isNumber(signal.health_subcode) && signal.health_subcode !== 0"><dt>{{ t('satellite.health_bits') }}</dt><dd>0x{{ signal.health_subcode.toString(16).toUpperCase() }}</dd></template>
+                          <template v-if="signal.gnssid !== 2 && isNumber(signal.health_subcode) && signal.health_subcode !== 0"><dt>{{ t('satellite.health_bits') }}</dt><dd>0x{{ signal.health_subcode.toString(16).toUpperCase() }}</dd></template>
                         </dl>
                       </article>
                     </div>
@@ -548,6 +605,8 @@ onBeforeUnmount(() => {
       <p class="feed-note" :data-tone="feedNoteTone('svs')">{{ feedNote('svs') }}</p>
       <p v-if="hasGPSL5Context" id="gps-l5-note" class="feed-note" tabindex="-1">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
       <p v-if="hasGalileoE5Context" id="galileo-e5-note" class="feed-note" tabindex="-1">{{ t('satellite.e5_note') }}</p>
+      <p v-if="hasGalileoEOMContext" id="galileo-eom-note" class="feed-note" tabindex="-1">{{ t('satellite.eom_note') }}</p>
+      <p v-if="hasOSNMAContext" id="osnma-note" class="feed-note" tabindex="-1">{{ t('satellite.osnma_note') }}</p>
     </section>
 
     <section id="observers" class="content-section" aria-labelledby="receiver-heading">

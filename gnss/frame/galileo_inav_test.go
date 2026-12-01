@@ -154,59 +154,51 @@ func buildGalileoINAVWord1234(t *testing.T, svid, iod uint64) (w1, w2, w3, w4 *G
 	return w1, w2, w3, w4
 }
 
-// TestDecodeGalileoINAVRejectsAlertPage guards a page whose Even/Odd or
-// Page Type flag bits don't match a nominal even+odd pair must error, not decode
-// as an arbitrary nav word -- an alert page's data fields aren't a nav word at
-// all, and word 5 writes health directly into live state.
-func TestDecodeGalileoINAVRejectsAlertPage(t *testing.T) {
+// TestDecodeGalileoINAVClassifiesVerifiedAlertPage guards that only a paired,
+// CRC-valid Page Type 1 transmission is an alert. Mismatched halves and a
+// corrupted alert-looking page remain ordinary malformed input.
+func TestDecodeGalileoINAVClassifiesVerifiedAlertPage(t *testing.T) {
 	content := make([]byte, 16)
 	setContentBits(content, 0, 1, 6) // word type = 1 (would otherwise decode fine)
 
 	base := buildGalileoINAVWords(content)
-	page := make([]byte, 32)
-	for i := 0; i < 8; i++ {
-		page[i*4] = byte(base[i] >> 24)
-		page[i*4+1] = byte(base[i] >> 16)
-		page[i*4+2] = byte(base[i] >> 8)
-		page[i*4+3] = byte(base[i])
-	}
-	toWords := func(p []byte) []uint32 {
-		words := make([]uint32, 8)
-		for i := 0; i < 8; i++ {
-			words[i] = uint32(p[i*4])<<24 | uint32(p[i*4+1])<<16 | uint32(p[i*4+2])<<8 | uint32(p[i*4+3])
-		}
-		return words
+	alert := append([]uint32(nil), base...)
+	alert[0] |= 1 << 30 // even Page Type, page bit 1
+	alert[4] |= 1 << 30 // odd Page Type, page bit 129
+	StampGalileoINAVCRC(alert)
+	if _, err := DecodeGalileoINAV(alert); err != ErrGalileoAlertPage {
+		t.Fatalf("DecodeGalileoINAV(valid alert) = %v, want ErrGalileoAlertPage", err)
 	}
 
-	for _, tt := range []struct {
-		name string
-		bit  int // absolute page bit to flip to 1
-	}{
-		{"even-part alert (bit 1, the finding's exact PoC)", 1},
-		{"even-part Even/Odd flag set (bit 0)", 0},
-		{"odd-part alert (bit 129)", 129},
+	corrupt := append([]uint32(nil), alert...)
+	corrupt[2] ^= 1 << 9
+	if _, err := DecodeGalileoINAV(corrupt); err != ErrBadCRC {
+		t.Errorf("DecodeGalileoINAV(corrupt alert) = %v, want ErrBadCRC", err)
+	}
+
+	mismatch := append([]uint32(nil), base...)
+	mismatch[0] |= 1 << 30
+	StampGalileoINAVCRC(mismatch)
+	badEven := append([]uint32(nil), base...)
+	badEven[0] |= 1 << 31
+	StampGalileoINAVCRC(badEven)
+	badOdd := append([]uint32(nil), base...)
+	badOdd[4] &^= 1 << 31
+	StampGalileoINAVCRC(badOdd)
+	for name, words := range map[string][]uint32{
+		"page type mismatch": mismatch,
+		"even flag":          badEven,
+		"odd flag":           badOdd,
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			p := make([]byte, 32)
-			copy(p, page)
-			p[tt.bit>>3] |= 1 << uint(7-(tt.bit&7))
-			if _, err := DecodeGalileoINAV(toWords(p)); err != ErrGalileoAlertPage {
-				t.Errorf("DecodeGalileoINAV with bit %d set = %v, want ErrGalileoAlertPage", tt.bit, err)
+		t.Run(name, func(t *testing.T) {
+			if _, err := DecodeGalileoINAV(words); err != ErrGalileoPagePair {
+				t.Errorf("DecodeGalileoINAV(%s) = %v, want ErrGalileoPagePair", name, err)
 			}
 		})
 	}
 
-	// The odd part's Even/Odd flag bit (128) missing (i.e. 0, a misaligned pair)
-	// must also be rejected.
-	p := make([]byte, 32)
-	copy(p, page)
-	p[16] = 0 // clear bit 128
-	if _, err := DecodeGalileoINAV(toWords(p)); err != ErrGalileoAlertPage {
-		t.Errorf("DecodeGalileoINAV with bit 128 cleared = %v, want ErrGalileoAlertPage", err)
-	}
-
 	// The unmodified page (nominal, bit 128 set, all others 0) must still decode.
-	if _, err := DecodeGalileoINAV(toWords(page)); err != nil {
+	if _, err := DecodeGalileoINAV(base); err != nil {
 		t.Errorf("DecodeGalileoINAV on nominal page: %v, want success", err)
 	}
 }

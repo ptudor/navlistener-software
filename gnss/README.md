@@ -176,7 +176,7 @@ cycles and no back-edges from a lower layer to a higher one.
 |---|---|---|---|
 | **GPS** | L1 C/A LNAV, L2C·L5 CNAV | Kepler | Full clock, TGD, ISCs; iono/UTC pages not decoded. |
 | **QZSS** | L1 C/A LNAV, L2C·L5 CNAV | Kepler | Reuses the GPS decoders verbatim — QZSS's signal structure is identical for these. Different A_REF for CNAV; a few redefined fields at the same bit positions. |
-| **Galileo** | E1-B I/NAV, E5a F/NAV | Kepler | Both signals decoded independently, which enables the cross-signal integrity check. OSNMA field captured (presence only in v1). GGTO decoded. |
+| **Galileo** | E1-B I/NAV, E5a F/NAV; E5b status subset | Kepler | E1-B and E5a ephemerides decode independently for cross-signal integrity. E5b serves signal-specific SHS/DVS/SISA without claiming an applied ephemeris. OSNMA field observation is distinguished from cryptographic verification. GGTO decoded. |
 | **BeiDou** | B1I D1 NAV, B2a B-CNAV2 | Kepler + GEO branch | Cross-validated B1I against B2a on real frames. BDT-UTC and BDGIM coefficients decoded. |
 | **GLONASS** | L1OF/L2OF strings + almanac | RK4 (PZ-90) + analytic almanac | Cartesian state, not Kepler. Hamming-checked. |
 | **SBAS** | L1 C/A headers | — | Message type per GEO and the MT 0 "do not use" flag; correction bodies are augmentation payloads, not decoded. |

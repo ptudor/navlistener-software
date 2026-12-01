@@ -367,6 +367,65 @@ func (d *Detector) detectSV(name string, sv state.FeedSV, now time.Time, liveRec
 		})
 	}
 
+	// Galileo's SIS decision has more states than the frozen generic health
+	// enum can represent. In particular EOM, Marginal and an inconsistent EOM
+	// signature all map to health_code=2, so classify the exact status as well
+	// or those operationally different transitions disappear.
+	if sv.GalileoSISStatus != "" {
+		status := sv.GalileoSISStatus
+		sev := SevInfo
+		switch status {
+		case state.GalileoSISMarginal, state.GalileoSISExtendedOperations:
+			sev = SevWarning
+		case state.GalileoSISUnhealthy, state.GalileoSISInconsistent:
+			sev = SevCritical
+		}
+		emit(name, "galileo_sis", status, func(old string) Event {
+			params := map[string]any{
+				"sv": sv.Name, "galileo_sis_status": status,
+				"galileo_dummy": sv.GalileoDummy != nil && *sv.GalileoDummy,
+			}
+			if sv.GalileoSHS != nil {
+				params["galileo_shs"] = *sv.GalileoSHS
+			}
+			if sv.GalileoDVS != nil {
+				params["galileo_dvs"] = *sv.GalileoDVS
+			}
+			if sv.AccIndex != nil {
+				params["acc_index"] = *sv.AccIndex
+			}
+			return Event{
+				Type: "galileo_sis_status_change", OldValue: old, NewValue: status,
+				Severity: sev,
+				Message:  fmt.Sprintf("%s Galileo SIS status %s→%s", sv.Name, old, status),
+				Params:   params,
+			}
+		})
+	}
+
+	// A CRC-valid alert page is a real Galileo transmission mode, but its
+	// payload is reserved and does not imply unhealthy SIS. Record appearance
+	// and expiry independently rather than folding it into health.
+	if sv.GalileoAlertPage != nil {
+		on := *sv.GalileoAlertPage
+		sev := SevInfo
+		if on {
+			sev = SevWarning
+		}
+		emit(name, "galileo_alert_page", boolState(on, "observed", "clear"), func(old string) Event {
+			params := map[string]any{"sv": sv.Name, "galileo_alert_page": on}
+			if sv.GalileoAlertPageAgeS != nil {
+				params["galileo_alert_page_age_s"] = *sv.GalileoAlertPageAgeS
+			}
+			return Event{
+				Type: "galileo_alert_page", OldValue: old, NewValue: boolState(on, "observed", "clear"),
+				Severity: sev,
+				Message:  fmt.Sprintf("%s Galileo I/NAV alert page %s", sv.Name, boolState(on, "observed", "cleared")),
+				Params:   params,
+			}
+		})
+	}
+
 	// Ephemeris age crossing.
 	if sv.EphAgeM != nil {
 		aged := *sv.EphAgeM > ephAgeThreshold(sv.GnssID)
@@ -407,8 +466,10 @@ func (d *Detector) detectSV(name string, sv state.FeedSV, now time.Time, liveRec
 	// SISA/URA accuracy degradation, with hysteresis so a boundary value doesn't flap.
 	// an accuracy index that decodes to the ICD's "no accuracy prediction —
 	// use at own risk" sentinel (GPS/QZSS URA 15 per IS-GPS-200N §20.3.3.3.1.3, CNAV
-	// URA_ED 15/−16, Galileo SISA 255/spare) has no metres value, so sisa_m is
-	// absent — but it MUST still classify. Mapping the sentinel to absence
+	// URA_ED 15/−16, Galileo SISA 255) has no metres value, so sisa_m is absent —
+	// but it MUST still classify. Galileo's EOM marker and spare indices also lack
+	// a usable metres value, but are informational rather than NAPA. Mapping any
+	// of these raw states to absence
 	// structurally skipped this classifier, silencing the one broadcast field that
 	// says "do not trust this SV's accuracy". acc_index distinguishes that sentinel
 	// from "no accuracy field decoded yet" (both serve sisa_m-less entries).
@@ -433,6 +494,27 @@ func (d *Detector) detectSV(name string, sv state.FeedSV, now time.Time, liveRec
 			return Event{
 				Type: "sisa_change", OldValue: old, NewValue: fmt.Sprintf("raw_%d", *sv.AccIndex), Severity: SevInfo,
 				Message: fmt.Sprintf("%s broadcast raw accuracy index changed to %d (no published decode table)", sv.Name, *sv.AccIndex),
+				Params:  map[string]any{"sv": sv.Name, "acc_index": *sv.AccIndex},
+			}
+		})
+	case sv.GnssID == 2 && sv.GalileoSISStatus == state.GalileoSISExtendedOperations && sv.AccIndex != nil && *sv.AccIndex == 125:
+		// SISA 125 is the EOM notification value and is expressly not a ranging
+		// accuracy estimate while that mode is active.
+		emit(name, "sisa", "eom_indicator", func(old string) Event {
+			return Event{
+				Type: "sisa_change", OldValue: old, NewValue: "eom_indicator", Severity: SevInfo,
+				Message: fmt.Sprintf("%s Galileo SISA 125 indicates Extended Operations Mode (not a ranging-accuracy value)", sv.Name),
+				Params:  map[string]any{"sv": sv.Name, "acc_index": *sv.AccIndex},
+			}
+		})
+	case sv.GnssID == 2 && sv.AccIndex != nil && *sv.AccIndex >= 126 && *sv.AccIndex <= 254:
+		// Galileo SISA 126..254 is spare in the numeric metres table, but the
+		// OS SDD explicitly classifies every value except 255 as "not NAPA".
+		// Preserve the raw change without falsely announcing no prediction.
+		emit(name, "sisa", fmt.Sprintf("raw_%d", *sv.AccIndex), func(old string) Event {
+			return Event{
+				Type: "sisa_change", OldValue: old, NewValue: fmt.Sprintf("raw_%d", *sv.AccIndex), Severity: SevInfo,
+				Message: fmt.Sprintf("%s Galileo reserved SISA index changed to %d (not NAPA for SIS status)", sv.Name, *sv.AccIndex),
 				Params:  map[string]any{"sv": sv.Name, "acc_index": *sv.AccIndex},
 			}
 		})
@@ -542,21 +624,20 @@ func (d *Detector) detectSV(name string, sv state.FeedSV, now time.Time, liveRec
 		})
 	}
 
-	// Galileo OSNMA authentication presence (regression fix, INTEGRITY.md §7 v1): the
-	// promised osnma_change on↔off transition. Info severity per the
-	// INTEGRITY.md event table — presence going away is expected operational
-	// behavior (the distributing subset changes dynamically per the OSNMA ICD),
-	// but a fleet-wide flat-off during an active spoofing scenario is exactly
-	// the corroborating signal DEFENSE-PNT wants on record. Absent (nil) = no
-	// OSNMA field observed: no classification (regression fix rule).
-	if sv.Osnma != nil {
-		on := *sv.Osnma
-		emit(name, "osnma", boolState(on, "on", "off"), func(old string) Event {
+	// Galileo OSNMA protocol-data observation, not authentication. The current
+	// collector does not verify TESLA roots, keys or tags; calling a nonzero
+	// field "authentication on" was a false security claim. The explicit state
+	// also distinguishes a recent all-zero field (this SV is outside the
+	// distributing subset, while cross-authentication may still cover its data)
+	// from stale reception.
+	if sv.OsnmaDataStatus != "" {
+		status := sv.OsnmaDataStatus
+		emit(name, "osnma", status, func(old string) Event {
 			return Event{
-				Type: "osnma_change", OldValue: old, NewValue: boolState(on, "on", "off"),
+				Type: "osnma_change", OldValue: old, NewValue: status,
 				Severity: SevInfo,
-				Message:  fmt.Sprintf("%s OSNMA authentication %s", sv.Name, boolState(on, "on", "off")),
-				Params:   map[string]any{"sv": sv.Name, "osnma": on},
+				Message:  fmt.Sprintf("%s OSNMA protocol data %s (authentication not verified)", sv.Name, status),
+				Params:   map[string]any{"sv": sv.Name, "osnma_data_status": status},
 			}
 		})
 	}

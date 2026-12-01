@@ -20,17 +20,31 @@ import (
 
 // FeedSV is one satellite×signal entry in the svs feed (docs/OUTPUT.md §1.1).
 type FeedSV struct {
-	FullName         string   `json:"full_name"`
-	Name             string   `json:"name"`
-	GnssID           int      `json:"gnssid"`
-	SvID             int      `json:"svid"`
-	SigID            int      `json:"sigid"`
-	HealthCode       int      `json:"health_code"`
-	HealthIssueLevel int      `json:"health_issue_level"`
-	HealthSubcode    int      `json:"health_subcode"`
-	EphAgeM          *float64 `json:"eph_age_m,omitempty"`
-	SISAValid        bool     `json:"sisa_valid"`
-	SISAM            *float64 `json:"sisa_m,omitempty"`
+	FullName         string `json:"full_name"`
+	Name             string `json:"name"`
+	GnssID           int    `json:"gnssid"`
+	SvID             int    `json:"svid"`
+	SigID            int    `json:"sigid"`
+	HealthCode       int    `json:"health_code"`
+	HealthIssueLevel int    `json:"health_issue_level"`
+	HealthSubcode    int    `json:"health_subcode"`
+	// GalileoSHS/DVS preserve the exact signal-specific broadcast inputs. The
+	// derived GalileoSISStatus applies the Galileo OS SDD decision table across
+	// dummy-message state, SHS, DVS and SISA: healthy, marginal, unhealthy,
+	// extended_operations or inconsistent. It is absent until the required
+	// inputs have actually decoded. A dummy page is immediately unhealthy.
+	GalileoSHS       *int   `json:"galileo_shs,omitempty"`
+	GalileoDVS       *int   `json:"galileo_dvs,omitempty"`
+	GalileoSISStatus string `json:"galileo_sis_status,omitempty"`
+	GalileoDummy     *bool  `json:"galileo_dummy,omitempty"`
+	// GalileoAlertPage reports a CRC-valid I/NAV alert page independently of SIS
+	// health because the alert payload is reserved. False means one was observed
+	// previously but is no longer live; absent means none has been observed.
+	GalileoAlertPage     *bool    `json:"galileo_alert_page,omitempty"`
+	GalileoAlertPageAgeS *int     `json:"galileo_alert_page_age_s,omitempty"`
+	EphAgeM              *float64 `json:"eph_age_m,omitempty"`
+	SISAValid            bool     `json:"sisa_valid"`
+	SISAM                *float64 `json:"sisa_m,omitempty"`
 	// AccIndex is the raw broadcast accuracy index (URA / URA_ED / SISA per the
 	// constellation's table), present whenever an accuracy field has been decoded
 	// — including the "no accuracy prediction" sentinels (GPS/QZSS URA 15, CNAV
@@ -113,22 +127,22 @@ type FeedSV struct {
 	WnLSF        *int     `json:"wn_lsf,omitempty"`
 	Dn           *int     `json:"dn,omitempty"`
 	LeapMismatch *bool    `json:"leap_mismatch,omitempty"`
-	// Osnma (regression fix, Galileo E1-B entries only — docs/OUTPUT.md §1.1): true =
-	// the SV's 40-bit I/NAV OSNMA field has carried live (nonzero) data within
-	// the last osnmaLiveWindow; false = the field is observed but all-zeros
-	// (the SV is outside the OSNMA-distributing subset, GAL-OSNMA-SIS-ICD §2);
-	// absent = no nominal page observed / not Galileo. Presence only
-	// (INTEGRITY.md §7 v1) — true does NOT mean the data authenticated.
-	Osnma          *bool    `json:"osnma,omitempty"`
-	IOD            *int     `json:"iod,omitempty"`
-	OrbitDiscoM    *float64 `json:"orbit_disco_m,omitempty"`
-	OrbitDiscoAgeS *float64 `json:"orbit_disco_age_s,omitempty"`
-	TimeDiscoNs    *float64 `json:"time_disco_ns,omitempty"`
-	AODC           *int     `json:"aodc,omitempty"`
-	AODE           *int     `json:"aode,omitempty"`
-	Af0            *float64 `json:"af0,omitempty"`
-	Af1            *float64 `json:"af1,omitempty"`
-	Af2            *float64 `json:"af2,omitempty"`
+	// Osnma is the legacy presence boolean. OsnmaDataStatus removes its false
+	// ambiguity: distributing = recent nonzero protocol data, not_distributing =
+	// a recent all-zero field from this SV, stale = no recent field. None means
+	// never observed/not E1-B. No value means cryptographic authentication;
+	// NavListen does not yet verify the TESLA chain and tags.
+	Osnma           *bool    `json:"osnma,omitempty"`
+	OsnmaDataStatus string   `json:"osnma_data_status,omitempty"`
+	IOD             *int     `json:"iod,omitempty"`
+	OrbitDiscoM     *float64 `json:"orbit_disco_m,omitempty"`
+	OrbitDiscoAgeS  *float64 `json:"orbit_disco_age_s,omitempty"`
+	TimeDiscoNs     *float64 `json:"time_disco_ns,omitempty"`
+	AODC            *int     `json:"aodc,omitempty"`
+	AODE            *int     `json:"aode,omitempty"`
+	Af0             *float64 `json:"af0,omitempty"`
+	Af1             *float64 `json:"af1,omitempty"`
+	Af2             *float64 `json:"af2,omitempty"`
 	// FreqCh (regression fix, GLONASS-only) is the FDMA frequency channel k ∈ [−7, +6]
 	// the tracked signal was received on (receiver freqId − 7, validated at the
 	// boundary per regression fix). docs/CONSTELLATIONS.md §5 calls the channel "the"
@@ -283,7 +297,10 @@ func (s *Store) DecodedSVs(now time.Time) map[string]FeedSV {
 }
 
 func (st *svState) hasFeedData() bool {
-	return st.haveEph || st.haveGloEph || len(st.ionoBySource) != 0
+	galileoStatus, _, _ := st.galileoSIS()
+	return st.haveEph || st.haveGloEph || len(st.ionoBySource) != 0 ||
+		(st.key.G == gnss.Galileo && (galileoStatus != "" ||
+			!st.galileoAlertAt.IsZero()))
 }
 
 func (s *Store) feedSVs(now time.Time, receipts map[Key]time.Time) map[string]FeedSV {
@@ -328,6 +345,52 @@ func signalRow(key Key, seen, now time.Time) FeedSV {
 // keep the two in sync if the operating point moves.
 const freshReceiverWindow = 60 * time.Second
 
+const (
+	GalileoSISHealthy            = "healthy"
+	GalileoSISMarginal           = "marginal"
+	GalileoSISUnhealthy          = "unhealthy"
+	GalileoSISExtendedOperations = "extended_operations"
+	GalileoSISInconsistent       = "inconsistent"
+)
+
+// galileoSIS applies Galileo OS SDD v1.3 Table 6. SHS alone is not a complete
+// SIS status: DVS and SISA have higher precedence than Extended Operations
+// Mode, while an out-of-service/in-test SHS or dummy message is immediately
+// unhealthy. EOM's defined signature is SHS=2, DVS=0, SISA=125; another
+// non-NAPA SISA with SHS=2 is internally inconsistent, not silently promoted.
+func (st *svState) galileoSIS() (status string, code, level int) {
+	if st.galileoDummy {
+		return GalileoSISUnhealthy, 3, 2
+	}
+	if !st.haveHealth {
+		return "", 0, 0
+	}
+	switch st.health {
+	case 1, 3:
+		return GalileoSISUnhealthy, 3, 2
+	case 0, 2:
+		// These states need both remaining SIS inputs before classification.
+	default:
+		return GalileoSISInconsistent, 2, 2
+	}
+	if !st.haveGalileoDVS || st.accKind != accSISA {
+		return "", 0, 0
+	}
+	if st.galileoDVS == 1 || st.accIdx == 255 {
+		return GalileoSISMarginal, 2, 1
+	}
+	if st.galileoDVS != 0 {
+		return GalileoSISInconsistent, 2, 2
+	}
+	if st.health == 2 {
+		if st.accIdx == 125 {
+			return GalileoSISExtendedOperations, 2, 1
+		}
+		return GalileoSISInconsistent, 2, 2
+	}
+	return GalileoSISHealthy, 1, 0
+}
+
 // feedSV projects one svState to a FeedSV. weights are the sources' vote weights;
 // an absent source weighs 1. The caller holds the shard lock.
 func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
@@ -337,11 +400,37 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 	// word 5 hasn't arrived yet, otherwise served a false "OK" from st.health's
 	// zero value.
 	var code, level int
-	if st.haveHealth {
+	var galileoStatus string
+	if g == gnss.Galileo {
+		galileoStatus, code, level = st.galileoSIS()
+	} else if st.haveHealth {
 		code, level = healthFor(g, st.key.Sig, st.health)
 	}
 	e := signalRow(st.key, st.lastSeen, now)
 	e.HealthCode, e.HealthIssueLevel, e.HealthSubcode = code, level, st.health
+	if g == gnss.Galileo {
+		e.GalileoSISStatus = galileoStatus
+		if st.haveHealth {
+			v := st.health
+			e.GalileoSHS = &v
+		}
+		if st.haveGalileoDVS {
+			v := st.galileoDVS
+			e.GalileoDVS = &v
+		}
+		if !st.galileoDummyAt.IsZero() {
+			v := st.galileoDummy
+			e.GalileoDummy = &v
+		}
+		if !st.galileoAlertAt.IsZero() {
+			age := int(now.Sub(st.galileoAlertAt).Seconds())
+			if age < 0 {
+				age = 0
+			}
+			live := now.Sub(st.galileoAlertAt) <= galileoPageLiveWindow
+			e.GalileoAlertPage, e.GalileoAlertPageAgeS = &live, &age
+		}
+	}
 	// count the sources corroborating this entry within the fresh
 	// window; prune the rest so the map stays bounded by the CURRENT fleet (a
 	// renamed source ages out here rather than lingering). Mutating under the
@@ -397,7 +486,11 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 		w := st.wnMismatch
 		e.WnMismatch = &w
 	}
-	if m, ok := sisaFor(st.accKind, st.accIdx); ok && finite(m) {
+	// SISA 125 ordinarily maps to 6 m, but in Galileo EOM it is a fixed mode
+	// marker explicitly not representative of ranging accuracy (OS SDD v1.3
+	// §2.3.1.3). Keep acc_index=125 while withholding a false sisa_m claim.
+	galileoEOMIndicator := g == gnss.Galileo && galileoStatus == GalileoSISExtendedOperations && st.accIdx == 125
+	if m, ok := sisaFor(st.accKind, st.accIdx); ok && finite(m) && !galileoEOMIndicator {
 		e.SISAValid, e.SISAM = true, &m
 	}
 	if st.haveAOD {
@@ -405,8 +498,16 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 		e.AODC, e.AODE = &aodc, &aode
 	}
 	if st.haveOSNMA {
-		on := !st.osnmaLastLive.IsZero() && now.Sub(st.osnmaLastLive) <= osnmaLiveWindow
+		status := "stale"
+		if !st.osnmaLastObserved.IsZero() && now.Sub(st.osnmaLastObserved) <= osnmaLiveWindow {
+			status = "not_distributing"
+			if !st.osnmaLastLive.IsZero() && now.Sub(st.osnmaLastLive) <= osnmaLiveWindow {
+				status = "distributing"
+			}
+		}
+		on := status == "distributing"
 		e.Osnma = &on
+		e.OsnmaDataStatus = status
 	}
 	if st.ggto != nil {
 		a0, a1 := st.ggto.a0g, st.ggto.a1g
@@ -1136,19 +1237,21 @@ func healthFor(g gnss.GNSSID, sig, raw int) (code, level int) {
 		// the provenance.) The pre-redefinition gloss was "will be out of
 		// service", and mapping from that memory would mark every EOM
 		// satellite (a usable, published operational mode) dead on the map. Do
-		// NOT promote SHS=2 to do-not-use. The 2/3 → not-ok(2)/warning(1)
-		// mapping below is a deliberate conservative choice for both EOM and
-		// in-test; a distinct EOM label is a candidate for the next OUTPUT.md
-		// §2.2 enum rev, not a unilateral change here. Whether SHS=3 should
-		// instead be do-not-use is an open product-enum call (the ICD does not
-		// dictate it) — recorded in REVIEW-FABLE5_GALILEO §Could-not-verify.
+		// NOT promote SHS=2 to do-not-use. SHS=3, however, is Unhealthy in the
+		// OS SDD v1.3 Table 6 decision table and therefore maps to do-not-use.
+		// feedSV applies the fuller SHS+DVS+SISA+dummy decision; this helper keeps
+		// the raw-SHS mapping correct for tests and non-composite callers.
 		switch raw {
 		case 0:
 			return 1, 0
 		case 1:
 			return 3, 2
-		default:
+		case 2:
 			return 2, 1
+		case 3:
+			return 3, 2
+		default:
+			return 2, 2
 		}
 	case gnss.BeiDou:
 		// D1 SatH1 / B-CNAV2 HS. HS=1 is BDS-SIS-B2a-1.0 Table

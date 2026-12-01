@@ -12,7 +12,7 @@ event contract — plus the spoofing/plausibility gates that are the reason the 
 *Integrity*.
 
 > The design rule, applied to orbits: **"verify physics, not signatures."** A cryptographic
-> signature (OSNMA, our own ATECC feeder auth) proves *provenance* — who sent the frame and that
+> signature (successfully verified OSNMA, our own ATECC feeder auth) proves *provenance* — who sent the frame and that
 > it wasn't altered in flight. It cannot prove the *signal* was honest: a receiver fed a spoofing
 > transmitter, or a satellite broadcasting a bad ephemeris, emits perfectly-authentic wrong data.
 > Integrity is the second, independent layer: does the broadcast agree with physics, with the
@@ -218,12 +218,14 @@ The baseline vocabulary and severities below are **verified against intsat's shi
 | `reference_orbit_divergence` | live broadcast position differs from the current independent reference by >1 km for the debounce window; >10 km is the gross-error band. Subject is satellite×signal and params include both epochs, source, delta and corroboration. Delayed/coasted reference geometry is never classified | 1, → 2 above 10 km; 0 on clear |
 | `reference_almanac_divergence` | decoded almanac position differs from the current independent reference by >100 km for the debounce window; >1,000 km is the wrong-shell band. Subject is the physical satellite and params identify `position_source: "almanac"`; no signal id is invented | 1, → 2 above 1,000 km; 0 on clear |
 | `clock_jump` | time-disco band change | 1, → 2 above 10 ns |
-| `sisa_change` | SISA/URA crosses 3 m, or the broadcast index decodes to the "no accuracy prediction — use at own risk" sentinel (`new_value` `no_accuracy`, regression fix). BeiDou `C##@8` (packed B-CNAV2 SISAI, OUTPUT.md §1.1 `acc_index`): no metres decode exists, so transitions carry `raw_<packed>` values at **info** severity instead of the 3 m band | 1 |
+| `sisa_change` | SISA/URA crosses 3 m, or the broadcast index decodes to the "no accuracy prediction — use at own risk" sentinel (`new_value` `no_accuracy`, regression fix). Galileo EOM's SISA 125 mode marker (`eom_indicator`) and spare SISA 126–254 (`raw_<index>`, explicitly not NAPA) are info-only. BeiDou `C##@8` (packed B-CNAV2 SISAI, OUTPUT.md §1.1 `acc_index`): no metres decode exists, so transitions carry `raw_<packed>` values at **info** severity instead of the 3 m band | 1 for threshold/NAPA; 0 for raw/EOM indicators |
 | `observation_lost` | SV silent > 3600 s — classified only while `≥ SilenceMinReceivers` stations are live (below the fleet-footprint floor, silence is orbital mechanics, not an outage; §2) | 1 |
 | `station_offline` | observer unseen > 300 s — wired per regression fix (definition, from the unfiltered station-liveness map) | 1 |
 | `sbas_lost` | SBAS PRN unseen > 300 s — the augmentation mirror of `observation_lost`, with no visibility caveat (GEOs never set); subject `S<prn>` | 1 |
 | `position_unknown` | a monitored SV has no computable position | 1 |
-| `osnma_change` | Galileo OSNMA authentication on↔off | 0 |
+| `galileo_sis_status_change` | exact Galileo per-signal SIS state changes among Healthy, Marginal, Unhealthy, Extended Operations Mode, and the collector's fail-closed inconsistent-combination state; params retain SHS, DVS, SISA and dummy evidence | 0 Healthy; 1 Marginal/EOM; 2 Unhealthy/inconsistent |
+| `galileo_alert_page` | a structurally paired, CRC-valid Galileo I/NAV alert page enters or leaves the 60 s live window. The reserved payload is not interpreted and does not alter SIS health | 1 on observation; 0 on expiry |
+| `osnma_change` | Galileo E1-B OSNMA protocol-data observation changes among `distributing`, `not_distributing`, and `stale`; this is explicitly not an authentication result | 0 |
 | `sbas_health` | SBAS message-type-0 / health change (do-not-use is latched on MT0 recency — `sbasType0Hold` — not the last message, so a test-mode MT0/2 interleave reads do-not-use, as a DO-229 receiver would) | sev 0 (info), → sev 2 (critical) on do-not-use — these are event *severities*; the served SBAS `health_code` itself is only ever 1 (OK) or 3 (do-not-use), per the §OUTPUT 2.2 enum |
 | `qzss_health` | QZSS navigation health transition; L1S DC-report enrichment is planned | 1–2 |
 | `navic_health` *(planned)* | NavIC SPS health transition; unavailable until the NavIC decoder lands | 1–2 |
@@ -287,17 +289,19 @@ the missing piece is retaining and comparing those element hashes.
 
 ---
 
-## 7. Galileo OSNMA (authentication as an integrity input)
+## 7. Galileo OSNMA protocol-data evidence
 
-Galileo's Open Service Navigation Message Authentication (OSNMA) lets a receiver cryptographically
-verify that the I/NAV data came from Galileo (TESLA-based, delayed-key). We do **not** re-run the
-full OSNMA verification chain in v1 (it needs the Merkle root / public-key infrastructure and
-tight timing); we **decode and republish the OSNMA status bits** the receiver/frame exposes and
-alert on the `osnma_change` transition (OSNMA protocol data present ↔ absent — presence, not
-verification, per the regression fix contract note in OUTPUT.md §1.1). Full on-box OSNMA
-verification is a stretch goal (OS-SIS-ICD OSNMA annex). Note the framing: OSNMA proves the *data*
-is genuinely Galileo's — it is provenance, and it still doesn't tell you the *orbit* is good;
-orbit-disco does. Both layers, again.
+Galileo's Open Service Navigation Message Authentication (OSNMA) gives a conforming receiver the
+material needed to authenticate I/NAV data using a Merkle-root trust anchor, a delayed-disclosure
+TESLA key chain, and MACK tags. NavListen does **not** perform that verification today. It decodes
+the 40-bit E1-B field and reports only whether nonzero protocol data was seen recently, whether
+recent fields remained all-zero, or whether reception is stale. `osnma_change` tracks those three
+observation states. It must never be described as authentication succeeding or failing: nonzero
+bits can still be invalid, and a satellite with an all-zero field may be authenticated through
+cross-authentication from another satellite. Full verification requires a trusted root/public-key
+update path, time checks, DSM reconstruction, TESLA-chain validation, and navigation-tag checks.
+Even a successful authentication result would establish provenance, not guarantee orbit quality;
+the independent continuity and reference-orbit checks remain separate evidence.
 
 ---
 
@@ -386,14 +390,16 @@ synchronized access to shared state:
 | clock jump | `time_disco_ns` | `clock_jump` |
 | accuracy | `sisa_valid`, `sisa_m`, `acc_index` | `sisa_change` |
 | per-receiver Doppler (planned) | reserved `perrecv.delta_hz(_corr)` | coherent-delta detection planned |
-| OSNMA | `osnma` | `osnma_change` |
+| Galileo SIS status | `galileo_shs`, `galileo_dvs`, `galileo_sis_status`, `galileo_dummy`, `acc_index` | `galileo_sis_status_change` |
+| Galileo I/NAV alert mode | `galileo_alert_page`, `galileo_alert_page_age_s` | `galileo_alert_page` |
+| OSNMA protocol data | `osnma`, `osnma_data_status` | `osnma_change` |
 | silence | `last_seen_s` | `observation_lost` (SV), `station_offline` (observer), `sbas_lost` (SBAS PRN; regression fix) |
 | corroboration | `conf`, `perrecv` | — |
 
 **Scope :** this table maps the core per-SV integrity signals to their primary feed
 fields; it is deliberately **not** the full event vocabulary. The authoritative, complete event
 list — including `ura_alert`, `wn_mismatch`, `leap_mismatch`, `bds_integrity_flag`,
-`position_unknown`, `xsig_divergence`, the two capability events, the station-RF and
+`galileo_sis_status_change`, `galileo_alert_page`, `position_unknown`, `xsig_divergence`, the two capability events, the station-RF and
 environmental events, and `station_assurance` — is §5's table, which is kept matched to the
 shipped `Type:` literals.
 

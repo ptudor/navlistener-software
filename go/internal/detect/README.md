@@ -69,8 +69,9 @@ state seed their first observation silently, whatever it is.
 ## The event types
 
 **Per-SV** (`Tick`): `orbit_disco`, `clock_jump`, `eph_aged`, `sisa_change`, `ura_alert`,
-`wn_mismatch`, `leap_mismatch`, `bds_integrity_flag`, `osnma_change`, `observation_lost`,
-`position_unknown`, `xsig_divergence`.
+`wn_mismatch`, `leap_mismatch`, `bds_integrity_flag`, `galileo_sis_status_change`,
+`galileo_alert_page`, `osnma_change`, `observation_lost`, `position_unknown`,
+`xsig_divergence`.
 
 **Independent orbit reference** (`TickOrbitReference`):
 `reference_orbit_divergence` for each ephemeris signal and

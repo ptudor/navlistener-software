@@ -11,15 +11,16 @@ import (
 	"github.com/ptudor/gnss/physconst"
 )
 
-// ErrGalileoAlertPage is returned when a page's Even/Odd or Page Type flag bits
-// (OS-SIS-ICD §4.3.1) don't match a nominal even+odd pair -- an alert page or a
-// misaligned pair, whose data fields are not a nav word. Exported
-// so the daemon can count it under its own metric label: an alert
-// page (Page Type 1) is a deliberate, CRC'd transmission mode whose content
-// the ICD reserves (GAL-OS-SIS-ICD-2.2 §4.3.2 Table 39), not input corruption
-// — "the constellation is transmitting its attention-worthy page type" must
-// be distinguishable from bit-rot.
-var ErrGalileoAlertPage = errors.New("frame: Galileo I/NAV alert page or misaligned pair")
+// ErrGalileoAlertPage is returned only for a structurally paired, CRC-valid
+// I/NAV alert page. Its reserved content is not a navigation word, but the
+// transmission itself is valid evidence and must remain distinguishable from
+// corrupt or mispaired input.
+var ErrGalileoAlertPage = errors.New("frame: Galileo I/NAV alert page")
+
+// ErrGalileoPagePair is returned when the Even/Odd flags do not form one page,
+// or when its two halves disagree about nominal versus alert page type. Unlike
+// ErrGalileoAlertPage this is malformed input, never an operational alert.
+var ErrGalileoPagePair = errors.New("frame: Galileo I/NAV invalid page pair")
 
 // copyGalileoBits copies an MSB-first bit range between byte slices. I/NAV's
 // CRC-protected message is split across the even and odd 128-bit page parts,
@@ -34,11 +35,12 @@ func copyGalileoBits(dst []byte, dstOff int, src []byte, srcOff, n int) {
 	}
 }
 
-// galileoINAVCRCMessage reconstructs the I/NAV CRC message from one nominal
-// page. Per OS-SIS-ICD §4.3.1.4, it is the even flags+112 data bits (page
+// galileoINAVCRCMessage reconstructs the I/NAV CRC message from one paired
+// page. Per OS-SIS-ICD §4.3, it is the even flags+112 data bits (page
 // 0..113), followed by the odd flags+16 data+64 auxiliary/reserved bits (page
 // 128..209), followed, when withCRC is true, by the transmitted 24-bit CRC
-// (page 210..233). SSP/reserved2 and both tail fields are not protected.
+// (page 210..233). SSP/reserved2 and both tail fields are not protected. The
+// layout covers both nominal vertical pages and alert-mode horizontal pages.
 func galileoINAVCRCMessage(page []byte, withCRC bool) []byte {
 	bitLen := 196
 	oddBits := 82
@@ -53,7 +55,7 @@ func galileoINAVCRCMessage(page []byte, withCRC bool) []byte {
 }
 
 // StampGalileoINAVCRC computes and writes the I/NAV CRC-24Q into an eight-word
-// nominal page. It exists for synthetic frame builders; live decoders should
+// paired page. It exists for synthetic frame builders; live decoders should
 // only call DecodeGalileoINAV, which verifies the transmitted checksum. The
 // first eight words are mutated in place; a shorter slice is left unchanged.
 func StampGalileoINAVCRC(words []uint32) {
@@ -114,13 +116,11 @@ type GalileoINAV struct {
 	Health int // E1B health (word 5), when present
 	// E5bSHS is the E5b Signal Health Status (word 5, regression fix). Every E1-B word
 	// 5 carries per-signal health for BOTH E5b and E1-B/C (GAL-OS-SIS-ICD-2.2
-	// Table 46: E5bSHS@67 2 bits, E1BSHS@69 2 bits; semantics Table 83/84), so
-	// E5b health visibility needs no E5b-I dispatch — it is broadcast in
-	// a word this decoder already parses. Deliberately a SEPARATE field, never
+	// Table 46: E5bSHS@67 2 bits, E1BSHS@69 2 bits; semantics Table 83/84).
+	// It remains a separate field, never
 	// folded into Health: the @0 entry's served health must stay E1-B's own
-	// (the regression fix lesson — bit 67 is E5b's, bit 69 is E1-B's). Where E5bSHS
-	// lands in the feeds is the regression fix multi-signal keying decision; until then
-	// it is decoded-but-unserved, like the DVS bits below.
+	// (the regression fix lesson — bit 67 is E5b's, bit 69 is E1-B's). The state
+	// layer uses it only on the separately received E5b @5 status row.
 	E5bSHS int
 	// WN/TOW (word 5, regression fix): the 12-bit GST week number and 20-bit GST
 	// time-of-week, both plain integer counts (GAL-OS-SIS-ICD-2.2 Table 69 --
@@ -187,27 +187,27 @@ func DecodeGalileoINAV(words []uint32) (*GalileoINAV, error) {
 	}
 	pr := NewBitReader(page)
 
-	// validate the Even/Odd and Page Type flag bits before trusting the
-	// page as a nominal nav word. OS-SIS-ICD: even-part bit 0 must be 0, odd-part
-	// bit 0 (page bit 128) must be 1, and Page Type (bit 1 of each part) must be 0
-	// (Nominal) -- Page Type 1 marks an alert page whose data fields are not a nav
-	// word at all. Without this check, an alert page (or a misaligned pair from a
-	// non-u-blox source) decodes as a nav word with an arbitrary type 0-63; word
-	// type 5 writes health directly into live state, so a single alert page could
-	// flip an SV's served health.
+	// Validate the Even/Odd pairing before interpreting either half. Page Type 1
+	// is an alert page, but it earns that classification only after its CRC check;
+	// otherwise one flipped flag bit could manufacture an operational alert out
+	// of corrupt input. Receivers deliver the ICD's alert E5b/E1 horizontal pair
+	// in this same even+odd layout.
 	evenFlag, _ := pr.Bits(0, 1)
 	evenPageType, _ := pr.Bits(1, 1)
 	oddFlag, _ := pr.Bits(128, 1)
 	oddPageType, _ := pr.Bits(129, 1)
-	if evenFlag != 0 || oddFlag != 1 || evenPageType != 0 || oddPageType != 0 {
-		return nil, ErrGalileoAlertPage
+	if evenFlag != 0 || oddFlag != 1 || evenPageType != oddPageType {
+		return nil, ErrGalileoPagePair
 	}
-	// the nominal-page CRC message is non-contiguous in the delivered
+	// The page CRC message is non-contiguous in the delivered
 	// even+odd page, so reconstruct its 220 protected bits (including CRC) before
 	// applying the same CRC-24Q zero-remainder check used by CNAV and SBAS.
 	crcMessage := galileoINAVCRCMessage(page, true)
 	if !CheckCRC24QBits(crcMessage, 0, 220) {
 		return nil, ErrBadCRC
+	}
+	if evenPageType == 1 {
+		return nil, ErrGalileoAlertPage
 	}
 
 	// Reconstruct the contiguous 128-bit nav word: even data (page bits 2..114)

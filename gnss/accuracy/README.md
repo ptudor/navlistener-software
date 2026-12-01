@@ -34,12 +34,11 @@ Each returns metres and a `valid` flag. These feed the `sisa_m` / `sisa_valid` f
 the SISA-change integrity alert (`docs/OUTPUT.md`, `docs/INTEGRITY.md`).
 
 **The single most important thing in this package is what `valid = false` means.** It is *not*
-"nothing to report." Every one of these sentinels is a deliberate broadcast statement — the
-satellite is actively telling you it cannot vouch for its own accuracy — and that is a
-first-class integrity signal. The caller **must** surface the raw index itself (the feed's
-`acc_index`, the detector's `no_accuracy` state) rather than folding the sentinel into absence.
-Fold it in, and the one broadcast field whose entire job is to disclaim the SV's accuracy
-silently vanishes. That rule is recorded per-function as regression fix (URA) and regression fix (SISA).
+"nothing to report," but it is also not universally an accuracy disclaimer. URA sentinels and
+Galileo SISA 255 are explicit no-accuracy states; Galileo SISA 126–254 are spare yet count as
+"not NAPA" for SIS status; a raw-only index may simply lack a published conversion table. The
+caller **must** surface `acc_index` and apply the constellation/status context rather than folding
+every case into absence or one generic alarm.
 
 ---
 
@@ -117,10 +116,11 @@ GAL-OS-SIS-ICD-2.2 §5.1.12 Table 91:
 | 126–254 | spare | — |
 | **255** | **NAPA** — No Accuracy Prediction Available | — |
 
-Both the spare range and NAPA return `valid = false`. And §5.1.12 is explicit that SISA = NAPA
-"is an indicator of a potential anomalous SIS" — which is precisely why the raw index has to be
-surfaced. A NAPA broadcast is an event; "no SISA decoded yet" is a non-event; if both collapse to
-the same absence, the monitor cannot tell them apart.
+Both the spare range and NAPA return `valid = false`, but only 255 is NAPA. The OS SDD explicitly
+treats 126–254 as "not NAPA" when determining SIS status. It also fixes SISA to 125 during
+Extended Operations Mode and says that value is not representative of ranging error; NavListen
+therefore retains `acc_index=125` but withholds `sisa_m` while EOM is active. The raw index is what
+lets the caller distinguish all of these from "no SISA decoded yet."
 
 ### `GlonassFT` — a table, not a formula
 

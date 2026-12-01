@@ -295,20 +295,20 @@ odd part (words 4–7), each beginning with Even/Odd(1) + PageType(1). The 128-b
 even part's 112 data bits followed by the odd part's 16 — and since fields like √A straddle that
 join, the content must be made contiguous before reading.
 
-**Two checks before any field is trusted:**
+**Checks before any field is trusted:**
 
-- **regression fix — page-type flags.** Even-part bit 0 must be 0, odd-part bit 0 must be 1, and both Page
-  Type bits must be 0 (Nominal). Page Type 1 marks an **alert page**, whose data fields are not a
-  nav word at all. Without this, an alert page decodes as a nav word with an arbitrary type 0–63
-  — and word type 5 writes health straight into live state, so a single alert page could flip an
-  SV's served health. `ErrGalileoAlertPage` is **exported** so the daemon can count it
-  under its own metric label: an alert page is a deliberate, CRC'd transmission mode whose
-  content the ICD reserves, and "the constellation is transmitting its attention-worthy page
-  type" must be distinguishable from bit-rot.
-- **regression fix — CRC-24Q.** The protected message is non-contiguous in the delivered page
+- **regression fix — page pairing.** Even-part bit 0 must be 0, odd-part bit 0 must be 1, and the
+  two Page Type bits must agree. A mismatch is `ErrGalileoPagePair`, never operational evidence.
+- **regression fix — CRC-24Q.** The protected message is non-contiguous in the delivered pair
   (even flags + 112 data, then odd flags + 16 data + 64 auxiliary/reserved, then the 24-bit CRC),
   so `galileoINAVCRCMessage` reconstructs the 196 protected bits followed by the transmitted CRC
-  and the standard zero-remainder check runs over that 220-bit message.
+  and the standard zero-remainder check runs over that 220-bit message. Nominal pages use a
+  vertical same-frequency pair; alert pages use the combined E5b/E1 horizontal pair defined by
+  the ICD, but the protected bit layout is the same.
+- **regression fix — page type after integrity.** Page Type 1 is classified as
+  `ErrGalileoAlertPage` only after pairing and CRC validation. Its fields are reserved rather than
+  a navigation word, so the state layer records the live alert-page observation independently and
+  never derives health from its payload. Page Type 0 continues to normal word decoding.
 
 **Word types decoded:** 1–3 (ephemeris elements + SISA), 4 (Cic/Cis + the clock polynomial), 5
 (BGDs, health, DVS, GST week/TOW), 7–10 (almanacs), and 10 (the GST-GPS conversion parameters).
@@ -345,8 +345,9 @@ almanacs land within about 3 km of the same satellites' broadcast ephemerides.
 **OSNMA** : the 40-bit protocol-data field rides every nominal page's odd part (bits
 146..185) regardless of word type, and it *is* CRC-protected so it arrives integrity-checked.
 Dummy words (type 63) are excluded — the OSNMA ICD directs that their OSNMA field be discarded —
-and alert pages never get here because regression fix rejects them first. Today's consumer uses presence
-only (live vs. all-zeros); TESLA/Merkle verification is a documented later phase.
+and alert pages never get here because they return the explicit alert-page result after CRC validation.
+Today's consumer distinguishes recent nonzero protocol data, recent all-zero fields, and stale
+reception; none is an authentication result. TESLA/Merkle verification is a documented later phase.
 
 **`AssembleGalileo(svid, w1, w2, w3, w4, w5)`** requires matching IODnav across words 1–4. `w5`
 is nil-tolerant and deliberately *not* part of the IODnav-matched set — BGD lives outside the
@@ -629,7 +630,8 @@ metric labels:
 | `ErrBadCRC` | CRC-24Q failed (CNAV, I/NAV, F/NAV, B-CNAV2, SBAS). |
 | `ErrBadBCH` | A BeiDou D1 BCH(15,11,1) block failed. |
 | `ErrGLONASSHamming` | A GLONASS string failed the §4.7 check. |
-| `ErrGalileoAlertPage` | An alert page or misaligned pair — a *transmission mode*, not corruption. |
+| `ErrGalileoAlertPage` | A structurally paired, CRC-valid Galileo I/NAV alert page — a transmission mode, not corruption. |
+| `ErrGalileoPagePair` | Galileo I/NAV Even/Odd or Page Type halves do not form one pair; malformed input, not an alert. |
 | `ErrNavICDeferred` | The NavIC decoder is an explicit deferral. |
 | `ErrParity` | Declared for the future raw-signal path; **no decoder returns it today.** |
 
