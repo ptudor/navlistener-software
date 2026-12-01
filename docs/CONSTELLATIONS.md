@@ -157,12 +157,14 @@ for its own receiver status and forwards the blocks it configures to the collect
 for the remaining telemetry and decoding work. SBF wraps
 the *already-de-interleaved* ICD nav bits (Septentrio does the word unpacking on the
 receiver), so a future central decoder skips step 1 above and goes straight to parity/CRC +
-parameter extraction. The current `sbf.go` validates framing/CRC and persists raw blocks,
-from a dial connector or a push session alike, and decodes one of them, which is receiver
-telemetry and not navigation data: ReceiverStatus (4014), whose per-front-end AGC gains feed
-the station RF state (`DEFENSE-PNT.md §2`; `sbf_receiver_status.go`). Navigation is
-capture-only, like RTCM below; the
-block-specific live decoders in this table are planned
+parameter extraction. Both dial and push paths retain the original CRC-checked blocks.
+The receiver card counts each navigation page in the P3's configured Res3 stream once
+when its SBF source, satellite, payload length and receiver-reported broadcast CRC or
+parity status agree. Signal totals use the canonical receiver identifiers, including
+BeiDou B3I (3:4). Mixed Galileo I/NAV pages count once under E1 and require permission
+for both E1 and E5b. MeasEpoch can refresh the receiver's last-seen time. ReceiverStatus
+(4014) supplies the front-end gains for the station RF state (`DEFENSE-PNT.md §2`).
+The block-specific satellite navigation decoders in this table are planned
 (the block ID's low 13 bits, ignoring the 3-bit revision):
 
 | SBF block | ID | Yields |

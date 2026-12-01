@@ -40,9 +40,9 @@ type capStation struct {
 	sigs     map[sigKey]*capSig
 }
 
-// recordCapability folds one decoded nav frame into the station's fingerprint. Called from
-// Apply for frames carrying a nav payload; station telemetry (MON-RF/NAV-SAT) and raw
-// observables have no per-signal identity and are excluded by the caller.
+// recordCapability folds one decoded navigation frame or receiver-verified SBF
+// navigation page into the station's fingerprint. Station telemetry and ranging
+// observations do not count as navigation pages.
 //
 // sig is the frame's raw receiver sigId; the fingerprint is keyed in the canonical
 // signal space (identity.CanonicalSigID), the same space the declared sets and the

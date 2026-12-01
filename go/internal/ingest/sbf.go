@@ -17,9 +17,8 @@ import (
 // bits, so the collector emits the raw block body tagged with its block number.
 // A dial capture and an sbf push session (wire.SBFFormat) give the same frame: the
 // block number and body with the original header, kept for the historian and exact
-// reconstruction. One block is decoded as well: ReceiverStatus, whose front-end gains
-// feed the station RF state (sbf_receiver_status.go). A valid MeasEpoch also
-// supplies the station's last measurement time. All original blocks are retained.
+// reconstruction. ReceiverStatus supplies front-end gains, MeasEpoch supplies
+// measurement time, and receiver-verified navigation pages supply signal counts.
 const (
 	// SBFMeasEpochBlock contains a receiver's code and carrier measurements.
 	SBFMeasEpochBlock = 4027
@@ -122,10 +121,7 @@ func (f *RawFrame) HasSBFCodeMeasurement() bool {
 		if size > len(remaining) {
 			return false
 		}
-		// SBF-REF satellite number ranges used by the observer's sbf_svid.
-		svid := primary[2]
-		knownSV := (svid >= 1 && svid <= 61) || (svid >= 63 && svid <= 68) ||
-			(svid >= 71 && svid <= 106) || (svid >= 120 && svid <= 245)
+		_, knownSV := sbfSatelliteSystem(primary[2])
 		// Both CodeMSB and CodeLSB are zero when the code is unavailable.
 		if knownSV && (primary[3]&0x0f != 0 || binary.LittleEndian.Uint32(primary[4:8]) != 0) {
 			measured = true

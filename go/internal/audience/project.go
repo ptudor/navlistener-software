@@ -55,7 +55,16 @@ func ProjectPublic(f *ingest.RawFrame) (*ingest.RawFrame, bool) {
 	// AllowsSignal compares it in the canonical signal space the grant is
 	// stored in, so the documented "2:0" grant admits real E1-B traffic. The
 	// frame keeps its raw sigId: the per-SV feed keys are not canonicalized.
-	if !c.Publication.AllowsSignal(int(f.GnssID), f.SigID) {
+	system, signal := int(f.GnssID), f.SigID
+	if page, ok := f.SBFNavigation(); ok {
+		// Raw SBF has a station-wide transport header. Authorize the signal
+		// from the page itself. A mixed I/NAV page also contains E5b.
+		system, signal = int(page.System), page.Signal
+		if !c.PublicAttributed() || (page.MixedINAV && !c.Publication.AllowsSignal(system, 5)) {
+			return nil, false
+		}
+	}
+	if !c.Publication.AllowsSignal(system, signal) {
 		return nil, false
 	}
 

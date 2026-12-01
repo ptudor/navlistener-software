@@ -40,6 +40,8 @@ func CanonicalSigID(gnssID, sigID int) int {
 			return 0
 		case 3: // B2I D2 → B2I D1
 			return 2
+		case 10: // B3I D2 → B3I D1 (X20 HPG 2.10, table 4)
+			return 4
 		case 6: // B1 Cd → B1 Cp
 			return 5
 		case 7: // B2 ap → B2 ad

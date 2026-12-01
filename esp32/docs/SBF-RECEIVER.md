@@ -318,9 +318,10 @@ this rate, under its raw retention.
 
 ## 8. What it does not do yet
 
-- **Collector decoding.** The collector stores the blocks and decodes only ReceiverStatus
-  (section 7): the P3's
-  navigation pages do not update live constellation state, and its PVT, measurement,
+- **Collector decoding.** The collector stores the blocks. Its receiver card reports
+  parity- or CRC-passed navigation pages by signal and constellation, and derives
+  last-seen time from pages and measured ranges. ReceiverStatus supplies the RF gains
+  (section 7). The P3's navigation pages do not update satellite ephemerides, and its PVT, measurement,
   visibility and RF status blocks do not yet feed the station integrity checks, reception
   records or interference telemetry the u-blox records feed. Those mappings must keep fields
   SBF does not provide unavailable rather than invent u-blox equivalents (see the [P3

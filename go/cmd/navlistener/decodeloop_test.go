@@ -67,6 +67,77 @@ func TestSeptentrioMeasurementLastSeen(t *testing.T) {
 	}
 }
 
+func TestSeptentrioNavigationCardUsesPermittedPages(t *testing.T) {
+	// Synthetic GALRawINAV blocks, encoded with Python's binascii.crc_hqx.
+	const e1 = "2440c145b70f34000000000000004d0100110000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	const mixed = "2440ed62b70f34000000000000004d0100310000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	const failed = "24408ab1b70f34000000000000004d0000110000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	const e5b = "244034c9b70f34000000000000004d0100150000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	gps := []identity.Signal{{GnssID: 0, SigID: 0}}
+	e1only := []identity.Signal{{GnssID: 2, SigID: 1}}
+	both := []identity.Signal{{GnssID: 2, SigID: 0}, {GnssID: 2, SigID: 5}}
+	now := time.Now()
+	op, public, events := state.New(1), state.NewProjection(1), state.NewProjection(1)
+	frames := make(chan *ingest.RawFrame, 16)
+	for _, tc := range []struct {
+		id, wire string
+		mode     identity.AggregateUse
+		signals  []identity.Signal
+		age      time.Duration
+	}{
+		{"mosaic", e1, identity.AggregatePublicAttributed, nil, 10 * time.Second},
+		{"mosaic", mixed, identity.AggregatePublicAttributed, nil, 3 * time.Second},
+		{"mosaic", e5b, identity.AggregatePublicAttributed, nil, time.Second},
+		{"mosaic", failed, identity.AggregatePublicAttributed, nil, 0},
+		{"mosaic", e1, identity.AggregatePublicAttributed, nil, 90 * time.Second},
+		{"e1-only", e1, identity.AggregatePublicAttributed, e1only, 0},
+		{"e1-only", mixed, identity.AggregatePublicAttributed, e1only, 0},
+		{"e1-only", e5b, identity.AggregatePublicAttributed, e1only, 0},
+		{"both", mixed, identity.AggregatePublicAttributed, both, 0},
+		{"gps-only", e1, identity.AggregatePublicAttributed, gps, 0},
+		{"private", e1, identity.AggregatePrivate, nil, 0},
+		{"anon", e1, identity.AggregatePublicAnonymous, nil, 0},
+	} {
+		b, err := hex.DecodeString(tc.wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := scanOne(t, b, now)
+		f.Source, f.Recv, f.RecvStamped, f.RecvLocal = tc.id, now.Add(-tc.age), true, now
+		f.Observer = identity.NewPrivateContext(tc.id, identity.CredentialToken)
+		f.Observer.Publication.AggregateUse = tc.mode
+		f.Observer.Publication.Signals = tc.signals
+		if tc.mode == identity.AggregatePublicAttributed {
+			f.Observer.Publication.StationMetadata = identity.MetadataCoarse
+		}
+		frames <- f
+	}
+	close(frames)
+	var last atomic.Int64
+	decodeLoop(frames, op, public, events, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), &last, nil, nil, nil)
+	caps := public.FeedStationCapabilities(now)
+	m := caps["mosaic"]
+	if len(caps) != 3 || len(m) != 2 || m[0].Gnss != 2 || m[0].Sig != 0 || m[0].Count != 2 || m[0].LastSeen != now.Add(-3*time.Second).Unix() || m[1].Sig != 5 || m[1].Count != 1 {
+		t.Fatalf("incorrect published navigation counts: %+v", caps)
+	}
+	for _, id := range []string{"e1-only", "both"} {
+		c := caps[id]
+		if len(c) != 1 || c[0].Gnss != 2 || c[0].Sig != 0 || c[0].Count != 1 {
+			t.Fatalf("grant %s: %+v", id, c)
+		}
+	}
+	if len(op.FeedStationCapabilities(now)["private"]) != 1 {
+		t.Fatal("operator lost private page")
+	}
+	if len(public.FeedStationRF(now)) != 0 {
+		t.Fatal("navigation page published RF telemetry")
+	}
+	public.Reset()
+	if len(public.FeedStationCapabilities(now)) != 0 {
+		t.Fatal("capabilities survived policy reset")
+	}
+}
+
 // TestDecodeLoopDrainsAllFramesBeforeClose guards decodeLoop must apply
 // every frame a producer sends, including ones sent concurrently right up until
 // the frames channel is closed. It no longer has its own shutdown logic (no ctx,

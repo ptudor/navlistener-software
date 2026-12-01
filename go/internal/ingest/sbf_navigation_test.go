@@ -1,0 +1,78 @@
+package ingest
+
+import (
+	"testing"
+
+	"github.com/ptudor/gnss"
+)
+
+func TestSBFNavigationPages(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		block, words int
+		svid, source byte
+		system       gnss.GNSSID
+		signal       int
+	}{
+		{"GPS L1", 4017, 10, 1, 0, gnss.GPS, 0}, {"GPS L2", 4018, 10, 2, 3, gnss.GPS, 3},
+		{"GPS L5", 4019, 10, 32, 4, gnss.GPS, 6}, {"GLONASS L1", 4026, 3, 38, 8, gnss.GLONASS, 0},
+		{"GLONASS L2", 4026, 3, 68, 11, gnss.GLONASS, 2}, {"Galileo E1", 4023, 8, 71, 17, gnss.Galileo, 0},
+		{"Galileo E5b", 4023, 8, 106, 21, gnss.Galileo, 5}, {"Galileo mixed", 4023, 8, 74, 49, gnss.Galileo, 0},
+		{"Galileo E5a", 4022, 8, 80, 20, gnss.Galileo, 3}, {"SBAS L1", 4020, 8, 215, 24, gnss.SBAS, 0},
+		{"BeiDou B1I", 4047, 10, 141, 28, gnss.BeiDou, 0}, {"BeiDou B2I", 4047, 10, 180, 29, gnss.BeiDou, 2},
+		{"BeiDou B3I", 4047, 10, 223, 30, gnss.BeiDou, 4}, {"BeiDou B2a", 4219, 18, 245, 14, gnss.BeiDou, 8},
+		{"QZSS L1CA", 4066, 10, 181, 6, gnss.QZSS, 0}, {"QZSS L1CB", 4066, 10, 183, 38, gnss.QZSS, 12},
+		{"QZSS L2", 4067, 10, 187, 7, gnss.QZSS, 4}, {"QZSS L5", 4068, 10, 190, 26, gnss.QZSS, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := make([]byte, 12+4*tc.words)
+			body[6], body[7], body[9] = tc.svid, 1, tc.source
+			block := sbfWrap(uint16(tc.block), body)
+			f, err := RestoreSBF(tc.block, body, block[:8])
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, ok := f.SBFNavigation()
+			if !ok || p.System != tc.system || p.Signal != tc.signal || p.MixedINAV != (tc.source == 49) {
+				t.Fatalf("page %+v ok=%v", p, ok)
+			}
+		})
+	}
+}
+
+func TestSBFNavigationRejectsUnverifiedPages(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		block, rev, size   int
+		svid, pass, source byte
+	}{
+		{"parity failed", 4023, 0, 44, 71, 0, 17}, {"reserved parity status", 4023, 0, 44, 71, 2, 17},
+		{"truncated", 4023, 0, 40, 71, 1, 17}, {"missing header fields", 4023, 0, 8, 71, 1, 17},
+		{"unexpected size", 4026, 0, 28, 38, 1, 8}, {"unsupported revision", 4023, 1, 44, 71, 1, 17},
+		{"foreign satellite", 4017, 0, 52, 71, 1, 0}, {"unknown slot", 4026, 0, 24, 62, 1, 8},
+		{"wrong source for block", 4023, 0, 44, 71, 1, 20}, {"undefined source", 4023, 0, 44, 71, 1, 23},
+		{"incorrect mixed source", 4023, 0, 44, 71, 1, 53}, {"full byte source", 4047, 0, 52, 141, 1, 60},
+		{"ranging block", 4027, 0, 44, 71, 1, 17}, {"status block", 4014, 0, 44, 71, 1, 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := make([]byte, tc.size)
+			body[6], body[7] = tc.svid, tc.pass
+			if len(body) > 9 {
+				body[9] = tc.source
+			}
+			b := sbfWrap(uint16(tc.block|tc.rev<<13), body)
+			f, err := RestoreSBF(tc.block, body, b[:8])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p, ok := f.SBFNavigation(); ok {
+				t.Fatalf("unexpected navigation evidence: %+v", p)
+			}
+		})
+	}
+	body := make([]byte, 52)
+	body[6], body[7] = 1, 1
+	if _, ok := (&RawFrame{MsgType: 4017, Bytes: body}).SBFNavigation(); ok {
+		t.Fatal("published legacy body without verified SBF header")
+	}
+}

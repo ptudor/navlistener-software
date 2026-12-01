@@ -825,6 +825,12 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 	// envelope so a byte frame's zero svId is counted as what it is (a captured
 	// byte frame), not as an out-of-envelope GPS header.
 	if f.Obs == nil && f.Words == nil {
+		if page, ok := f.SBFNavigation(); ok {
+			if f.Source != "" {
+				s.recordCapability(f.Source, page.System, page.Signal, f.ObservationTime())
+			}
+			return
+		}
 		if f.Source != "" && f.HasSBFCodeMeasurement() {
 			at := f.ObservationTime()
 			s.capMu.Lock()
