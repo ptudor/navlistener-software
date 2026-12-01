@@ -14,14 +14,16 @@ all: build/reception_runtime_test build/power_history_test build/reception_runti
 		if ($$2 + 0 > limit) { print "reception_poll frame " $$2 " bytes exceeds the " limit "-byte limit"; exit 1 } \
 		print "reception_poll frame " $$2 " bytes (limit " limit ")" } \
 		END { if (!found) { print "no reception_poll entry in build/reception_runtime.su"; exit 1 } }' build/reception_runtime.su
-build/reception_runtime_test: reception_runtime_test.c ../reception_runtime.c ../reception_runtime.h ../power_history.c ../power_history.h ../../../common/reception.h ../../../common/reception_power.h ../../components/ubx/src/gnss_status.c
+# Every header the sources include is a prerequisite: a test left unbuilt after one changed
+# keeps passing from its old binary and hides that it no longer compiles.
+build/reception_runtime_test: reception_runtime_test.c ../reception_runtime.c ../reception_runtime.h ../power_history.c ../power_history.h ../../../common/reception.h ../../../common/reception_power.h ../../components/ubx/src/gnss_status.c ../../components/pusher/include/pusher.h $(wildcard stubs/*.h stubs/freertos/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) $< ../power_history.c ../../components/ubx/src/gnss_status.c ../../components/gnf1/src/gnf1.c -lm -o $@
 build/power_history_test: power_history_test.c ../power_history.c ../power_history.h ../../../common/reception_power.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) $< ../power_history.c -lm -o $@
 # Both gcc and clang write build/reception_runtime.su beside the object.
-build/reception_runtime.su: ../reception_runtime.c ../reception_runtime.h ../../../common/reception.h ../../../common/reception_power.h
+build/reception_runtime.su: ../reception_runtime.c ../reception_runtime.h ../../../common/reception.h ../../../common/reception_power.h ../../components/pusher/include/pusher.h $(wildcard stubs/*.h stubs/freertos/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) -fstack-usage -c ../reception_runtime.c -o build/reception_runtime.o
 clean:
