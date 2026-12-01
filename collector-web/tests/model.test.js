@@ -82,9 +82,10 @@ test('mixed signal filters distinguish L5 context from other flags without hidin
 
 test('GPS and QZSS CNAV signals use carrier names with distinct components', () => {
   for (const [gnssid, sigid, expected] of [
-    [0, 0, 'L1 C/A'], [0, 3, 'L2C M'], [0, 4, 'L2C L'], [0, 6, 'L5 I'], [0, 7, 'L5 Q'],
-    [5, 4, 'L2C M'], [5, 5, 'L2C L'], [5, 8, 'L5 I'], [5, 9, 'L5 Q'],
-    [2, 3, 'E5a'], [3, 8, 'B2a'], [0, 99, 'Signal 99'],
+    [0, 0, 'L1 C/A'], [0, 3, 'L2C L'], [0, 4, 'L2C M'], [0, 6, 'L5 I'], [0, 7, 'L5 Q'],
+    [5, 4, 'L2C M'], [5, 5, 'L2C L'], [5, 8, 'L5 I'], [5, 9, 'L5 Q'], [5, 12, 'L1 C/B'],
+    [2, 0, 'E1'], [2, 3, 'E5a'], [2, 5, 'E5b'], [3, 0, 'B1I'], [3, 2, 'B2I'], [3, 4, 'B3I'], [3, 8, 'B2a'],
+    [6, 0, 'L1OF'], [6, 2, 'L2OF'], [0, 99, 'Signal 99'],
   ]) assert.equal(signalName({ gnssid, sigid }), expected)
 })
 

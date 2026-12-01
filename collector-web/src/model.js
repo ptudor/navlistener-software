@@ -63,18 +63,20 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
     : { ...broadcast, preOperational }
 }
 
+// The u-blox signal identifiers the feed serves beside each constellation's
+// primary signal, as `gnssid:sigid`. GPS and QZSS number the two L2C components
+// in opposite orders: GPS 3 is L2 CL and 4 is L2 CM, QZSS 4 is L2 CM and 5 is L2 CL.
+const SIGNAL_NAMES = {
+  '0:3': 'L2C L', '0:4': 'L2C M', '0:6': 'L5 I', '0:7': 'L5 Q',
+  '2:3': 'E5a', '2:5': 'E5b',
+  '3:2': 'B2I', '3:4': 'B3I', '3:8': 'B2a',
+  '5:4': 'L2C M', '5:5': 'L2C L', '5:8': 'L5 I', '5:9': 'L5 Q', '5:12': 'L1 C/B',
+  '6:2': 'L2OF',
+}
+
 export function signalName(signal) {
-  if (signal.gnssid === 0) {
-    const name = { 3: 'L2C M', 4: 'L2C L', 6: 'L5 I', 7: 'L5 Q' }[signal.sigid]
-    if (name) return name
-  }
-  if (signal.gnssid === 5) {
-    const name = { 4: 'L2C M', 5: 'L2C L', 8: 'L5 I', 9: 'L5 Q' }[signal.sigid]
-    if (name) return name
-  }
-  if (signal.gnssid === 2 && signal.sigid === 3) return 'E5a'
-  if (signal.gnssid === 3 && signal.sigid === 8) return 'B2a'
-  return signal.sigid === 0 ? systemFor(signal.gnssid).primary : `Signal ${signal.sigid}`
+  return SIGNAL_NAMES[`${signal.gnssid}:${signal.sigid}`]
+    || (signal.sigid === 0 ? systemFor(signal.gnssid).primary : `Signal ${signal.sigid}`)
 }
 
 export function groupSatellites(feed) {
