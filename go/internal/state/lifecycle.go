@@ -40,7 +40,7 @@ func (s *Store) Reset() {
 	s.bdsAlmRefAt = time.Time{}
 	s.rf = make(map[string]*rfStation)
 	s.boards = make(map[string]*boardStation)
-	clear(s.publicStations.samples)
+	s.resetPublicStationsLocked()
 	// Integrity checks hold the same withdrawn receipts in their histories; the
 	// configuration (integrityCfg) is not authorization evidence and stays.
 	s.integrity = make(map[string]*integrityStation)

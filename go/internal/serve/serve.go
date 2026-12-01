@@ -781,6 +781,10 @@ type observer struct {
 	Disabled        bool                      `json:"disabled"`
 	ReceiverModel   string                    `json:"receiver_model,omitempty"`
 	CountryCode     string                    `json:"country_code,omitempty"`
+	LatDeg          *float64                  `json:"lat_deg,omitempty"`
+	LonDeg          *float64                  `json:"lon_deg,omitempty"`
+	HeightM         *float64                  `json:"height_m,omitempty"`
+	PositionPrecDeg *float64                  `json:"position_precision_deg,omitempty"`
 	SensorReporting bool                      `json:"sensor_reporting,omitempty"`
 	Sensors         *state.PublicSensorSample `json:"sensors,omitempty"`
 	// LastSeen (epoch seconds) and LastSeenS (age at serving time) are the
@@ -952,6 +956,11 @@ func (s *Server) observers(now time.Time, st *state.Store, sources []config.Sour
 			profile, sample := st.PublicStation(o.ID, now)
 			o.ReceiverModel, o.CountryCode = profile.ReceiverModel, profile.CountryCode
 			o.SensorReporting, o.Sensors = profile.Sensors, sample
+			if position, ok := st.PublicStationPosition(o.ID); ok {
+				lat, lon := position.LatDeg, position.LonDeg
+				o.LatDeg, o.LonDeg = &lat, &lon
+				o.HeightM, o.PositionPrecDeg = position.HeightM, position.PrecisionDeg
+			}
 		}
 	}
 	return out

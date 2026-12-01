@@ -163,10 +163,18 @@ Optional fields are absent until known.
 
 `perrecv[<observer_id>]`:
 
-**Current output:** `iono_delay_m`, `iono_pair_sigid`, and `iono_cal` (currently
-`0`, uncalibrated) when a usable measurement exists. The other fields below are
-reserved for observer geometry, reception details, and model-comparison work;
-they are not currently emitted in `perrecv`.
+**Current output:** Fresh primary-signal range observations emit `cn0_db_hz` and
+`last_seen_s`. A receiver satellite-status report adds `used`, `elev_deg`, and,
+when its extended form supplies them, `azi_deg`, `qi`, and `prres_m`; because
+that report identifies the satellite rather than a signal, it annotates the
+canonical `@0` row only. When a configured surveyed station position and an SV
+ECEF position are both available, the collector derives `azi_deg` and
+`elev_deg` itself and supersedes the receiver-reported angles. A usable
+dual-frequency measurement adds `iono_delay_m`, `iono_pair_sigid`, and
+`iono_cal=0` (uncalibrated). `delta_hz`, `delta_hz_corr`, `iono_model_m`, and
+`iono_resid_m` remain reserved and are not currently emitted. An anonymous
+public contributor never receives a `perrecv` identity; an attributed public
+station may receive one subject to its `publish_signals` grant.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -197,7 +205,8 @@ Illustrative current response (example values, abbreviated):
     "x_m": -15637892.3, "y_m": 20984773.1, "z_m": 6512240.7, "tow": 453612, "wn": 2427,
     "af0": 0.000123, "af1": 1.1e-11, "af2": 0.0,
     "perrecv": {
-      "observer-1": { "iono_delay_m": 4.2, "iono_pair_sigid": 3, "iono_cal": 0 } }
+      "observer-1": { "azi_deg": 142.6, "elev_deg": 37.9, "cn0_db_hz": 44,
+        "last_seen_s": 1, "iono_delay_m": 4.2, "iono_pair_sigid": 3, "iono_cal": 0 } }
   }
 } } }
 ```
@@ -245,9 +254,14 @@ time. A capability's `count`
 is the number of distinct navigation frames, or verified Septentrio pages, received on that
 signal since the collector started; a record a feeder sends again after a reconnect is
 counted once. Operator-supplied strings (`vendor`,
-`remark`) are sanitized before serialization (INTEGRITY.md §9). Station
-coordinates, versions, clock drift and per-SV reception are not served here; the
-per-SV view is the `svs` feed's `perrecv` (§1.1).
+`remark`) are sanitized before serialization (INTEGRITY.md §9). A public
+attributed station with a configured surveyed position receives `lat_deg` and
+`lon_deg` according to its metadata grant. `coarse` rounds each coordinate to
+0.1° and emits `position_precision_deg: 0.1` while withholding height. `full`
+emits the configured coordinates and `height_m` at their stored precision.
+Receiver-reported fixes never drive these public coordinates. Versions and clock
+drift are not served here. Per-SV reception belongs in the `svs` feed's
+`perrecv` (§1.1), not inside the observer row.
 
 An attributed public station can also display its GNSS `receiver_model` and
 `country_code`. Generate its TOML entry from a saved bench report with

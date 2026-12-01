@@ -127,6 +127,13 @@ func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
 		}
 		frames <- f
 	}
+	receptionContext := identity.NewPrivateContext("mosaic", identity.CredentialToken)
+	receptionContext.Publication.AggregateUse = identity.AggregatePublicAttributed
+	receptionContext.Publication.StationMetadata = identity.MetadataCoarse
+	frames <- &ingest.RawFrame{
+		Source: "mosaic", Observer: receptionContext, Recv: now, RecvLocal: now, RecvStamped: true,
+		RF: &ingest.RawRF{Sats: []ingest.SatCN0{{GnssID: 2, SvID: 7, Cn0: 44, Used: true}}},
+	}
 	close(frames)
 	var last atomic.Int64
 	decodeLoop(frames, op, public, events, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), &last, nil, nil, nil)
@@ -157,6 +164,10 @@ func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
 	if len(svs) != 2 || e1row.Name != "E07" || e1row.LastSeenS != 0 ||
 		e5row.SigID != 5 || e5row.LastSeenS != 1 || e5row.HealthCode != 0 || e5row.IOD != nil {
 		t.Fatalf("published per-signal reception: %+v", svs)
+	}
+	perrecv := e1row.Perrecv["mosaic"]
+	if perrecv == nil || perrecv.Cn0DBHz == nil || *perrecv.Cn0DBHz != 44 || perrecv.Used == nil || !*perrecv.Used {
+		t.Fatalf("public reception did not reach canonical SV row: %+v", perrecv)
 	}
 	if g := public.FeedGlobal(now); g.TotalLiveSVs != 1 || g.TotalLiveSignals != 2 {
 		t.Fatalf("published navigation counts: %+v", g)

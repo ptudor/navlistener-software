@@ -30,6 +30,7 @@ type obsSample struct {
 	haveSeen            bool
 	epochS              float64
 	recvAt              time.Time
+	cn0                 int
 	breakArc            bool
 	halfCycleSubtracted bool
 }
@@ -163,6 +164,7 @@ func (s *Store) applyObservation(f *ingest.RawFrame) {
 		haveSeen:            true,
 		epochS:              float64(o.Week*weekSeconds) + o.RcvTow,
 		recvAt:              f.LocalRecv(), // regression fix
+		cn0:                 o.Cn0,
 		breakArc:            arcBreak,
 		halfCycleSubtracted: o.HalfCycleSubtracted,
 	}

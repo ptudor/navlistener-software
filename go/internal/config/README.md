@@ -332,6 +332,11 @@ one home. A `[[reception.station]]` is a fixed site by definition, so one withou
 `[[integrity.station]]` entry is resolved as a fixed installation at its position, and a mobile
 installation cannot have one. `IntegrityStations` returns the resolved installations.
 
+The resolved surveyed position is also the only source for public station coordinates. For an
+attributed source with `station_metadata = "coarse"`, the observers feed rounds latitude and
+longitude to 0.1° and omits height. `station_metadata = "full"` serves the configured latitude,
+longitude, and height. A live receiver fix is never substituted when no survey is configured.
+
 `[[integrity.baseline]]` pairs two stations whose antennas are a known distance apart; the
 pair is added to both installations. `distance_m` defaults to the distance between the two
 surveyed positions and, when both are given, must agree with it within a metre. A station

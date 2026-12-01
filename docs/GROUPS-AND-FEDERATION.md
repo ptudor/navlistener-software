@@ -218,11 +218,13 @@ constellations     optional (gnssId, sigId) allow-list; empty means all supporte
 
 Definitions:
 
-- `station_metadata` controls the observers/stations surface. `coarse` serves the public
-  station row with coordinates rounded to 0.1° (~10 km) and withholds site detail; `full`
-  serves the operator-entered position. Both serve the station's per-SV observations —
-  that is the product. Hardware serials and RF security detail stay off the public surface
-  at every tier (§6.2).
+- `station_metadata` controls the observers/stations surface. `coarse` serves `lat_deg` and
+  `lon_deg` rounded to 0.1° (~10 km), identifies that display precision with
+  `position_precision_deg=0.1`, and withholds height. `full` serves the configured surveyed
+  latitude, longitude, and `height_m` at their stored precision. Receiver-reported fixes are
+  never publication coordinates. Both tiers serve the station's per-SV observations in
+  `svs.perrecv` — that is the product. Hardware serials and RF security detail stay off the
+  public surface at every tier (§6.2).
 - `aggregate_use=private` means the observation contributes only to its organization's
   authorized views. It cannot affect public positions, confidence, events, or counters.
 - `public_anonymous` permits contribution to public state but never a `perrecv` entry or

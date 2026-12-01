@@ -324,6 +324,9 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 	if f.RF.Status != nil {
 		s.applyFrontEnds(st, f.RF.Status.FrontEnds, recv)
 	}
+	if len(f.RF.Sats) > 0 || f.MsgType == ingest.TelemReceptionData {
+		s.recordStationReceptionLocked(f.Source, recv, f.RF.Sats)
+	}
 	if len(f.RF.Sats) > 0 {
 		st.cn0Mean, st.cn0Resid, st.cn0NumSats = cn0ElevationResidual(f.RF.Sats)
 		st.cn0ByGNSS = cn0ElevationResidualByConstellation(f.RF.Sats)

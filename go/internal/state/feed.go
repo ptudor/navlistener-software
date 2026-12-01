@@ -183,12 +183,19 @@ type FeedSV struct {
 }
 
 // FeedPerRecv is one observer's per-SV reception entry (docs/OUTPUT.md §1.1
-// perrecv). This build carries the measured-iono fields (docs/MATH.md §7.4);
-// look angles, C/N0, and delta-Hz join it with the observer-geometry pass.
+// perrecv). It carries fresh receiver reception, derived look angles, and the
+// measured-iono fields described by docs/MATH.md §7.4.
 type FeedPerRecv struct {
+	AziDeg        *float64 `json:"azi_deg,omitempty"`
+	ElevDeg       *float64 `json:"elev_deg,omitempty"`
+	Cn0DBHz       *int     `json:"cn0_db_hz,omitempty"`
+	QI            *int     `json:"qi,omitempty"`
+	PrResM        *float64 `json:"prres_m,omitempty"`
+	Used          *bool    `json:"used,omitempty"`
+	LastSeenS     *int     `json:"last_seen_s,omitempty"`
 	IonoDelayM    *float64 `json:"iono_delay_m,omitempty"`
 	IonoPairSigID *int     `json:"iono_pair_sigid,omitempty"`
-	IonoCal       int      `json:"iono_cal"` // 0 = uncalibrated (receiver DCB not separated)
+	IonoCal       *int     `json:"iono_cal,omitempty"` // 0 = uncalibrated (receiver DCB not separated)
 }
 
 // GlobalFeed is the system-wide counters view (docs/OUTPUT.md §1.2). Per-
@@ -264,7 +271,9 @@ type SBASEntry struct {
 
 // FeedSVs builds the svs feed as of now (docs/OUTPUT.md §1.1).
 func (s *Store) FeedSVs(now time.Time) map[string]FeedSV {
-	return s.feedSVs(now, s.receivedSignalTimes())
+	out := s.feedSVs(now, s.receivedSignalTimes())
+	s.mergeStationReception(out, now)
+	return out
 }
 
 // DecodedSVs supplies the integrity detector with independently decoded
@@ -488,6 +497,25 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 		e.LeapMismatch = &mm
 	}
 	for src, tr := range st.ionoBySource {
+		if !tr.pri.recvAt.IsZero() {
+			age := now.Sub(tr.pri.recvAt)
+			if age >= 0 && age <= rfStaleAfter {
+				if e.Perrecv == nil {
+					e.Perrecv = map[string]*FeedPerRecv{}
+				}
+				per := e.Perrecv[src]
+				if per == nil {
+					per = &FeedPerRecv{}
+					e.Perrecv[src] = per
+				}
+				seen := int(age.Seconds())
+				per.LastSeenS = &seen
+				if tr.pri.cn0 > 0 {
+					cn0 := tr.pri.cn0
+					per.Cn0DBHz = &cn0
+				}
+			}
+		}
 		// a receiver may carry several matured secondary arcs (e.g. both
 		// L2C and L5); the feed still serves one iono_pair_sigid per receiver, so
 		// pick whichever secondary paired most recently.
@@ -513,8 +541,13 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 		if e.Perrecv == nil {
 			e.Perrecv = map[string]*FeedPerRecv{}
 		}
-		d, ps := best.delayM, bestSig
-		e.Perrecv[src] = &FeedPerRecv{IonoDelayM: &d, IonoPairSigID: &ps}
+		d, ps, cal := best.delayM, bestSig, 0
+		per := e.Perrecv[src]
+		if per == nil {
+			per = &FeedPerRecv{}
+			e.Perrecv[src] = per
+		}
+		per.IonoDelayM, per.IonoPairSigID, per.IonoCal = &d, &ps, &cal
 	}
 
 	if g == gnss.GLONASS {

@@ -3,17 +3,23 @@ package state
 import (
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/ptudor/navlistener/internal/config"
+	"github.com/ptudor/navlistener/internal/identity"
 	"github.com/ptudor/navlistener/internal/ingest"
 )
 
-// Profiles are read-only after startup. Samples share rfMu and the audience reset.
+// Profiles and configuredMetadata are read-only after startup. Live metadata,
+// samples and reception snapshots share rfMu and the audience reset.
 type publicStationStore struct {
-	profiles map[string]config.PublicStation
-	samples  map[string]*PublicSensorSample
+	profiles           map[string]config.PublicStation
+	configuredMetadata map[string]identity.StationMetadata
+	metadata           map[string]identity.StationMetadata
+	samples            map[string]*PublicSensorSample
+	receptions         map[string]stationReception
 }
 
 type PublicSensorSample struct {
@@ -30,7 +36,84 @@ type SensorReading struct {
 
 // ConfigurePublicStations is called on the public projection before the decoder starts.
 func (s *Store) ConfigurePublicStations(profiles map[string]config.PublicStation) {
-	s.publicStations = publicStationStore{profiles: maps.Clone(profiles), samples: make(map[string]*PublicSensorSample)}
+	s.rfMu.Lock()
+	defer s.rfMu.Unlock()
+	s.publicStations.profiles = maps.Clone(profiles)
+	s.publicStations.samples = make(map[string]*PublicSensorSample)
+	s.publicStations.receptions = make(map[string]stationReception)
+	if s.publicStations.metadata == nil {
+		s.publicStations.metadata = make(map[string]identity.StationMetadata)
+	}
+}
+
+// ConfigurePublicStationMetadata installs the receipt-independent presentation
+// tier of configured dial sources. Push observers record the same server-resolved
+// policy from each admitted receipt in RecordPublicStation. Neither path creates
+// an observer row by itself.
+func (s *Store) ConfigurePublicStationMetadata(sources []config.Source) {
+	configured := make(map[string]identity.StationMetadata)
+	for _, source := range sources {
+		c, err := source.ObserverContext.Normalize()
+		if err == nil && c.PublicAttributed() {
+			configured[c.ObserverID] = c.Publication.StationMetadata
+		}
+	}
+	s.rfMu.Lock()
+	defer s.rfMu.Unlock()
+	s.publicStations.configuredMetadata = configured
+	s.publicStations.metadata = maps.Clone(configured)
+}
+
+// PublicStationPosition is the position permitted on one public observer row.
+// Coarse is a display precision, not an anonymity promise: per-SV geometry is
+// inherently location-equivalent (docs/GROUPS-AND-FEDERATION.md §3).
+type PublicStationPosition struct {
+	LatDeg       float64
+	LonDeg       float64
+	HeightM      *float64
+	PrecisionDeg *float64
+}
+
+// PublicStationPosition returns the configured surveyed position at the
+// station's current public metadata tier. Receiver-reported fixes are never a
+// publication source: a spoofed or mobile fix must not move a station on a map.
+func (s *Store) PublicStationPosition(id string) (PublicStationPosition, bool) {
+	s.rfMu.Lock()
+	defer s.rfMu.Unlock()
+	if s.integrityCfg == nil {
+		return PublicStationPosition{}, false
+	}
+	profile, ok := s.integrityCfg.stations[id]
+	if !ok || profile.Position == nil {
+		return PublicStationPosition{}, false
+	}
+	p := profile.Position
+	switch s.publicStations.metadata[id] {
+	case identity.MetadataCoarse:
+		lat, lon, precision := roundCoordinate(p.LatDeg, 0.1), roundCoordinate(p.LonDeg, 0.1), 0.1
+		return PublicStationPosition{LatDeg: lat, LonDeg: lon, PrecisionDeg: &precision}, true
+	case identity.MetadataFull:
+		height := p.HeightM
+		return PublicStationPosition{LatDeg: p.LatDeg, LonDeg: p.LonDeg, HeightM: &height}, true
+	default:
+		return PublicStationPosition{}, false
+	}
+}
+
+func roundCoordinate(v, precision float64) float64 {
+	v = math.Round(v/precision) * precision
+	if v == 0 { // avoid serializing a surprising negative zero near the equator/meridian
+		return 0
+	}
+	return v
+}
+
+// resetPublicStationsLocked drops receipt-derived public presentation state at
+// an audience policy boundary while retaining process configuration. rfMu is held.
+func (s *Store) resetPublicStationsLocked() {
+	clear(s.publicStations.samples)
+	clear(s.publicStations.receptions)
+	s.publicStations.metadata = maps.Clone(s.publicStations.configuredMetadata)
 }
 
 // RecordPublicSensors receives live, admitted frames after the same replay and

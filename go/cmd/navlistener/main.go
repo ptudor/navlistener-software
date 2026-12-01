@@ -170,9 +170,11 @@ func run() int {
 	state.SetLeapSeconds(cfg.State.LeapSeconds) // interim config override for ΔtLS
 	live, publicLive, publicEventsLive := newAudienceStores(cfg.State.Shards)
 	publicLive.ConfigurePublicStations(cfg.Serve.PublicStations)
+	publicSources := audience.PublicSources(cfg.Ingest)
+	publicLive.ConfigurePublicStationMetadata(publicSources)
 	audienceRegistry := audience.NewRegistry(cfg.State.Shards, cfg.Ingest)
 	audienceRegistry.SetLogger(log)
-	audienceRegistry.Register(identity.Audience{Kind: identity.AudiencePublic}, publicLive, audience.PublicSources(cfg.Ingest))
+	audienceRegistry.Register(identity.Audience{Kind: identity.AudiencePublic}, publicLive, publicSources)
 	audienceRegistry.Register(identity.Audience{Kind: identity.AudienceOperator, ID: cfg.Collector.InstanceID}, live, cfg.Ingest)
 	integrityCfg, err := state.NewIntegrityConfig(cfg.IntegrityProfile(), cfg.IntegrityStations())
 	if err != nil {
@@ -921,6 +923,7 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 		if f.Details != nil {
 			publicLive.RecordPublicSensors(f)
 		}
+		publicLive.RecordPublicStation(f)
 		if publicFrame, ok := audience.ProjectPublic(f); ok {
 			publicLive.Apply(publicFrame)
 		}

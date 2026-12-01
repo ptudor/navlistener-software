@@ -115,6 +115,12 @@ When a reception site exists, its position must agree and `power_model_epoch`
 must equal `reference.site_id`. Use a new value at a new site, including a return
 to the same coordinates, so a previous deployment's power history is not reused.
 
+This surveyed position is also the only coordinate source for an attributed
+public observer. With `station_metadata = "coarse"`, the public feed rounds
+latitude and longitude to 0.1° and omits height. With
+`station_metadata = "full"`, it serves the configured latitude, longitude, and
+height. The collector never substitutes a receiver-reported fix for publication.
+
 ## Qualifying pressure for a fixed site
 
 Pressure telemetry alone does not enable GNSS corroboration. A surveyed fixed

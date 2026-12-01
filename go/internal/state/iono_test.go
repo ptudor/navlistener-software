@@ -82,8 +82,8 @@ func TestMeasuredIonoPipeline(t *testing.T) {
 	if pr.IonoPairSigID == nil || *pr.IonoPairSigID != 6 {
 		t.Errorf("iono_pair_sigid = %v, want 6", pr.IonoPairSigID)
 	}
-	if pr.IonoCal != 0 {
-		t.Errorf("iono_cal = %d, want 0 (uncalibrated)", pr.IonoCal)
+	if pr.IonoCal == nil || *pr.IonoCal != 0 {
+		t.Errorf("iono_cal = %v, want 0 (uncalibrated)", pr.IonoCal)
 	}
 }
 
@@ -197,25 +197,25 @@ func TestMeasuredIonoCarrierInvalidBreaksArc(t *testing.T) {
 		apply(0, epoch, true)
 		apply(6, epoch, true)
 	}
-	if got := s.FeedSVs(base.Add((iono.MinArc + 2) * time.Second))["G04@0"].Perrecv["bench"]; got == nil {
+	if got := s.FeedSVs(base.Add((iono.MinArc + 2) * time.Second))["G04@0"].Perrecv["bench"]; got == nil || got.IonoDelayM == nil {
 		t.Fatal("mature ionosphere arc missing")
 	}
 	epoch := iono.MinArc + 2
 	apply(0, epoch, true)
 	apply(6, epoch, false)
-	if got := s.FeedSVs(base.Add(time.Duration(epoch) * time.Second))["G04@0"].Perrecv["bench"]; got != nil {
+	if got := s.FeedSVs(base.Add(time.Duration(epoch) * time.Second))["G04@0"].Perrecv["bench"]; got != nil && got.IonoDelayM != nil {
 		t.Fatal("carrier-invalid secondary left old leveled output visible")
 	}
 	for i := 1; i < iono.MinArc; i++ {
 		apply(0, epoch+i, true)
 		apply(6, epoch+i, true)
 	}
-	if got := s.FeedSVs(base.Add(time.Duration(epoch+iono.MinArc-1) * time.Second))["G04@0"].Perrecv["bench"]; got != nil {
+	if got := s.FeedSVs(base.Add(time.Duration(epoch+iono.MinArc-1) * time.Second))["G04@0"].Perrecv["bench"]; got != nil && got.IonoDelayM != nil {
 		t.Fatal("arc rematured before MinArc fresh continuous samples")
 	}
 	apply(0, epoch+iono.MinArc, true)
 	apply(6, epoch+iono.MinArc, true)
-	if got := s.FeedSVs(base.Add(time.Duration(epoch+iono.MinArc) * time.Second))["G04@0"].Perrecv["bench"]; got == nil {
+	if got := s.FeedSVs(base.Add(time.Duration(epoch+iono.MinArc) * time.Second))["G04@0"].Perrecv["bench"]; got == nil || got.IonoDelayM == nil {
 		t.Fatal("arc did not return after MinArc fresh samples")
 	}
 }
@@ -237,7 +237,7 @@ func TestMeasuredIonoRecencyUsesAbsoluteTimeAndExpires(t *testing.T) {
 	if pr == nil || pr.IonoPairSigID == nil || *pr.IonoPairSigID != 6 {
 		t.Fatalf("week-rollover recency selected %+v, want sig 6", pr)
 	}
-	if pr := s.FeedSVs(now.Add(ionoDelayTTL + time.Second))["G08@0"].Perrecv["bench"]; pr != nil {
+	if pr := s.FeedSVs(now.Add(ionoDelayTTL + time.Second))["G08@0"].Perrecv["bench"]; pr != nil && pr.IonoDelayM != nil {
 		t.Fatalf("stale ionosphere output did not expire: %+v", pr)
 	}
 }
@@ -269,7 +269,7 @@ func TestMeasuredIonoSameFrequencyPairRejected(t *testing.T) {
 	if !ok {
 		t.Fatal("E11@0 missing from the feed")
 	}
-	if pr, ok := sv.Perrecv["bench"]; ok {
+	if pr := sv.Perrecv["bench"]; pr != nil && pr.IonoDelayM != nil {
 		t.Errorf("perrecv iono measurement present for a same-frequency pair: %+v", pr)
 	}
 	if _, err := json.Marshal(svs); err != nil {

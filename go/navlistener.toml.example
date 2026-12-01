@@ -273,6 +273,9 @@ ack_interval = "1s"
 # [[reception.station]]
 # observer = "roof-observer"
 # position = [35.0, 140.0, 50.0] # replace: latitude degrees, longitude degrees, height m
+# This surveyed position is also the public coordinate source for an attributed observer:
+# station_metadata = "coarse" rounds lat/lon to 0.1° and omits height; "full" serves all three.
+# A receiver-reported fix is never published in its place.
 # signals = ["0:0", "2:0", "3:0", "6:0"]
 # per_signal = false
 # elevation_mask_degrees = 20
