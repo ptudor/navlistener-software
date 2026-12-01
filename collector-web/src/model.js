@@ -79,6 +79,38 @@ export function signalName(signal) {
     || (signal.sigid === 0 ? systemFor(signal.gnssid).primary : `Signal ${signal.sigid}`)
 }
 
+// A receiver's capability names a signal as a whole, in the collector's canonical
+// numbering, where a satellite row names the component that carries the message.
+const CAPABILITY_NAMES = {
+  '0:3': 'L2C', '0:6': 'L5',
+  '2:3': 'E5a', '2:5': 'E5b',
+  '3:2': 'B2I', '3:4': 'B3I', '3:5': 'B1C', '3:8': 'B2a',
+  '5:1': 'L1S', '5:4': 'L2C', '5:8': 'L5', '5:12': 'L1 C/B',
+  '6:2': 'L2OF',
+}
+
+export function capabilityName(capability) {
+  return CAPABILITY_NAMES[`${capability.gnss}:${capability.sig}`]
+    || (capability.sig === 0 ? systemFor(capability.gnss).primary : `Signal ${capability.sig}`)
+}
+
+// Average frames a minute since the signal was first observed (epoch seconds), so
+// receivers compare whatever their time in the feed. null until a minute has passed.
+export function framesPerMinute(capability, now) {
+  if (!isNumber(capability.count) || capability.count < 0 || !isNumber(capability.first_seen) || capability.first_seen <= 0 || !isNumber(now)) return null
+  const minutes = (now - capability.first_seen) / 60
+  return minutes >= 1 ? capability.count / minutes : null
+}
+
+// How much of the sky a receiver hears: satellites in the last minute and the most
+// at once over the window the collector has sampled. null when the feed has neither.
+export function skyView(observer) {
+  const sky = observer?.satellites
+  if (!sky || !isNumber(sky.heard) || sky.heard < 0 || !isNumber(sky.peak) || sky.peak < sky.heard) return null
+  const window = isNumber(sky.peak_window_s) && sky.peak_window_s >= 0 ? sky.peak_window_s : 0
+  return { heard: sky.heard, peak: sky.peak, window, day: window >= 85500 }
+}
+
 export function groupSatellites(feed) {
   const groups = new Map()
   for (const signal of Object.values(feed?.svs || {})) {

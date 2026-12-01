@@ -69,7 +69,7 @@ const notice = computed(() => {
   const messages = []
   if (model.value.stale) messages.push(t('map.stale'))
   if (model.value.reference.status !== 'current') messages.push(t('map.reference_delayed'))
-  if (model.value.unknown.length) messages.push(t('map.unknown_orbits', { count: model.value.unknown.length }))
+  if (model.value.unknown.length) messages.push(t(model.value.unknown.length === 1 ? 'map.unknown_orbit' : 'map.unknown_orbits', { count: model.value.unknown.length }))
   if (model.value.absentSystems.length) {
     const names = SYSTEMS.filter((system) => model.value.absentSystems.includes(system.id)).map((system) => system.name).join(', ')
     messages.push(t('map.missing_systems', { systems: names }))
@@ -119,7 +119,7 @@ const selectionDetail = computed(() => {
   const satellite = selectedSatellite.value
   if (satellite) {
     const monitoring = satellite.witnesses
-      ? t('map.reporting_stations', { count: satellite.witnesses })
+      ? t(satellite.witnesses === 1 ? 'map.reporting_station' : 'map.reporting_stations', { count: satellite.witnesses })
       : t('map.no_recent_navigation')
     const point = satellite.position ? subpoint(satellite.position) : null
     const position = point
