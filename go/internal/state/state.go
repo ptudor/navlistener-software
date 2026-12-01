@@ -590,7 +590,8 @@ type svState struct {
 	// Propagate passed to kepler.Propagate/glonass.Propagate, not "now" at feed
 	// build time. tow/wn must be served from this epoch, not recomputed later, or
 	// the (tow, position) pair served can disagree by the SV's orbital motion over
-	// the skew between the tick and the feed build (up to km).
+	// the skew between the tick and the feed build (up to km). It is a whole
+	// second (positionEpoch), never the tick's sub-second instant.
 	posAt time.Time
 
 	orbitDisco      float64
@@ -1139,9 +1140,13 @@ func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigation
 	case 4023: // GALRawINAV
 		switch {
 		case page.MixedINAV:
-			// One sub-page from each band, attributed to E1. The odd part holds
-			// OSNMA and SAR on E1-B and a reserved field on E5b (GAL-OS-SIS-ICD-2.2
-			// Table 38), and the block does not say which band sent it.
+			// One sub-page from each band at one epoch, attributed to E1. Only an
+			// alert page is transmitted that way, with its CRC across both bands
+			// (GAL-OS-SIS-ICD-2.2 Table 39); a nominal page and its CRC belong to
+			// one band (Table 38). Any other verified pair stays reception only.
+			if s.applyGalileoAlertPair(f, page) {
+				return
+			}
 		case page.Signal == 0:
 			decode = s.applyGalileoINAV
 		default:
@@ -1533,6 +1538,27 @@ func (s *Store) markGalileoAlertPage(f *ingest.RawFrame) {
 	st.lastSeen = recv
 	st.markSeenBy(f.Source, f.ObservationTime())
 	st.galileoAlertAt = recv
+}
+
+// applyGalileoAlertPair records a Septentrio page built from the two bands'
+// sub-pages as the I/NAV alert page it is, when the collector's own CRC over
+// the pair says so, and reports whether it did. It is the same evidence a
+// u-blox frame of an alert page gives (applyGalileoINAV): reception and the
+// alert, never health, because the payload is reserved.
+func (s *Store) applyGalileoAlertPair(f *ingest.RawFrame, page ingest.SBFNavigationPage) bool {
+	words, ok := f.SBFNavigationWords()
+	if !ok || !svIDInRange(page.System, page.SvID) {
+		return false
+	}
+	_, err := frame.DecodeGalileoINAV(words)
+	if !errors.Is(err, frame.ErrGalileoAlertPage) {
+		return false
+	}
+	nav := *f
+	nav.GnssID, nav.SvID, nav.SigID, nav.Words = page.System, page.SvID, page.Signal, words
+	s.markGalileoAlertPage(&nav)
+	s.countDecodeFailure(&nav, kindINAV, err)
+	return true
 }
 
 func (s *Store) applyGalileoINAV(f *ingest.RawFrame) (accepted bool) {
@@ -2922,7 +2948,7 @@ func (s *Store) Propagate(now time.Time) {
 					continue
 				}
 				if pos, err := glonass.Propagate(st.gloEph, tk); err == nil && finiteECEF(pos) {
-					st.pos, st.havePos, st.posAt = pos, true, now
+					st.pos, st.havePos, st.posAt = pos, true, positionEpoch(now)
 					st.posOrbitAt = st.gloTbAt
 					counts["glonass"]++
 				}
@@ -2949,7 +2975,7 @@ func (s *Store) Propagate(now time.Time) {
 			}
 			tow := towFor(st.key.G, now)
 			if pos, err := kepler.Propagate(st.eph, tow); err == nil && finiteECEF(pos) {
-				st.pos, st.havePos, st.posAt = pos, true, now
+				st.pos, st.havePos, st.posAt = pos, true, positionEpoch(now)
 				st.posOrbitAt = st.ephAt
 				st.posIOD = st.iod // the data set this position came from
 				counts[st.key.G.String()]++
@@ -3141,6 +3167,16 @@ func timeSysFor(g gnss.GNSSID) gnsstime.System {
 	}
 	return gnsstime.SysGPS
 }
+
+// positionEpoch is the instant a position propagated "at now" belongs to.
+// gpsTOW, towFor and gloTOD reduce an instant from its whole Unix second, and
+// the feed serves that second beside the position as the integer `tow`, so the
+// position is that second's and not the tick's sub-second instant. A stamp that
+// keeps the fraction names an instant up to a second after the position. The
+// independent-reference check evaluates its orbit at the stamp: on one run the
+// tick fell 0.79 s into the second, and every satellite then read 2.0 to 2.5 km
+// from its reference, over the 1 km bound, with nothing wrong in either orbit.
+func positionEpoch(now time.Time) time.Time { return time.Unix(now.Unix(), 0) }
 
 // gpsTOW returns the GPS/QZSS time-of-week (seconds) for a wall-clock instant.
 // GST (Galileo) shares this time-of-week to nanoseconds. reduced via

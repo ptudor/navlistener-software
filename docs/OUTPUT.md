@@ -630,7 +630,7 @@ label, and nothing in them becomes health, orbit, clock or detector input. Galil
 I/NAV (sigId 5/6) gives its `E##@5` entry the signal's status subset only
 (CONSTELLATIONS.md §2.1); its ephemeris and clock stay deferred. A Septentrio page stays
 reception only where CONSTELLATIONS.md §2.2 says so: a GEO's subframe, a B2I subframe, an
-I/NAV page built from both bands, and QZSS L1 C/B.
+I/NAV page built from both bands that is not an alert page, and QZSS L1 C/B.
 What such a page still proves is that a station received that signal from that satellite,
 once it passes its own check: the I/NAV flags and CRC for E5b, the BCH parity for a BeiDou
 subframe, or the verdict a Septentrio receiver attaches to its raw page. It gives

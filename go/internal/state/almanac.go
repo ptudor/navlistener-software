@@ -328,14 +328,15 @@ type AlmanacReferencePosition struct {
 
 // AlmanacReferencePositions returns every valid decoded almanac at now. The
 // caller must compare it with a reference propagated to this identical epoch;
-// even a sub-second skew is kilometres of apparent along-track error.
+// even a sub-second skew is kilometres of apparent along-track error. At is
+// therefore the whole second the positions were propagated for (positionEpoch).
 func (s *Store) AlmanacReferencePositions(now time.Time) []AlmanacReferencePosition {
 	positions := s.almanacPositions(now)
 	out := make([]AlmanacReferencePosition, 0, len(positions))
 	for _, p := range positions {
 		out = append(out, AlmanacReferencePosition{
 			Name: p.name, GNSSID: int(p.g),
-			Position: [3]float64{p.pos.X, p.pos.Y, p.pos.Z}, At: now,
+			Position: [3]float64{p.pos.X, p.pos.Y, p.pos.Z}, At: positionEpoch(now),
 		})
 	}
 	return out

@@ -1,5 +1,19 @@
 # Unreleased
 
+- The independent reference-orbit check no longer warns about every satellite after a
+  restart. A position is propagated for a whole second, the one the feed serves as `tow`,
+  but it was stamped with the collector's tick, which falls at whatever fraction of a second
+  the process started on. The check evaluates its reference orbit at the stamp, so each
+  satellite read as far from its reference as it travels in that fraction: 2.0 to 2.5 km on
+  a run whose tick fell 0.79 s into the second, over the 1 km bound, for all of them, and
+  less than the bound on a run that happened to start early in a second. Positions and
+  almanac positions are now stamped with the second they were computed for. No orbit was
+  wrong; `reference_orbit_divergence` warnings from before this change are not evidence.
+- A Septentrio receiver's Galileo alert page is recorded. An alert page is sent as one
+  sub-page on each band at the same epoch, which the receiver delivers as a page built from
+  both bands; the collector kept every such page as reception only. One that passes the
+  I/NAV CRC as an alert page now gives the alert evidence a u-blox frame gives. Tested with
+  a built page: no alert page has been captured.
 - A Septentrio receiver's navigation pages are decoded centrally. Until now the collector
   kept them raw and counted them as reception, apart from GPS and QZSS L2C and L5, so a
   satellite heard only by a Septentrio station had no health, orbit or clock in the feed.

@@ -86,3 +86,47 @@ func TestFeedSVPositionOmittedWhenStale(t *testing.T) {
 		t.Error("tow/wn still served long past posStaleBound with no position to pair them with")
 	}
 }
+
+// The collector's tick falls at an arbitrary fraction of a second. A position is
+// propagated for the whole second, so its stamp must be that second: the
+// independent-reference check evaluates its own orbit at the stamp, and a stamp
+// 0.79 s late put every satellite 2 km or more from an identical reference orbit.
+func TestPositionStampIsThePropagatedSecond(t *testing.T) {
+	st := New(4)
+	built := time.Unix(1_700_000_000, 0)
+	st.Apply(gpsFrame(sf1Words(85), built))
+	st.Apply(gpsFrame(sf2Words(85, 205075516), built))
+	st.Apply(gpsFrame(sf3Words(85), built))
+	second := built.Add(5 * time.Second)
+	tick := second.Add(790 * time.Millisecond)
+	st.Propagate(tick)
+
+	sv, ok := st.FeedSVs(tick)["G05@0"]
+	if !ok || sv.XM == nil || sv.PosAtUnixNs == 0 {
+		t.Fatalf("G05@0 position missing: %+v", sv)
+	}
+	stamp := time.Unix(0, sv.PosAtUnixNs)
+	if !stamp.Equal(second) {
+		t.Fatalf("position stamped %s, want the propagated second %s", stamp.Sub(built), second.Sub(built))
+	}
+	// What an independent reference holding the same orbit computes at the stamp:
+	// its own epoch plus the exact elapsed time, fraction included (orbitref).
+	key := Key{G: gnss.GPS, Sv: 5, Sig: 0}
+	sh := st.shardFor(key)
+	sh.mu.Lock()
+	eph := sh.m[key].eph
+	sh.mu.Unlock()
+	reference, err := kepler.Propagate(eph, towFor(gnss.GPS, built)+stamp.Sub(built).Seconds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta := math.Sqrt(math.Pow(*sv.XM-reference.X, 2) + math.Pow(*sv.YM-reference.Y, 2) + math.Pow(*sv.ZM-reference.Z, 2))
+	if delta > 1e-6 {
+		t.Fatalf("position is %.1f m from the same orbit evaluated at its stamp", delta)
+	}
+	for _, almanac := range st.AlmanacReferencePositions(tick) {
+		if !almanac.At.Equal(second) {
+			t.Fatalf("almanac position %s stamped %s", almanac.Name, almanac.At)
+		}
+	}
+}

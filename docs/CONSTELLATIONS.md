@@ -180,9 +180,14 @@ subframes bit for bit; some subframe 5 pages differ between the two signals. No 
 satellite and no verified L2C page is in that capture, so those two paths rest on the
 reference guide's layouts. Limits of the decoded blocks:
 
-- `GALRawINAV`: a page built from one E1 and one E5b sub-page stays reception only,
-  because the block does not say which band sent the odd part and that part differs
-  between the bands. E5b pages give the E5b status subset of §2.1.
+- `GALRawINAV`: the receiver also pairs one E1 and one E5b sub-page of the same epoch.
+  Only an alert page is transmitted that way, with its CRC across both bands
+  (GAL-OS-SIS-ICD-2.2 Table 39), so a pair that passes the collector's I/NAV CRC as an
+  alert page is recorded as one: reception and the alert, never health. A nominal page
+  and its CRC belong to one band, and any other verified pair stays reception only. In
+  one day a P3 station sent 2,752 such pairs and verified none; the alert path is
+  tested with a built page, since no alert page has been captured. E5b pages give the
+  E5b status subset of §2.1.
 - `BDSRaw`: the block does not mark D1 or D2. The ICD assigns each ranging code a
   satellite type (BDS-SIS-B3I-1.0 Table 4-1), and a GEO's page is D2, which stays reception
   only. B2I stays reception only.
@@ -205,7 +210,7 @@ The blocks (the block ID's low 13 bits, ignoring the 3-bit revision):
 | `GPSRawL1C` | 4221 | GPS L1C CNAV-2 → `GpsCnav2` | planned |
 | `GLORawCA` | 4026 | GLONASS L1/L2 OF string → `GloNav` | decoded |
 | `GALRawFNAV` | 4022 | Galileo E5a F/NAV page → `GalFnav` | decoded |
-| `GALRawINAV` | 4023 | Galileo E1-B/E5b I/NAV page → `GalInav` | decoded, single-band pages |
+| `GALRawINAV` | 4023 | Galileo E1-B/E5b I/NAV page → `GalInav` | decoded; a two-band pair only as an alert page |
 | `GALRawCNAV` | 4024 | Galileo E6-B C/NAV page → `GalCnav` | planned |
 | `BDSRaw` | 4047 | BeiDou B1I/B3I D1/D2 → `BdsD1`/`BdsD2` | D1 decoded; D2 planned |
 | `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` | planned |

@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"math"
 	"os"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ptudor/gnss"
+	"github.com/ptudor/gnss/frame"
 	"github.com/ptudor/navlistener/internal/ingest"
 )
 
@@ -273,5 +275,66 @@ func TestSeptentrioUndecodedPagesStayReceptionOnly(t *testing.T) {
 	}
 	if caps := s.FeedStationCapabilities(d1.Recv)["p3"]; len(caps) != 2 || caps[0].Count != 1 || caps[1].Count != 1 {
 		t.Fatalf("capabilities %+v", caps)
+	}
+}
+
+// A Galileo alert page is sent as one sub-page on each band at the same epoch,
+// so a Septentrio receiver delivers it as a page built from both bands. The
+// collector records that as the alert page it is. Any other pair of the two
+// bands stays reception only. The pages are built here: no alert page has been
+// captured.
+func TestSeptentrioGalileoAlertPair(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	// pair frames an I/NAV page in the decoder's layout as a GALRawINAV block for
+	// E27 that the receiver built from both bands and verified.
+	pair := func(words []uint32) *ingest.RawFrame {
+		navBits := make([]uint32, 8)
+		copyBits := func(from, to, n int) {
+			for i := 0; i < n; i++ {
+				if words[(from+i)/32]>>(31-(from+i)%32)&1 != 0 {
+					navBits[(to+i)/32] |= 1 << (31 - (to+i)%32)
+				}
+			}
+		}
+		copyBits(0, 0, 114)     // the even part without its tail
+		copyBits(128, 114, 120) // the odd part
+		block, err := hex.DecodeString(sbfNavigationPage(4023, 70+27, 17|0x20, navBits))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := ingest.RestoreSBF(4023, block[8:], block[:8])
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Source, f.Recv = "p3", now
+		return f
+	}
+	nominal := inavWordN(1, 27, 3, nil)
+	frame.StampGalileoINAVCRC(nominal)
+	alert := inavWordN(1, 27, 3, nil)
+	alert[0] |= 1 << 30 // page bit 1: the even part's Page Type, 1 for an alert page
+	alert[4] |= 1 << 30 // page bit 129: the odd part's
+	frame.StampGalileoINAVCRC(alert)
+
+	for name, tc := range map[string]struct {
+		words []uint32
+		alert bool
+	}{"an alert page": {alert, true}, "a nominal word from two bands": {nominal, false}} {
+		t.Run(name, func(t *testing.T) {
+			s := New(1)
+			s.Apply(pair(tc.words))
+			rows := s.FeedSVs(now)
+			row, ok := rows["E27@0"]
+			if !ok || len(rows) != 1 || row.HealthCode != 0 || row.GalileoSISStatus != "" || row.IOD != nil {
+				t.Fatalf("rows: %+v", rows)
+			}
+			if got := row.GalileoAlertPage != nil && *row.GalileoAlertPage; got != tc.alert {
+				t.Fatalf("alert page served = %v, want %v: %+v", got, tc.alert, row)
+			}
+			caps := s.FeedStationCapabilities(now)["p3"]
+			if len(caps) != 1 || caps[0].Gnss != 2 || caps[0].Sig != 0 || caps[0].Count != 1 {
+				t.Fatalf("capabilities: %+v", caps)
+			}
+		})
 	}
 }
