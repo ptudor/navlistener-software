@@ -75,9 +75,9 @@ func TestSBASDetectRetainsStaleEntries(t *testing.T) {
 func TestStationLastSeen(t *testing.T) {
 	s := New(4)
 	now := time.Unix(1_700_000_000, 0)
-	s.recordCapability("stnA", gnss.GPS, 0, now.Add(-10*time.Minute))
-	s.rf["stnA"] = &rfStation{id: "stnA", lastSeen: now.Add(-2 * time.Minute)} // fresher RF wins
-	s.recordCapability("stnB", gnss.GPS, 0, now.Add(-40*time.Minute))          // long-dark, caps only
+	s.recordCapability(&ingest.RawFrame{Source: "stnA"}, gnss.GPS, 0, now.Add(-10*time.Minute))
+	s.rf["stnA"] = &rfStation{id: "stnA", lastSeen: now.Add(-2 * time.Minute)}                  // fresher RF wins
+	s.recordCapability(&ingest.RawFrame{Source: "stnB"}, gnss.GPS, 0, now.Add(-40*time.Minute)) // long-dark, caps only
 
 	// Stations that deliver only board telemetry or only receiver solutions
 	// are live stations too; the offline classifier must see their age.

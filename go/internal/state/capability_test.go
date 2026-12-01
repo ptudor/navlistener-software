@@ -37,12 +37,12 @@ func TestCapabilityFingerprint(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
 
 	// station A: GPS L1 (twice), Galileo E1-B I/NAV, Galileo E5a F/NAV
-	s.recordCapability("obsA", gnss.GPS, 0, t0)
-	s.recordCapability("obsA", gnss.GPS, 0, t0.Add(30*time.Second))
-	s.recordCapability("obsA", gnss.Galileo, 0, t0.Add(time.Second))
-	s.recordCapability("obsA", gnss.Galileo, 3, t0.Add(2*time.Second))
+	s.recordCapability(&ingest.RawFrame{Source: "obsA"}, gnss.GPS, 0, t0)
+	s.recordCapability(&ingest.RawFrame{Source: "obsA"}, gnss.GPS, 0, t0.Add(30*time.Second))
+	s.recordCapability(&ingest.RawFrame{Source: "obsA"}, gnss.Galileo, 0, t0.Add(time.Second))
+	s.recordCapability(&ingest.RawFrame{Source: "obsA"}, gnss.Galileo, 3, t0.Add(2*time.Second))
 	// station B: GLONASS L1OF only
-	s.recordCapability("obsB", gnss.GLONASS, 0, t0)
+	s.recordCapability(&ingest.RawFrame{Source: "obsB"}, gnss.GLONASS, 0, t0)
 
 	caps := s.FeedStationCapabilities(t0.Add(time.Minute))
 
@@ -80,8 +80,8 @@ func TestCapabilityReports(t *testing.T) {
 		"obsC": {{Gnss: 6, Sig: 0}}, // declared but never observed
 	})
 	// obsA produces GPS L1; obsB (no declaration) produces GLONASS.
-	s.recordCapability("obsA", gnss.GPS, 0, t0)
-	s.recordCapability("obsB", gnss.GLONASS, 0, t0.Add(time.Second))
+	s.recordCapability(&ingest.RawFrame{Source: "obsA"}, gnss.GPS, 0, t0)
+	s.recordCapability(&ingest.RawFrame{Source: "obsB"}, gnss.GLONASS, 0, t0.Add(time.Second))
 
 	reps := s.FeedCapabilityReports(t0.Add(time.Minute))
 	if len(reps) != 3 {
@@ -232,5 +232,35 @@ func TestCapabilityFingerprintIsCanonical(t *testing.T) {
 	if decl := s.FeedCapabilityReports(t0)["glo"].Declared; len(decl) != 3 ||
 		decl[0] != (CapSignal{Gnss: 2, Sig: 0}) || decl[1] != (CapSignal{Gnss: 6, Sig: 0}) || decl[2] != (CapSignal{Gnss: 6, Sig: 2}) {
 		t.Fatalf("installed declaration = %+v, want (2,0), (6,0), (6,2)", decl)
+	}
+}
+
+// TestCapabilityCountsEachFrameOnce: a feeder that reconnects sends again every
+// record past its last acknowledgement, in the same session and with the same
+// sequences. Those frames are applied again and must not be counted again.
+func TestCapabilityCountsEachFrameOnce(t *testing.T) {
+	s := New(1)
+	now := time.Now()
+	deliver := func(session string, seqs ...uint64) {
+		for _, seq := range seqs {
+			f := navFrame("obs", gnss.GPS, 0, now)
+			f.Session, f.Seq, f.HasSeq = session, seq, true
+			s.Apply(f)
+		}
+	}
+	count := func() uint64 { return s.FeedStationCapabilities(now)["obs"][0].Count }
+	deliver("boot-1", 5, 6, 7)
+	deliver("boot-1", 6, 7, 8) // reconnect: 6 and 7 again, then one new frame
+	if got := count(); got != 4 {
+		t.Fatalf("after a replay of two frames count = %d, want 4", got)
+	}
+	deliver("boot-2", 0, 1) // a restarted feeder numbers from zero in a new session
+	if got := count(); got != 6 {
+		t.Fatalf("after a new session count = %d, want 6", got)
+	}
+	s.Apply(navFrame("obs", gnss.GPS, 0, now)) // a dial frame has no sequence
+	s.Apply(navFrame("obs", gnss.GPS, 0, now))
+	if got := count(); got != 8 {
+		t.Fatalf("unsequenced frames count = %d, want 8", got)
 	}
 }

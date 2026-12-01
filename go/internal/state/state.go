@@ -1096,7 +1096,7 @@ func (s *Store) applyGPSCNAV(f *ingest.RawFrame) {
 		return
 	}
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, f.LocalRecv())
+		s.recordCapability(f, f.GnssID, f.SigID, f.LocalRecv())
 	}
 	s.foldGPSCNAV(f, m, f.LocalRecv())
 }
@@ -1125,7 +1125,7 @@ func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigation
 		}
 		s.foldGPSCNAV(&nav, m, at)
 	}
-	s.recordCapability(f.Source, page.System, page.Signal, at)
+	s.recordCapability(f, page.System, page.Signal, at)
 	s.recordSBFWitness(page, f.Source, at)
 }
 
@@ -1299,7 +1299,7 @@ func (s *Store) applySBAS(f *ingest.RawFrame) {
 	// the capability fingerprint is decoded-nav-frame evidence and durable
 	// by design; record it only once decode has actually succeeded, never before.
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
 	s.sbasMu.Lock()
@@ -1330,7 +1330,7 @@ func (s *Store) applyGPSLNAV(f *ingest.RawFrame) {
 	}
 	recv := f.LocalRecv() // collector-local clock for all staleness/expiry/disco-age math
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
 	key := Key{G: f.GnssID, Sv: f.SvID, Sig: f.SigID}
@@ -1457,7 +1457,7 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 	}
 	recv := f.LocalRecv() // regression fix
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
 	key := Key{G: f.GnssID, Sv: f.SvID, Sig: 0} // Galileo SV keyed on primary signal
@@ -1633,7 +1633,7 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
 	recv := f.LocalRecv() // regression fix
 	// record the capability fingerprint only after a structurally valid decode.
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
 	// Only the ephemeris/clock pages (1..4) assemble a nav set; almanac pages 5/6 are
@@ -1725,7 +1725,7 @@ func (s *Store) applyBeiDouD1(f *ingest.RawFrame) {
 	}
 	recv := f.LocalRecv() // regression fix
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
 	key := Key{G: f.GnssID, Sv: f.SvID, Sig: 0}
@@ -1837,7 +1837,7 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) {
 	}
 	recv := f.LocalRecv() // regression fix
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
 	key := Key{G: f.GnssID, Sv: f.SvID, Sig: f.SigID}
@@ -2081,7 +2081,7 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) {
 	//   is not.
 	recv := f.LocalRecv()
 	if f.Source != "" {
-		s.recordCapability(f.Source, f.GnssID, f.SigID, recv)
+		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
 	key := Key{G: f.GnssID, Sv: f.SvID, Sig: 0}

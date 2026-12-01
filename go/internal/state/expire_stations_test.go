@@ -31,7 +31,7 @@ func TestExpireStationsEvictsFilteredResidue(t *testing.T) {
 	s.gloAlmanac[7] = gloAlmSlot{entry: frame.GLONASSAlmanacEntry{}, lastSeen: fresh}
 
 	// A durable capability fingerprint far older than every eviction window.
-	s.recordCapability("gone", 0, 0, old.Add(-24*time.Hour))
+	s.recordCapability(&ingest.RawFrame{Source: "gone"}, 0, 0, old.Add(-24*time.Hour))
 
 	s.ExpireStations(now)
 

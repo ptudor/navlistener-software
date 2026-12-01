@@ -6,6 +6,7 @@ import (
 
 	"github.com/ptudor/gnss"
 	"github.com/ptudor/navlistener/internal/identity"
+	"github.com/ptudor/navlistener/internal/ingest"
 )
 
 // The capability fingerprint (docs/CONSTELLATIONS.md §7, docs/INTEGRITY.md §6). Each observer
@@ -38,6 +39,13 @@ type capStation struct {
 	id       string
 	lastSeen time.Time
 	sigs     map[sigKey]*capSig
+	// session and counted are the feeder session of the latest sequenced frame
+	// and the highest sequence already counted in it (sequenced false before the
+	// first). A reconnecting feeder sends again everything past its last
+	// acknowledgement; those frames refresh recency and are still one frame each.
+	session   string
+	counted   uint64
+	sequenced bool
 }
 
 // recordCapability folds one decoded navigation frame or receiver-verified SBF
@@ -49,14 +57,27 @@ type capStation struct {
 // publication grants use, so the Galileo E1-B pages a real receiver tags as sigId 1
 // are evidence for the "2:0" capability the operator declares — not an undeclared
 // (2,1) that would confirm a false capability_impossible and leave 2:0 missing forever.
-func (s *Store) recordCapability(source string, g gnss.GNSSID, sig int, recv time.Time) {
+//
+// count is the number of distinct frames. A push feeder numbers its records and
+// replays the unacknowledged ones on every reconnect (ingest.RawFrame.Seq), so a
+// sequence at or below the highest one counted in the same session is a frame
+// already counted. Dial frames carry no sequence and always count.
+func (s *Store) recordCapability(f *ingest.RawFrame, g gnss.GNSSID, sig int, recv time.Time) {
 	sig = identity.CanonicalSigID(int(g), sig)
 	s.capMu.Lock()
 	defer s.capMu.Unlock()
-	st := s.caps[source]
+	st := s.caps[f.Source]
 	if st == nil {
-		st = &capStation{id: source, sigs: map[sigKey]*capSig{}}
-		s.caps[source] = st
+		st = &capStation{id: f.Source, sigs: map[sigKey]*capSig{}}
+		s.caps[f.Source] = st
+	}
+	replayed := false
+	if f.HasSeq {
+		if st.sequenced && st.session == f.Session && f.Seq <= st.counted {
+			replayed = true
+		} else {
+			st.session, st.counted, st.sequenced = f.Session, f.Seq, true
+		}
 	}
 	if recv.After(st.lastSeen) {
 		st.lastSeen = recv
@@ -70,7 +91,9 @@ func (s *Store) recordCapability(source string, g gnss.GNSSID, sig int, recv tim
 	if recv.After(c.lastSeen) {
 		c.lastSeen = recv
 	}
-	c.count++
+	if !replayed {
+		c.count++
+	}
 }
 
 // CapSignal is one (gnssId, sigId) a station is declared capable of producing — the tudorgps
