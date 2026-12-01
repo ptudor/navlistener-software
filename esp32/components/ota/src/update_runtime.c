@@ -168,14 +168,29 @@ static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t
     return err;
 }
 static const nvf_tuf_io_t io={.fetch=fetch,.sha256=sha256,.public_key=public_key,.verify=verify,.save=save_trust};
+static void forget_staged(void) {
+    memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;
+}
+// Recording a failure never changes the update mode. A storage error raised during a check or
+// a download is an allocation that failed under memory pressure and is retried like any other;
+// only an update record that cannot be written (persist) and boot data that cannot be written
+// (install) leave automatic attempts off, because those need the flash looked at.
 static void failure(unsigned error,bool retry) {
     record.status.error=error;record.status.error_time=clock_now();
     if(record.status.staged.sequence)record.status.state=UP_STAGED;
     else record.status.state=UP_FAILED;
     if(retry)record.status.next_check=nvf_update_retry(clock_now(),record.status.retry++,esp_random());
-    if(error/1000==5)record.status.mode=UP_MANUAL;
     journal_event(JOURNAL_OTA_FAILED,error);persist();
     ESP_LOGW(TAG,"%s",nvf_update_error_name(error));
+}
+// What a failed download says about its cause. Only bytes that arrived and were wrong are an
+// artifact fault. A flash or boot-data error is storage, and a refused, slow, interrupted or
+// abandoned transfer is the network.
+static unsigned stage_error(esp_err_t err) {
+    if(err==ESP_ERR_INVALID_CRC || err==ESP_ERR_INVALID_VERSION || err==ESP_ERR_OTA_VALIDATE_FAILED)return UP_ARTIFACT;
+    if(err==ESP_ERR_NO_MEM || (err>=ESP_ERR_FLASH_BASE && err<ESP_ERR_FLASH_BASE+0x100) ||
+       (err>ESP_ERR_OTA_BASE && err<ESP_ERR_OTA_BASE+0x100))return UP_STORAGE;
+    return UP_NETWORK;
 }
 static bool check(void) {
     if(!hooks.online || !hooks.online()){failure(UP_NETWORK,true);return false;}
@@ -222,11 +237,14 @@ static bool progress(size_t received,size_t total,void *context) {
     size_t used,capacity;bool psram;
     spool_memory_stats(&used,&capacity,&psram);
     int64_t deadline=esp_timer_get_time()+30000000;
-    while(capacity && used>capacity*3/4) {
+    // Waiting lets a collector session drain the spool. Without one the spool stays full
+    // however long the transfer waits, and a release that lost its collector session is
+    // replaced by exactly this download, so the transfer goes on.
+    while(capacity && used>capacity*3/4 && hooks.durable_link && hooks.durable_link()) {
         if(is_cancelled() || esp_timer_get_time()>=deadline)return false;
         vTaskDelay(pdMS_TO_TICKS(100));spool_memory_stats(&used,&capacity,&psram);
     }
-    vTaskDelay(1);return true;
+    vTaskDelay(1);return !is_cancelled();
 }
 static bool partition_hash(const esp_partition_t *slot,size_t length,uint8_t out[32]) {
     uint8_t buffer[1024];mbedtls_sha256_context hash;mbedtls_sha256_init(&hash);
@@ -272,7 +290,7 @@ static bool stage(uint64_t sequence) {
     if(!persist())return false;
     esp_err_t err=nvf_ota_stage(&request,progress,NULL);
     if(is_cancelled()){record.status.state=UP_IDLE;record.status.received=0;persist();return false;}
-    if(err!=ESP_OK){record.status.retry=attempt;failure(err==ESP_ERR_TIMEOUT?UP_NETWORK:UP_ARTIFACT,true);return false;}
+    if(err!=ESP_OK){record.status.retry=attempt;failure(stage_error(err),true);return false;}
     const esp_partition_t *slot=esp_ota_get_next_update_partition(NULL);
     if(!slot || !verify_boot_signature(slot,release)){failure(UP_ARTIFACT,false);return false;}
     record.status.staged=*release;record.staged_address=slot->address;record.status.state=UP_STAGED;
@@ -280,6 +298,9 @@ static bool stage(uint64_t sequence) {
 }
 static bool install(uint64_t sequence,bool discard,bool automatic) {
     if(!record.status.staged.sequence || (sequence && sequence!=record.status.staged.sequence)){failure(UP_INELIGIBLE,false);return false;}
+    // A staged release the running application has since caught up with (a newer build
+    // flashed over USB, say) is never installed: that would be a downgrade.
+    if(record.status.staged.sequence<=record.status.running){forget_staged();failure(UP_INELIGIBLE,false);return false;}
     nvf_update_release_t saved=record.status.staged;
     // An automatic retry held by a safety gate re-uses the persisted verdict while no check is
     // due and the staged release is still the channel's verified choice; the partition
@@ -289,7 +310,10 @@ static bool install(uint64_t sequence,bool discard,bool automatic) {
     if(fresh && (!record.status.staged.sequence || record.status.available.sequence!=saved.sequence)){failure(UP_INELIGIBLE,false);return false;}
     if(is_cancelled())return false;
     const esp_partition_t *slot=esp_ota_get_next_update_partition(NULL);
-    if(!slot || slot->address!=record.staged_address || !verify_boot_signature(slot,&saved)){failure(UP_ARTIFACT,false);return false;}
+    // The slot no longer holds the verified image (a direct service image was written over
+    // it, or the flash changed): forget the record, so the retry downloads the release again
+    // and does not find it staged and fail here for good.
+    if(!slot || slot->address!=record.staged_address || !verify_boot_signature(slot,&saved)){forget_staged();failure(UP_ARTIFACT,true);return false;}
     record.status.state=UP_WAITING_SAFE;publish();
     if(!discard && (!hooks.durable_link || !hooks.durable_link())){failure(UP_DURABILITY,false);record.status.state=UP_WAITING_SAFE;persist();return false;}
     uint64_t final=0;size_t depth=0;spool_stats(NULL,NULL,&depth);
@@ -312,7 +336,13 @@ static bool install(uint64_t sequence,bool discard,bool automatic) {
     if(is_cancelled()){hooks.resume();return false;}
     record.status.state=UP_REBOOT_PENDING;record.command_pending=false;
     if(!persist()){hooks.resume();return false;}
-    if(esp_ota_set_boot_partition(slot)!=ESP_OK){hooks.resume();failure(UP_STORAGE,false);return false;}
+    esp_err_t selected=esp_ota_set_boot_partition(slot);
+    if(selected!=ESP_OK) {
+        hooks.resume();
+        // The image verified a moment ago, so any other refusal is the boot data itself.
+        if(selected!=ESP_ERR_OTA_VALIDATE_FAILED)record.status.mode=UP_MANUAL;
+        failure(selected==ESP_ERR_OTA_VALIDATE_FAILED?UP_ARTIFACT:UP_STORAGE,false);return false;
+    }
     ESP_LOGW(TAG,"installing release %llu; explicitly discarded records=%lu",(unsigned long long)saved.sequence,(unsigned long)record.status.discarded);
     vTaskDelay(pdMS_TO_TICKS(250));esp_restart();return true;
 }
@@ -375,7 +405,9 @@ static void worker(void *unused) {
             record.status.state=UP_CONFIRMED;record.status.running=NVF_BUILD_NUMBER;record.status.staged.sequence=0;record.staged_address=0;persist();
         }
         if(!atomic_load(&confirmed) || !hooks.online || !hooks.online() || record.status.mode==UP_MANUAL || clock_now()<1704067200)continue;
-        if(!record.status.next_check){record.status.next_check=clock_now()+300+esp_random()%1501;persist();}
+        // A slot beyond the schedule's horizon was written under a different clock; left alone
+        // it would hold every automatic check until that date.
+        if(!record.status.next_check || !nvf_update_schedule_plausible(record.status.next_check,clock_now())){record.status.next_check=clock_now()+300+esp_random()%1501;persist();}
         if(clock_now()>=record.status.next_check && nvf_update_claim()) {
             operation_epoch=atomic_load(&cancel_epoch);
             stage(0);

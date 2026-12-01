@@ -40,6 +40,9 @@ uint64_t nvf_update_settle(uint64_t next_check,uint64_t now,const uint8_t board_
     uint64_t weekly=nvf_update_weekly(now,board_uid,channel,jitter,io);
     return weekly>now?weekly:nvf_update_retry(now,0,jitter);
 }
+bool nvf_update_schedule_plausible(uint64_t next_check,uint64_t now) {
+    return next_check<=now || next_check-now<=NVF_UPDATE_SCHEDULE_HORIZON_S;
+}
 uint64_t nvf_update_install_retry(uint64_t now,unsigned attempts,uint32_t random) {
     return attempts==0?now+300:nvf_update_retry(now,attempts-1,random);
 }

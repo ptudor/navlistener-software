@@ -5,7 +5,8 @@
 #define UJ_MAX_BYTES 12288u
 
 // Bounded JSON for authenticated metadata. Integers retain all 64 bits; duplicate
-// keys, floats, invalid UTF-8, embedded NULs and excessive nesting are rejected.
+// keys, floats, invalid UTF-8, embedded NULs, excessive nesting and objects of more
+// than 128 members are rejected.
 typedef enum { UJ_OBJECT, UJ_ARRAY, UJ_STRING, UJ_UINT, UJ_BOOL, UJ_NULL } uj_kind;
 typedef struct { uj_kind kind; unsigned first, next; const char *text; uint64_t number; } uj_node;
 typedef struct { uj_node *nodes; char *strings; unsigned used, limit; size_t stored; } uj_doc;

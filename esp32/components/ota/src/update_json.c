@@ -5,6 +5,10 @@
 #include <stdio.h>
 
 #define UJ_MAX_NODES 2048u
+// The canonical writer sorts an object's members, so the parser refuses a larger
+// object as malformed. Unsigned input must not be able to reach the writer's own
+// bound, whose failure reads as a resource fault and not as bad metadata.
+#define UJ_MAX_MEMBERS 128u
 typedef struct { uj_doc *d; const unsigned char *p, *end; unsigned depth; } parser;
 static void spaces(parser *p) { while (p->p < p->end && strchr(" \t\r\n", *p->p)) p->p++; }
 static int hex(unsigned char c) {
@@ -70,10 +74,11 @@ static unsigned value(parser *p) {
     unsigned char c=*p->p;
     if(c=='{' || c=='[') {
         node->kind=c=='{'?UJ_OBJECT:UJ_ARRAY; p->p++;p->depth++;
-        unsigned last=0; spaces(p);
+        unsigned last=0,members=0; spaces(p);
         unsigned char close=c=='{'?'}':']';
         if(p->p<p->end && *p->p==close){p->p++;p->depth--;return id;}
         do {
+            if(node->kind==UJ_OBJECT && ++members>UJ_MAX_MEMBERS)return 0;
             unsigned child=value(p); if(!child)return 0;
             if(node->kind==UJ_OBJECT) {
                 uj_node *key=&p->d->nodes[child];
@@ -149,7 +154,7 @@ static bool emit(const uj_doc *d,const uj_node *n,writer *w) {
     // array at every nesting level can exhaust the embedded task's stack.
     const uj_node **keys=NULL;unsigned count=0;
     if(n->kind==UJ_OBJECT) {
-        for(unsigned i=n->first;i;i=d->nodes[d->nodes[i].next].next)if(++count>128)return false;
+        for(unsigned i=n->first;i;i=d->nodes[d->nodes[i].next].next)if(++count>UJ_MAX_MEMBERS)return false;
         keys=nvf_update_alloc((count?count:1)*sizeof *keys);if(!keys)return false;
         unsigned j=0;for(unsigned i=n->first;i;i=d->nodes[d->nodes[i].next].next)keys[j++]=&d->nodes[i];
         qsort(keys,count,sizeof keys[0],compare);

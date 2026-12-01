@@ -139,6 +139,16 @@ class RepositoryTests(unittest.TestCase):
         self.repo.files[path] = encoded(value)
         self.client(2002)
 
+    def test_oversized_unsigned_metadata_is_malformed_not_a_storage_fault(self):
+        # Anyone who can answer for the origin can send this. A storage fault (5001)
+        # would stop the device checking; malformed metadata (2001) is retried.
+        path = "metadata/timestamp.json"
+        value = json.loads(self.repo.files[path])
+        for members in (128, 129):
+            value["signed"]["meta"] = {f"{index}.json": {"version": 1} for index in range(members)}
+            self.repo.files[path] = encoded(value)
+            self.assertIn("refresh=%d" % (2002 if members == 128 else 2001), self.client(2002 if members == 128 else 2001))
+
     def test_duplicate_root_signatures_cannot_meet_threshold(self):
         path = "metadata/1.root.json"
         value = json.loads(self.repo.files[path])

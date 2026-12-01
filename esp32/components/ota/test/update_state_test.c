@@ -3,6 +3,7 @@
 #include "ota_policy.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void fixture(const char *name,uint8_t *out,size_t size) {
@@ -15,6 +16,16 @@ static bool hash(const void *data,size_t size,uint8_t out[32]) {
 }
 static bool parse(const char *method,const char *path,const char *body) {
     nvf_update_api_request_t request;return nvf_update_api_parse(method,path,body,strlen(body),&request);
+}
+// {"k0":0,...}: whether an object of this many members parses and can be written canonically.
+static bool object_of(unsigned members) {
+    char text[4096];size_t used=0;text[used++]='{';
+    for(unsigned i=0;i<members;i++)used+=(size_t)snprintf(text+used,sizeof text-used,"%s\"k%u\":%u",i?",":"",i,i);
+    text[used++]='}';
+    uj_doc doc;if(!uj_parse(&doc,text,used))return false;
+    size_t length=0;char *canonical=uj_canonical(&doc,uj_root(&doc),&length);
+    assert(canonical && length==used); // every document the parser accepts has a canonical form
+    free(canonical);uj_free(&doc);return true;
 }
 int main(void) {
     uint8_t control[36],expected[140],actual[140];fixture("update-control-v1",control,36);fixture("update-status-v1",expected,140);
@@ -60,6 +71,17 @@ int main(void) {
     assert(nvf_update_install_retry(now,0,0)==now+300 && nvf_update_install_retry(now,1,0)==now+3600);
     assert(nvf_update_install_retry(now,2,0)==now+21600 && nvf_update_install_retry(now,9,0)==now+86400);
     for(unsigned attempts=1;attempts<12;attempts++)assert(nvf_update_install_retry(now,attempts,0xffffffff)>=now+3600 && nvf_update_install_retry(now,attempts,0xffffffff)<=now+604800);
+    // Every schedule this component computes lies inside the horizon, with the largest jitter;
+    // one written under a clock ten years ahead does not, and would otherwise hold all checks.
+    assert(nvf_update_schedule_plausible(nvf_update_weekly(now,eui,1,0xffffffff,&io),now));
+    for(unsigned attempt=0;attempt<4;attempt++)assert(nvf_update_schedule_plausible(nvf_update_retry(now,attempt,0xffffffff),now));
+    assert(nvf_update_schedule_plausible(0,now) && nvf_update_schedule_plausible(now-86400,now));
+    assert(nvf_update_schedule_plausible(now+NVF_UPDATE_SCHEDULE_HORIZON_S,now));
+    assert(!nvf_update_schedule_plausible(now+NVF_UPDATE_SCHEDULE_HORIZON_S+1,now));
+    assert(!nvf_update_schedule_plausible(nvf_update_retry(now+315360000,0,0),now));
+    // The parser, not the canonical writer, bounds an object's members: metadata nobody
+    // signed must read as malformed, never as a resource fault.
+    assert(object_of(1) && object_of(128) && !object_of(129) && !object_of(300));
     // An automatic install trusts the persisted check only while it is current.
     nvf_update_status_t current={.last_check=now,.next_check=now+1000,.staged={.sequence=31,.generation=7},.available={.sequence=31,.generation=7}};
     memset(current.staged.hash,0x5a,32);memset(current.available.hash,0x5a,32);

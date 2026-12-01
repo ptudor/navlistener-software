@@ -266,9 +266,13 @@ records the staged release but does **not** call `esp_ota_set_boot_partition()`.
 The current application continues running normally.
 
 Collection remains the primary workload. The updater yields between flash
-writes and pauses network reads whenever spool pressure crosses a tested
-high-water mark; it records the stall and resumes only after pressure falls.
-Download policy must never turn receiver loss into an update side effect.
+writes and, while a collector session is draining the spool, pauses network
+reads whenever spool pressure crosses a tested high-water mark. It waits up to
+30 seconds for the pressure to fall and abandons the attempt if it does not.
+Without a collector session the spool cannot drain however long the transfer
+waits, so the transfer continues: a release that lost its collector session is
+replaced by this very download. Download policy must never turn receiver loss
+into an update side effect.
 
 A resumed download starts again from byte zero. With a 4 MiB limit this is simpler
 and safer than persisting partial-block state, and it avoids trusting range
@@ -936,13 +940,21 @@ code, and are never reused. CLI and app strings use stable names such as
 | Network | DNS, TLS, timeout, offline | Keep current state and retry with backoff |
 | Metadata | bad signature, replay, malformed, expired | Reject, journal, and retry only after new metadata |
 | Eligibility | wrong board, old updater, rollout excluded | Do not download; report exact reason |
-| Artifact | size, hash, image marker, Secure Boot signature | Erase staged slot and retain current app |
-| Storage | OTA write, NVS state, insufficient partition | Stop automatic attempts until conditions change |
+| Artifact | size, hash, image marker, Secure Boot signature | Forget the staged release, retain the current app and download again on the retry ladder |
+| Storage | OTA write, NVS state, insufficient partition, memory exhausted during a check | Retry with backoff. Only an update record or boot data that cannot be written stops automatic attempts and returns the device to Manual |
 | Safety | spool not drained, collector unavailable | Resume collection and wait |
 | Trial | crash, watchdog, health failure | Bootloader rollback and report restored version |
 
 An error never collapses to only “update failed.” The CLI and app show the stage,
 stable code, occurrence time, retry time, and one useful next action.
+
+Nothing the origin sends can change a device's update mode. Metadata is bounded
+before any signature is checked (12 KiB, 16 levels, 128 members to an object,
+512-byte strings), and a document outside those bounds is malformed metadata,
+never a storage fault. A failed download reports the network unless bytes that
+arrived were wrong. The next check is never more than eight days away: a slot
+further out was written under a different clock and is replaced, so one check
+that failed while the clock read years ahead cannot hold checks until then.
 
 ## Withdrawal and downgrade
 

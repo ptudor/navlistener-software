@@ -33,6 +33,12 @@ uint64_t nvf_update_retry(uint64_t now,unsigned attempt,uint32_t random);
 // overdue one moves to the weekly slot (the first retry step when the clock cannot place
 // one). Always after now, so the worker never re-checks at its loop rate.
 uint64_t nvf_update_settle(uint64_t next_check,uint64_t now,const uint8_t board_uid[NVF_BOARD_UID_SIZE],unsigned channel,uint32_t jitter,const nvf_tuf_io_t *);
+// The longest any schedule above looks ahead is a weekly slot and its jitter. A persisted
+// next_check beyond this horizon was computed under another clock (a wrong network time, a
+// simulated or spoofed GNSS time that later corrected) and would hold every automatic check
+// until that date, so the worker replaces it.
+#define NVF_UPDATE_SCHEDULE_HORIZON_S (8ULL*86400)
+bool nvf_update_schedule_plausible(uint64_t next_check,uint64_t now);
 // When automatic installation retries after a safety gate held it: 5 minutes after the first
 // attempt, then the retry ladder (1 h, 6 h, 24 h) for every later one.
 uint64_t nvf_update_install_retry(uint64_t now,unsigned attempts,uint32_t random);
