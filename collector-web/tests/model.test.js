@@ -63,28 +63,41 @@ test('additional L5 alerts and missing evidence remain flagged', () => {
   ]) {
     assert.equal(signalHealth({ ...l5Flag, ...change }).kind, 'flagged', JSON.stringify(change))
   }
-  assert.equal(signalHealth({ gnssid: 0, sigid: 6, health_code: 0 }).kind, 'unknown')
+  assert.equal(signalHealth({ gnssid: 0, sigid: 6, health_code: 0 }).kind, 'receptiononly')
   assert.equal(signalHealth({ ...l5Flag, health_code: 1, health_subcode: 0, health_issue_level: 0 }).kind, 'ok')
 })
 
-test('verified Galileo E5 reception without decoded health has its own condition', () => {
-  for (const sigid of [3, 5]) {
-    const signal = Object.freeze({ gnssid: 2, svid: 21, sigid, health_code: 0, last_seen_s: 7 })
+test('a received signal without decoded health is reception only in every constellation', () => {
+  for (const [gnssid, sigid] of [
+    [0, 0], [0, 4], [2, 0], [2, 3], [2, 5], [3, 0], [3, 2], [3, 4], [3, 8], [5, 0], [6, 0], [6, 2],
+  ]) {
+    const signal = Object.freeze({ gnssid, svid: 21, sigid, health_code: 0, health_issue_level: 0, health_subcode: 0, last_seen_s: 7 })
     const presented = signalHealth(signal)
-    assert.equal(presented.name, 'Reception only')
-    assert.equal(presented.kind, 'receptiononly')
-    assert.equal(presented.galileoE5Exception, true)
-    assert.equal(health([signal]).name, 'Unknown')
+    assert.equal(presented.name, 'Reception only', `${gnssid}:${sigid}`)
+    assert.equal(presented.kind, 'receptiononly', `${gnssid}:${sigid}`)
+    assert.equal(presented.tone, '', `${gnssid}:${sigid}`)
+    assert.equal(presented.receptionOnly, true, `${gnssid}:${sigid}`)
+    assert.equal(health([signal]).name, 'Not decoded')
     assert.equal(signal.health_code, 0)
   }
 })
 
-test('Galileo E5 exception never hides decoded health or additional flags', () => {
-  assert.equal(signalHealth({ gnssid: 2, sigid: 0, health_code: 0 }).kind, 'unknown')
-  assert.equal(signalHealth({ gnssid: 2, sigid: 3, health_code: 1 }).kind, 'ok')
-  assert.equal(signalHealth({ gnssid: 2, sigid: 5, health_code: 2 }).kind, 'flagged')
-  assert.equal(signalHealth({ gnssid: 2, sigid: 5, health_code: 0, alert: true }).kind, 'flagged')
-  assert.equal(signalHealth({ gnssid: 2, sigid: 5, health_code: 0 }, undefined, { phase: 'decoded' }).kind, 'unknown')
+test('reception only never hides decoded health or additional flags', () => {
+  for (const [signal, kind] of [
+    [{ gnssid: 2, sigid: 3, health_code: 1 }, 'ok'],
+    [{ gnssid: 2, sigid: 5, health_code: 2 }, 'flagged'],
+    [{ gnssid: 2, sigid: 5, health_code: 0, alert: true }, 'flagged'],
+    [{ gnssid: 2, sigid: 0, health_code: 0, galileo_alert_page: true }, 'flagged'],
+    [{ gnssid: 3, sigid: 0, health_code: 1 }, 'ok'],
+    [{ gnssid: 3, sigid: 8, health_code: 3 }, 'flagged'],
+    [{ gnssid: 3, sigid: 4, health_code: 0, health_issue_level: 1 }, 'flagged'],
+    [{ gnssid: 6, sigid: 0, health_code: 2 }, 'flagged'],
+    [{ gnssid: 6, sigid: 2, health_code: 0, wn_mismatch: true, alert: true }, 'flagged'],
+  ]) {
+    const presented = signalHealth(signal)
+    assert.equal(presented.kind, kind, JSON.stringify(signal))
+    assert.equal(presented.receptionOnly, false, JSON.stringify(signal))
+  }
 })
 
 test('Galileo SIS states retain their exact operational meaning and precedence', () => {
@@ -123,13 +136,24 @@ test('mixed signal filters distinguish L5 context from other flags without hidin
   assert.deepEqual(flagged.healthKinds, ['flagged', 'preoperational'])
 })
 
-test('satellite filters retain Galileo E5 reception-only beside decoded health', () => {
-  const [satellite] = groupSatellites({ svs: {
+test('satellite filters retain reception-only signals beside decoded health', () => {
+  const satellites = groupSatellites({ svs: {
     e1: { gnssid: 2, svid: 21, sigid: 0, health_code: 1 },
     e5a: { gnssid: 2, svid: 21, sigid: 3, health_code: 0 },
     e5b: { gnssid: 2, svid: 21, sigid: 5, health_code: 0 },
+    b1i: { gnssid: 3, svid: 19, sigid: 0, health_code: 1 },
+    b3i: { gnssid: 3, svid: 19, sigid: 4, health_code: 0 },
+    b2a: { gnssid: 3, svid: 19, sigid: 8, health_code: 0 },
+    heardOnly: { gnssid: 3, svid: 36, sigid: 0, health_code: 0 },
+    l1of: { gnssid: 6, svid: 5, sigid: 0, health_code: 1 },
+    l2of: { gnssid: 6, svid: 5, sigid: 2, health_code: 0 },
   } })
-  assert.deepEqual(satellite.healthKinds, ['ok', 'receptiononly'])
+  assert.deepEqual(satellites.map(({ name, healthKinds }) => [name, healthKinds]), [
+    ['Galileo 21', ['ok', 'receptiononly']],
+    ['BeiDou 19', ['ok', 'receptiononly']],
+    ['BeiDou 36', ['receptiononly']],
+    ['GLONASS 5', ['ok', 'receptiononly']],
+  ])
 })
 
 test('satellite filters retain Galileo extended operations as its own condition', () => {

@@ -21,9 +21,18 @@ Galileo uses the collector's derived SIS status, not SHS alone. Dummy navigation
 SHS, DVS and SISA are presented with their defined precedence: Healthy,
 Marginal, Extended Operations Mode, Unhealthy or an inconsistent broadcast
 combination. EOM has its own category because it is a usable reduced-accuracy
-operating state, not an unhealthy signal. An E5a/E5b row with verified reception
-but incomplete SHS/DVS/SISA evidence remains `Reception only` rather than an
-unexplained `Unknown`. `GALILEO_E5_RECEPTION_STATUS` records that fallback.
+operating state, not an unhealthy signal.
+
+A signal the collector has received but whose broadcast health it has not
+decoded is presented as `Reception only`, in every constellation, with a note
+explaining the term. The collector serves `health_code=0` for such a row: a
+signal with no decoder here (BeiDou B3I), a page from a receiver whose pages
+are not yet decoded centrally, a GLONASS L2OF row whose string is decoded into
+the satellite's L1OF row, or a Galileo E5a/E5b row with incomplete SHS/DVS/SISA
+evidence. The details show the raw report as `Not decoded` and the API is
+unchanged. It is the collector's limit, not a flag on the satellite, so it has a
+neutral tone and no summary count. A decoded health value or an additional flag
+always takes precedence.
 
 OSNMA is displayed only as protocol-data observation on Galileo E1-B. The
 collector does not yet verify the TESLA root, chain keys or navigation-data tags,

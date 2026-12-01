@@ -36,7 +36,7 @@ export function health(signals) {
   if (signals.some((signal) => signal.health_code === 2 || signal.health_issue_level === 2)) return { name: 'Not OK', tone: 'error', kind: 'flagged' }
   if (signals.some((signal) => signal.health_issue_level === 1 || signal.alert === true)) return { name: 'Warning', tone: 'warning', kind: 'flagged' }
   if (signals.every((signal) => signal.health_code === 1)) return { name: 'OK', tone: 'ok', kind: 'ok' }
-  return { name: signals.some((signal) => signal.health_code === 1) ? 'Partly known' : 'Unknown', tone: '', kind: 'unknown' }
+  return { name: signals.some((signal) => signal.health_code === 1) ? 'Partly known' : 'Not decoded', tone: '', kind: 'unknown' }
 }
 
 // Presentation policy, independent of the decoded broadcast health. Review this
@@ -46,15 +46,6 @@ export const GPS_L5_SERVICE_STATUS = Object.freeze({
   phase: 'pre-operational',
   reviewed: '2026-10-14',
   source: 'https://www.gps.gov/civil-navigation-cnav-message',
-})
-
-// Presentation policy for verified Galileo E5 reception whose signal-specific
-// broadcast health has not been decoded into this row. Retire this exception as
-// each E5 ingest path gains complete health decoding; health_code remains the
-// raw contract and is never rewritten here.
-export const GALILEO_E5_RECEPTION_STATUS = Object.freeze({
-  phase: 'reception-only',
-  reviewed: '2026-12-01',
 })
 
 function galileoSISHealth(signal) {
@@ -83,7 +74,7 @@ function galileoSISHealth(signal) {
   }
 }
 
-export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS, galileoE5Status = GALILEO_E5_RECEPTION_STATUS) {
+export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
   const broadcast = health([signal])
   const preOperational = l5ServiceStatus.phase === 'pre-operational'
     && signal.gnssid === 0 && [6, 7].includes(signal.sigid)
@@ -93,27 +84,30 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS, ga
     && signal.health_code === 3 && signal.health_subcode === 1 && signal.health_issue_level === 2
     && signal.alert === false && signal.wn_mismatch !== true
     && signal.acc_index !== 15 && signal.acc_index !== -16
-  if (expectedFlag) return { name: 'Pre-operational', tone: 'warning', kind: 'preoperational', preOperational, galileoE5Exception: false }
+  if (expectedFlag) return { name: 'Pre-operational', tone: 'warning', kind: 'preoperational', preOperational, receptionOnly: false }
 
   if (signal.gnssid === 2) {
     const sis = galileoSISHealth(signal)
-    if (sis?.tone === 'error') return { ...sis, preOperational, galileoE5Exception: false }
+    if (sis?.tone === 'error') return { ...sis, preOperational, receptionOnly: false }
     if (signal.wn_mismatch === true) {
-      return { name: 'Warning', tone: 'warning', kind: 'flagged', preOperational, galileoE5Exception: false, galileoSISStatus: sis?.galileoSISStatus }
+      return { name: 'Warning', tone: 'warning', kind: 'flagged', preOperational, receptionOnly: false, galileoSISStatus: sis?.galileoSISStatus }
     }
     if (signal.galileo_alert_page === true) {
-      return { name: 'Alert page observed', tone: 'warning', kind: 'flagged', preOperational, galileoE5Exception: false, galileoAlertPage: true, galileoSISStatus: sis?.galileoSISStatus }
+      return { name: 'Alert page observed', tone: 'warning', kind: 'flagged', preOperational, receptionOnly: false, galileoAlertPage: true, galileoSISStatus: sis?.galileoSISStatus }
     }
-    if (sis) return { ...sis, preOperational, galileoE5Exception: false }
+    if (sis) return { ...sis, preOperational, receptionOnly: false }
   }
 
-  const galileoE5Exception = galileoE5Status.phase === 'reception-only'
-    && signal.gnssid === 2 && [3, 5].includes(signal.sigid)
-    && signal.health_code === 0
-  if (galileoE5Exception && broadcast.kind === 'unknown') {
-    return { name: 'Reception only', tone: 'warning', kind: 'receptiononly', preOperational, galileoE5Exception }
+  // The collector serves health_code 0 for a signal it has received but whose
+  // broadcast health it has not decoded: a signal with no decoder here, a page
+  // from a receiver whose pages are not decoded, or a health word still to
+  // arrive. Reception is all such a row establishes, so it is named for that.
+  // It is no claim about the satellite and takes no warning tone; health_code
+  // remains the raw contract and is never rewritten here.
+  if (broadcast.kind === 'unknown') {
+    return { name: 'Reception only', tone: '', kind: 'receptiononly', preOperational, receptionOnly: true }
   }
-  return { ...broadcast, preOperational, galileoE5Exception }
+  return { ...broadcast, preOperational, receptionOnly: false }
 }
 
 // The u-blox signal identifiers the feed serves beside each constellation's
