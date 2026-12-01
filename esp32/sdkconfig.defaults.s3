@@ -52,14 +52,16 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
 # Hardware edge timestamps must remain serviceable during NVS/OTA flash writes.
 CONFIG_MCPWM_ISR_CACHE_SAFE=y
 
-# N16R8 has 8 MiB octal PSRAM. Normal allocations and task stacks stay in
-# internal RAM; the spool explicitly requests external memory. Missing PSRAM
-# remains bootable using the smaller internal spool budget.
+# N16R8 has 8 MiB octal PSRAM. Put eligible Wi-Fi and lwIP allocations in
+# PSRAM so TCP can queue packets without exhausting the internal heap that
+# Wi-Fi DMA and hardware AES need. The network allocators fall back to
+# internal RAM when PSRAM is absent. Task stacks stay internal.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_40M=y
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_NVF_SPOOL_PSRAM=y
 
 # Put large TLS allocations in PSRAM when available. Small crypto allocations
