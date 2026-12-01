@@ -168,9 +168,10 @@ collector counts with the other integrity failures. Data bits are still extracte
 from bits 29..6, so a raw-signal source would additionally need its D30*-complemented data
 bits inverted before extraction — not done today, since no such source exists.
 `StampGPSLNAVParity` writes the normalised parity into a fixture's words, as
-`StampGalileoINAVCRC` does for I/NAV pages. (Septentrio's SBF GPSRawCA documents normalised
-delivery as well; that remains speculative — we own no Septentrio hardware and no SBF
-capture has been run.)
+`StampGalileoINAVCRC` does for I/NAV pages. Septentrio's SBF GPSRawCA documents the same
+normalised delivery, and a mosaic-G5 capture bears it out: each of its 52 verified
+subframes is the u-blox words of the same broadcast bit for bit
+(`go/internal/ingest/testdata`).
 
 Every format now verifies its own bit-level check: CRC-24Q, BCH, GLONASS Hamming, or the LNAV
 parity above — which matters doubly because push-path frames arrive from remote feeders, not

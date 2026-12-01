@@ -1,5 +1,27 @@
 # Unreleased
 
+- A Septentrio receiver's navigation pages are decoded centrally. Until now the collector
+  kept them raw and counted them as reception, apart from GPS and QZSS L2C and L5, so a
+  satellite heard only by a Septentrio station had no health, orbit or clock in the feed.
+  Each verified page is now rebuilt as the frame a u-blox receiver delivers for the same
+  broadcast and goes through the same decoder: GPS and QZSS L1 C/A, GLONASS L1OF and L2OF,
+  Galileo E1 and E5a with the E5b status subset, BeiDou B1I and B2a. A page must pass the
+  collector's own parity or CRC and identity checks, and one that fails gives nothing. On
+  three minutes of a mosaic-G5 P3's output every one of 966 verified pages passes, and the
+  598 that a u-blox receiver also delivered are the same messages bit for bit. Not decoded:
+  an I/NAV page built from both bands, a BeiDou GEO's D2 message, B2I, QZSS L1 C/B and SBAS.
+  No QZSS satellite was in that capture (`docs/CONSTELLATIONS.md §2.2`).
+- BeiDou B3I D1 is decoded from both receiver families, on its own `C##@4` row. Its subframes
+  1 to 3 are the B1I subframes bit for bit in the same capture, and its clock takes no group
+  delay because the broadcast clock is referenced to B3I. The almanac is still taken from B1I
+  only. A u-blox receiver's B3I D2 frames stay reception only and are now counted under
+  `bds_d2_deferred`; the `bds_b3i_deferred` label is gone.
+- A GLONASS `R##@2` row serves the satellite's health once an L2OF string has carried the
+  health words. The strings were already decoded into the `R##@0` entry; the L2OF row still
+  carries no orbit and is not detector input.
+- Upgrade note: a dial `[[ingest]]` source of type `sbf` no longer takes `capture_only`,
+  because its navigation pages are decoded into live state. Remove the key; `-check-config`
+  rejects it. `rtcm` and `ntrip` sources still require it.
 - A NEO observer reports a jamming state. The NEO-M9N's jamming and interference monitor is
   off by default, and MON-RF then says `unknown`, as every NEO did. The firmware now sets
   `CFG-ITFM-ANTSETTING` to an active antenna and `CFG-ITFM-ENABLE` in the receiver's RAM,

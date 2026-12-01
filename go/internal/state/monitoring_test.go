@@ -68,9 +68,46 @@ func TestMonitoringReplayCannotRefreshOrRewindWitness(t *testing.T) {
 	}
 }
 
-// Synthetic SBF blocks with independent broadcast and transport CRCs.
-const sbfGPSL1 = "2440ce55b10f3c0000000000000005010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+// Synthetic SBF blocks with independent broadcast and transport CRCs. The L1
+// page is subframe 1 of the synthetic G05 data set the word-frame tests use,
+// in the GPSRawCA layout, so it passes the collector's own LNAV check.
+var sbfGPSL1 = sbfNavigationPage(4017, 5, 0, sf1Words(85))
+
 const sbfGPSL5MT12 = "2440078eb30f3c0000000000000005010004000000c0148b00000000000000000000000000000000000000000000000000000000c30a0000000060d7"
+
+// sbfNavigationPage frames NAVBits words as a navigation page block that the
+// receiver marked as verified, and returns the block in hex.
+func sbfNavigationPage(block uint16, svid, source byte, words []uint32) string {
+	body := make([]byte, 12+4*len(words))
+	body[6], body[7], body[9] = svid, 1, source
+	for i, w := range words {
+		binary.LittleEndian.PutUint32(body[12+4*i:], w)
+	}
+	return hex.EncodeToString(sbfBlock(block, body))
+}
+
+// sbfBlock frames a body as an SBF block: sync, CRC-16-CCITT over the ID,
+// length and body, then those fields.
+func sbfBlock(id uint16, body []byte) []byte {
+	block := make([]byte, 8, 8+len(body))
+	block[0], block[1] = '$', '@'
+	binary.LittleEndian.PutUint16(block[4:], id)
+	binary.LittleEndian.PutUint16(block[6:], uint16(8+len(body)))
+	block = append(block, body...)
+	var crc uint16
+	for _, b := range block[4:] {
+		crc ^= uint16(b) << 8
+		for i := 0; i < 8; i++ {
+			if crc&0x8000 != 0 {
+				crc = crc<<1 ^ 0x1021
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	binary.LittleEndian.PutUint16(block[2:], crc)
+	return block
+}
 
 func gpsSBFFrame(t *testing.T, wire, source string, observed, arrival time.Time) *ingest.RawFrame {
 	t.Helper()

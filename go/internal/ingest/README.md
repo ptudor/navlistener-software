@@ -74,8 +74,12 @@ missing data with no signal.
 | `rtcm` | `0xD3` preamble, 6 reserved bits + 10-bit BE length, payload, 3-byte CRC-24Q | The message number is the first 12 bits of the payload. The raw payload is emitted tagged with its message number. |
 | `ntrip` | HTTP-ish caster subscription wrapping one of the above | Basic auth; TLS by default with explicit opt-outs required for plaintext. |
 
-**SBF and RTCM are currently capture-only inputs** pending central decoders — `capture_only`
-persists their raw frames without decoding into live constellation state. A GNF1 `sbf` push session
+**RTCM is currently a capture-only input** pending a central decoder — `capture_only`
+persists its raw frames without decoding into live constellation state. **SBF navigation
+pages are decoded:** `SBFNavigation` identifies a page the receiver verified, and
+`SBFNavigationWords` returns its bits in the layout a u-blox receiver delivers the same
+broadcast in, which the state layer feeds to the decoder for that message
+(`docs/CONSTELLATIONS.md §2.2`). Every other SBF block is kept raw only. A GNF1 `sbf` push session
 (SBF record format 1, `docs/DESIGN.md §2`) yields the same SBF frames as the dial
 connector: `push.go` checks each whole block with `splitSBFBlock` and keeps its header.
 

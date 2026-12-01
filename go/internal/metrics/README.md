@@ -119,9 +119,9 @@ every few seconds, or crafted frames replay it deliberately. Any nonzero value h
 investigating immediately.
 
 **`captured_only_frames_total`** counts valid raw frames persisted but intentionally not decoded
-into live state — the `capture_only` sources (SBF, RTCM) pending central decoders. A verified
-SBF navigation page is counted under `frames_total` instead, and one the receiver marked as
-failing its check stays here. An SBF
+into live state — RTCM messages, and the SBF blocks with no decoder. A verified
+SBF navigation page is counted under `frames_total` instead, and under `decode_total` when
+its message is decoded; one the receiver marked as failing its check stays here. An SBF
 ReceiverStatus block is decoded and is not counted here; one that fails to decode is, and is
 also counted as `sbf_receiver_status` under `ingest_errors_total` (dial) or
 `push_errors_total` (push).

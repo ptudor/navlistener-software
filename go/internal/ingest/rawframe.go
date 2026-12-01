@@ -21,8 +21,9 @@ import (
 // RawFrame is one receiver record, tagged with enough context to dispatch a
 // broadcast navigation frame or route private receiver telemetry. Word-oriented frames (GPS/QZSS/
 // BeiDou/GLONASS/SBAS from UBX) carry Words; byte-oriented content (RTCM messages
-// and SBF blocks) carries Bytes. SBF navigation pages contribute receiver signal
-// counts, MeasEpoch supplies measurement time, and ReceiverStatus supplies RF.
+// and SBF blocks) carries Bytes. SBF navigation pages are decoded from their
+// bits (SBFNavigationWords), MeasEpoch supplies measurement time, and
+// ReceiverStatus supplies RF.
 // The original byte frames go to the historian. Word-oriented navigation
 // dispatch is selected by (GnssID, SigID).
 type RawFrame struct {

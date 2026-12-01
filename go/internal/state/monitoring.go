@@ -20,10 +20,10 @@ type monitoringKey struct {
 }
 
 // recordReception notes that source received one signal of one satellite at a
-// time, from a frame or page that passed its parity or CRC and that the
-// collector does not decode further: a Septentrio raw navigation page, or a
-// u-blox frame of a signal with no decoder here. It gives the signal a
-// reception-only row and the satellite a coverage witness. Keep it separate
+// time, from a frame or page that passed its parity or CRC. For a signal with
+// no decoder here, from either receiver family, that is all the frame gives: a
+// reception-only row and a coverage witness. A decoded Septentrio page records
+// it too, so its signal has a row before an ephemeris assembles. Keep it separate
 // from centrally decoded words, which also feed orbit, health and integrity checks.
 func (s *Store) recordReception(system gnss.GNSSID, sv, signal int, source string, at time.Time) {
 	if at.IsZero() || sv < 1 || !svIDInRange(system, sv) || system == gnss.SBAS ||

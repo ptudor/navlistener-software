@@ -10,7 +10,6 @@
 package state
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -465,6 +464,10 @@ type svState struct {
 	bcTGD                  float64
 	haveBcTGD, clkHasBcTGD bool
 	health                 int
+	// gloL2Health reports that an L2OF string carrying Bn or ℓn has been decoded
+	// into this GLONASS entry, so the satellite's health is also the L2OF row's
+	// own decoded broadcast (feedSVs).
+	gloL2Health bool
 	// haveHealth is health_code 0 ("unknown") is the correct answer until
 	// this SV's own health bits have actually been decoded (e.g. a Galileo SV
 	// with only word types 1-4 assembled -- health arrives on word 5) or an
@@ -885,7 +888,7 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		// subset on its own @5 row; ephemeris/clock application remains deferred
 		// until that E5b-specific clock path is capture-validated.
 		s.applyGalileoE5b(f)
-	case f.GnssID == gnss.BeiDou && f.SigID == 0: // B1I D1 NAV
+	case f.GnssID == gnss.BeiDou && (f.SigID == 0 || f.SigID == 4): // B1I and B3I D1 NAV
 		s.applyBeiDouD1(f)
 	case f.GnssID == gnss.BeiDou && f.SigID == 8: // B2a data component, B-CNAV2
 		s.applyBeiDouBCNAV2(f)
@@ -905,10 +908,10 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		//; the legacy BDS-2 B2I ICD is vendored (BDS-SIS-B2I-2.1) but
 		// no capture-verified ID mapping exists yet.
 		s.applyReception(f, "bds_b2i_deferred", kindD1, beidouParity(f.Words))
-	case f.GnssID == gnss.BeiDou && (f.SigID == 4 || f.SigID == 10):
-		// B3I D1 and D2 (u-blox (3,4) and (3,10)): the legacy message on a third
-		// band, with no decoder here either.
-		s.applyReception(f, "bds_b3i_deferred", kindD1, beidouParity(f.Words))
+	case f.GnssID == gnss.BeiDou && f.SigID == 10:
+		// B3I D2 (u-blox (3,10)): the GEO belt's message on the third band,
+		// deferred with the other D2 signals above.
+		s.applyReception(f, "bds_d2_deferred", kindD1, beidouParity(f.Words))
 	case f.GnssID == gnss.BeiDou && (f.SigID == 5 || f.SigID == 6):
 		// B1C pilot/data, B-CNAV1 (u-blox (3,5)/(3,6)) — planned (CONSTELLATIONS.md
 		// marks BdsCnav1 reserved), deferred with its own label.
@@ -1099,31 +1102,75 @@ func (s *Store) applyGPSCNAV(f *ingest.RawFrame) {
 	s.foldGPSCNAV(f, m, f.LocalRecv())
 }
 
+// applySBFNavigation serves one Septentrio navigation page the receiver verified.
+// A page of a message the collector decodes is rebuilt as the frame a u-blox
+// receiver delivers for the same broadcast (ingest.SBFNavigationWords) and goes
+// through the same decoder, so it passes the collector's own parity or CRC and
+// identity checks before it becomes health, orbit, clock or detector input. A
+// page that fails them gives nothing, as a u-blox frame that fails them does.
+// Every other page stays what it proves: reception of that signal.
 func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigationPage) {
 	at := f.ObservationTime()
 	if f.Source == "" || at.IsZero() {
 		return
 	}
+	var decode func(*ingest.RawFrame) bool
 	switch f.MsgType {
-	case 4018, 4019, 4067, 4068: // GPS and QZSS RawL2C / RawL5
-		if !svIDInRange(page.System, page.SvID) {
-			return
+	case 4018, 4019, 4067, 4068: // GPSRawL2C, GPSRawL5, QZSRawL2C, QZSRawL5
+		decode = func(nav *ingest.RawFrame) bool {
+			m := s.decodeGPSCNAV(nav)
+			if m == nil {
+				return false
+			}
+			s.foldGPSCNAV(nav, m, at)
+			s.recordCapability(f, page.System, page.Signal, at)
+			return true
 		}
-		// SBF NAVBits holds the 300 broadcast bits MSB-first in ten
-		// little-endian U4s. SBFNavigation already checked the block length.
-		var words [10]uint32
-		for i := range words {
-			words[i] = binary.LittleEndian.Uint32(f.Bytes[12+4*i:])
+	case 4017: // GPSRawCA
+		decode = s.applyGPSLNAV
+	case 4066: // QZSRawL1CA: L1 C/A. L1 C/B has no decoder, as from a u-blox receiver.
+		if page.Signal == 0 {
+			decode = s.applyGPSLNAV
+		}
+	case 4026: // GLORawCA, L1 and L2
+		decode = s.applyGLONASS
+	case 4022: // GALRawFNAV
+		decode = s.applyGalileoFNAV
+	case 4023: // GALRawINAV
+		switch {
+		case page.MixedINAV:
+			// One sub-page from each band, attributed to E1. The odd part holds
+			// OSNMA and SAR on E1-B and a reserved field on E5b (GAL-OS-SIS-ICD-2.2
+			// Table 38), and the block does not say which band sent it.
+		case page.Signal == 0:
+			decode = s.applyGalileoINAV
+		default:
+			decode = s.applyGalileoE5b
+		}
+	case 4047: // BDSRaw
+		// The block does not mark D1 or D2. The ICD assigns each ranging code a
+		// satellite type and gives the GEO satellites D2 (BDS-SIS-B3I-1.0 Table
+		// 4-1, §5.1.1), which has no decoder here. B2I is deferred as from a
+		// u-blox receiver.
+		if (page.Signal == 0 || page.Signal == 4) && !kepler.IsBeiDouGEO(page.System, page.SvID) {
+			decode = s.applyBeiDouD1
+		}
+	case 4219: // BDSRawB2a
+		decode = s.applyBeiDouBCNAV2
+	}
+	if decode == nil {
+		s.recordCapability(f, page.System, page.Signal, at)
+	} else {
+		words, ok := f.SBFNavigationWords()
+		if !ok || !svIDInRange(page.System, page.SvID) {
+			return
 		}
 		nav := *f
-		nav.GnssID, nav.SvID, nav.SigID, nav.Words = page.System, page.SvID, page.Signal, words[:]
-		m := s.decodeGPSCNAV(&nav)
-		if m == nil {
+		nav.GnssID, nav.SvID, nav.SigID, nav.FreqID, nav.Words = page.System, page.SvID, page.Signal, page.FreqID, words
+		if !decode(&nav) {
 			return
 		}
-		s.foldGPSCNAV(&nav, m, at)
 	}
-	s.recordCapability(f, page.System, page.Signal, at)
 	s.recordReception(page.System, page.SvID, page.Signal, f.Source, at)
 }
 
@@ -1317,7 +1364,7 @@ func (s *Store) applySBAS(f *ingest.RawFrame) {
 	}
 }
 
-func (s *Store) applyGPSLNAV(f *ingest.RawFrame) {
+func (s *Store) applyGPSLNAV(f *ingest.RawFrame) (accepted bool) {
 	sf, err := frame.DecodeGPSLNAV(f.Words)
 	if err != nil {
 		s.countDecodeFailure(f, kindLNAV, err)
@@ -1327,6 +1374,7 @@ func (s *Store) applyGPSLNAV(f *ingest.RawFrame) {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "lnav").Inc()
 	}
 	recv := f.LocalRecv() // collector-local clock for all staleness/expiry/disco-age math
+	accepted = true
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
@@ -1427,6 +1475,7 @@ func (s *Store) applyGPSLNAV(f *ingest.RawFrame) {
 	st.lnavIODC, st.haveLnavIODC = st.sf1.IODC, true
 	st.health, st.haveHealth, st.ura = st.sf1.Health, true, st.sf1.URAIndex
 	st.accKind, st.accIdx = accURA, st.sf1.URAIndex
+	return accepted
 }
 
 func (st *svState) markGalileoDummy(at time.Time) {
@@ -1486,7 +1535,7 @@ func (s *Store) markGalileoAlertPage(f *ingest.RawFrame) {
 	st.galileoAlertAt = recv
 }
 
-func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
+func (s *Store) applyGalileoINAV(f *ingest.RawFrame) (accepted bool) {
 	w, err := frame.DecodeGalileoINAV(f.Words)
 	if err != nil {
 		if errors.Is(err, frame.ErrGalileoAlertPage) {
@@ -1514,6 +1563,7 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "inav").Inc()
 	}
 	recv := f.LocalRecv() // regression fix
+	accepted = true
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
@@ -1626,6 +1676,7 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 	st.ephAt = recv       // regression fix (collector-local, regression fix)
 	st.ephRecvAt = f.Recv // forensic stamp for the replay-aware serving cap
 	st.setGalileoSISA(st.galW[3].SISA)
+	return accepted
 }
 
 // applyGalileoE5b decodes the signal-specific SIS-status subset of E5b I/NAV.
@@ -1633,7 +1684,7 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) {
 // E5b SHS/DVS bits and the OSNMA-shaped field is reserved on E5b. Ephemeris and
 // clock application stay deferred because their group-delay semantics require a
 // separately capture-validated E5b clock path; status does not need that path.
-func (s *Store) applyGalileoE5b(f *ingest.RawFrame) {
+func (s *Store) applyGalileoE5b(f *ingest.RawFrame) (accepted bool) {
 	w, err := frame.DecodeGalileoINAV(f.Words)
 	if err != nil {
 		if errors.Is(err, frame.ErrGalileoAlertPage) {
@@ -1652,6 +1703,7 @@ func (s *Store) applyGalileoE5b(f *ingest.RawFrame) {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "inav_e5b_status").Inc()
 	}
 	recv := f.LocalRecv()
+	accepted = true
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
 		s.recordReception(f.GnssID, f.SvID, 5, f.Source, f.ObservationTime())
@@ -1676,6 +1728,7 @@ func (s *Store) applyGalileoE5b(f *ingest.RawFrame) {
 		st.setGalileoHealth(w.E5bSHS, w.E5bDVS)
 		st.checkBroadcastWN(f.Recv, gnsstime.SysGalileo, w.WN, 12)
 	}
+	return accepted
 }
 
 // applyGalileoFNAV decodes a Galileo E5a F/NAV page and folds it into a SEPARATE per-signal SV
@@ -1709,7 +1762,7 @@ func (s *Store) applyGalileoE5b(f *ingest.RawFrame) {
 // week convention (the page-1 GST WN is now decoded and cross-checked → wn_mismatch, regression fix,
 // but is not what wn serves); and E5b-I I/NAV (sigId 5) currently serves only
 // its status subset, not an independently applied ephemeris/clock.
-func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
+func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) (accepted bool) {
 	w, err := frame.DecodeGalileoFNAV(f.Words)
 	if err != nil {
 		s.countDecodeFailure(f, kindFNAV, err)
@@ -1720,6 +1773,7 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
 			metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "fnav_dummy").Inc()
 		}
 		recv := f.LocalRecv()
+		accepted = true
 		if f.Source != "" {
 			s.recordCapability(f, f.GnssID, f.SigID, recv)
 		}
@@ -1764,6 +1818,7 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "fnav").Inc()
 	}
 	recv := f.LocalRecv() // regression fix
+	accepted = true
 	// record the capability fingerprint only after a structurally valid decode.
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
@@ -1842,9 +1897,21 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) {
 	st.ephAt = recv       // regression fix (collector-local, regression fix)
 	st.ephRecvAt = f.Recv // forensic stamp for the replay-aware serving cap
 	st.accKind, st.accIdx = accSISA, st.fnav[1].SISA
+	return accepted
 }
 
-func (s *Store) applyBeiDouD1(f *ingest.RawFrame) {
+// beidouD1GroupDelay is the group delay a single-frequency user of a D1 signal
+// applies to the broadcast clock. The clock is referenced to B3I: a B1I user
+// subtracts TGD1, and "there is no need to make a further correction for the
+// single-frequency B3I user" (BDS-SIS-B3I-1.0 §5.2.4.10).
+func beidouD1GroupDelay(sig int, sf1 *frame.BeiDouSubframe) float64 {
+	if sig == 4 {
+		return 0
+	}
+	return sf1.TGD1
+}
+
+func (s *Store) applyBeiDouD1(f *ingest.RawFrame) (accepted bool) {
 	sf, err := frame.DecodeBeiDouD1(f.Words)
 	if err != nil {
 		s.countDecodeFailure(f, kindD1, err)
@@ -1854,11 +1921,16 @@ func (s *Store) applyBeiDouD1(f *ingest.RawFrame) {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "d1").Inc()
 	}
 	recv := f.LocalRecv() // regression fix
+	accepted = true
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
 
-	key := Key{G: f.GnssID, Sv: f.SvID, Sig: 0}
+	// B1I is row @0 and B3I row @4. Their D1 subframes 1 to 3 are one message:
+	// in the mosaic-G5 capture every B3I subframe 1 to 3 is bit for bit the B1I
+	// subframe of the same satellite and second of week (ingest's
+	// TestSBFNavigationWordsMatchUblox).
+	key := Key{G: f.GnssID, Sv: f.SvID, Sig: f.SigID}
 	sh := s.shardFor(key)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -1893,7 +1965,12 @@ func (s *Store) applyBeiDouD1(f *ingest.RawFrame) {
 		st.bd3 = sf
 	default:
 		// Subframes 4/5: almanac pages describe other satellites (almanac.go).
-		s.applyBeiDouD1Almanac(st, sf, f.Recv, recv)
+		// The almanac is taken from B1I alone. Some subframe 5 pages that B1I
+		// sends as reserved filler carry other content on B3I in the same
+		// capture, and that content has not been checked against the page layouts.
+		if f.SigID == 0 {
+			s.applyBeiDouD1Almanac(st, sf, f.Recv, recv)
+		}
 		return
 	}
 	if st.bd1 == nil || st.bd2 == nil || st.bd3 == nil {
@@ -1903,6 +1980,7 @@ func (s *Store) applyBeiDouD1(f *ingest.RawFrame) {
 	if err != nil {
 		return
 	}
+	clk.TGD = beidouD1GroupDelay(f.SigID, st.bd1)
 	// BeiDou has no single issue-of-data across subframes; key the changeover on
 	// the ephemeris reference time toe.
 	newIOD := int(eph.Toe)
@@ -1931,9 +2009,10 @@ func (s *Store) applyBeiDouD1(f *ingest.RawFrame) {
 	st.health, st.haveHealth = st.bd1.Health, true
 	st.accKind, st.accIdx = accURA, st.bd1.URAI
 	st.aodc, st.aode, st.haveAOD = st.bd1.AODC, st.bd1.AODE, true
+	return accepted
 }
 
-func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) {
+func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 	m, err := frame.DecodeBeiDouBCNAV2(f.Words)
 	if err != nil {
 		s.countDecodeFailure(f, kindBCNAV2, err)
@@ -1966,6 +2045,7 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "bcnav2").Inc()
 	}
 	recv := f.LocalRecv() // regression fix
+	accepted = true
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
 	}
@@ -2151,9 +2231,10 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) {
 	// freshest-wins fold above already applied this frame's HS, and re-applying
 	// the buffered type-11's HS at pair completion could overwrite a fresher
 	// HS from an intervening type-30/34/40 with a stale value.
+	return accepted
 }
 
-func (s *Store) applyGLONASS(f *ingest.RawFrame) {
+func (s *Store) applyGLONASS(f *ingest.RawFrame) (accepted bool) {
 	// the frame's svId must be a real GLONASS slot number 1..24
 	// (GLO-ICD-5.1 §5.1: three planes of 8, slots 1…24). u-blox delivers SFRBX
 	// for a GLONASS satellite whose slot is NOT yet identified with svId 255
@@ -2210,6 +2291,7 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) {
 	//   is the conservative failure for an integrity monitor, the wrong-ACCEPT
 	//   is not.
 	recv := f.LocalRecv()
+	accepted = true
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
 		if f.SigID == 2 {
@@ -2248,6 +2330,9 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) {
 			st.health = st.gloBn | st.gloLn<<gloLnShift
 			st.haveHealth = true
 		}
+	}
+	if f.SigID == 2 && (str.Number == 2 || str.LnKnown && st.haveHealth) {
+		st.gloL2Health = true // this band has delivered Bn or a counted ℓn
 	}
 
 	// Immediate-data strings 1–4 are buffered per relay (svState.gloFrames):
@@ -2414,6 +2499,7 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) {
 	st.gloFreqID = f.FreqID  // the relay whose strings assembled
 	st.gloEphAt = recv       // collector-local, as ephAt
 	st.gloEphRecvAt = f.Recv // forensic stamp for the replay-aware serving gate
+	return accepted
 }
 
 // gloDiscoMaxTk bounds the broadcast-time distance |tb_new − tb_old|

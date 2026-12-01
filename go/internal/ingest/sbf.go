@@ -18,7 +18,9 @@ import (
 // A dial capture and an sbf push session (wire.SBFFormat) give the same frame: the
 // block number and body with the original header, kept for the historian and exact
 // reconstruction. ReceiverStatus supplies front-end gains, MeasEpoch supplies
-// measurement time, and receiver-verified navigation pages supply signal counts.
+// measurement time, and receiver-verified navigation pages supply signal counts
+// and, where the collector decodes their message, the navigation data itself
+// (sbf_navigation.go).
 const (
 	// SBFMeasEpochBlock contains a receiver's code and carrier measurements.
 	SBFMeasEpochBlock = 4027

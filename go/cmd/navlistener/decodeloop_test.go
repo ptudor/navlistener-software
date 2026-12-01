@@ -83,11 +83,14 @@ func TestSeptentrioMeasurementLastSeen(t *testing.T) {
 }
 
 func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
-	// Synthetic GALRawINAV blocks, encoded with Python's binascii.crc_hqx.
-	const e1 = "2440c145b70f34000000000000004d0100110000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	const mixed = "2440ed62b70f34000000000000004d0100310000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	const failed = "24408ab1b70f34000000000000004d0000110000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	const e5b = "244034c9b70f34000000000000004d0100150000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	// GALRawINAV blocks for E28. The E1 and E5b pages are word type 2 as a
+	// mosaic-G5 sent them; both pass the collector's I/NAV check. The mixed page
+	// and the page the receiver failed are synthetic, encoded with Python's
+	// binascii.crc_hqx: neither is decoded.
+	const e1 = "24405deab70f3400489b1c0f8f096201001100133f850902ae4996610b58685609e02eb0000000d0aaaa0a0070746e9d00000040"
+	const mixed = "24408ce9b70f3400000000000000620100310000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	const failed = "2440eb3ab70f3400000000000000620000110000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	const e5b = "2440510bb70f340080e51c0f8f096201001500133f850902ae4996610b58685609e02eb0000000d0aaaa0a001feba7ad000000d0"
 	gps := []identity.Signal{{GnssID: 0, SigID: 0}}
 	e1only := []identity.Signal{{GnssID: 2, SigID: 1}}
 	both := []identity.Signal{{GnssID: 2, SigID: 0}, {GnssID: 2, SigID: 5}}
@@ -132,14 +135,15 @@ func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
 	receptionContext.Publication.StationMetadata = identity.MetadataCoarse
 	frames <- &ingest.RawFrame{
 		Source: "mosaic", Observer: receptionContext, Recv: now, RecvLocal: now, RecvStamped: true,
-		RF: &ingest.RawRF{Sats: []ingest.SatCN0{{GnssID: 2, SvID: 7, Cn0: 44, Used: true}}},
+		RF: &ingest.RawRF{Sats: []ingest.SatCN0{{GnssID: 2, SvID: 28, Cn0: 44, Used: true}}},
 	}
 	close(frames)
 	var last atomic.Int64
 	decodeLoop(frames, op, public, events, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), &last, nil, nil, nil)
 	caps := public.FeedStationCapabilities(now)
 	m := caps["mosaic"]
-	if len(caps) != 3 || len(m) != 2 || m[0].Gnss != 2 || m[0].Sig != 0 || m[0].Count != 2 || m[0].LastSeen != now.Add(-3*time.Second).Unix() || m[1].Sig != 5 || m[1].Count != 1 {
+	// A decoded page is stamped on the collector's clock, as a u-blox frame is.
+	if len(caps) != 3 || len(m) != 2 || m[0].Gnss != 2 || m[0].Sig != 0 || m[0].Count != 2 || m[0].LastSeen != now.Unix() || m[1].Sig != 5 || m[1].Count != 1 {
 		t.Fatalf("incorrect published navigation counts: %+v", caps)
 	}
 	for _, id := range []string{"e1-only", "both"} {
@@ -156,13 +160,13 @@ func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
 	}
 	sats := public.MonitoringSatellites(now)
 	want := []int64{now.Unix(), now.Unix(), now.Add(-time.Second).Unix()}
-	if len(sats) != 1 || sats[0].Name != "E07" || !slices.Equal(sats[0].WitnessTimes, want) || sats[0].Position != nil {
-		t.Fatalf("coverage from permitted pages = %+v, want E07 times %v", sats, want)
+	if len(sats) != 1 || sats[0].Name != "E28" || !slices.Equal(sats[0].WitnessTimes, want) || sats[0].Position != nil {
+		t.Fatalf("coverage from permitted pages = %+v, want E28 times %v", sats, want)
 	}
 	svs := public.FeedSVs(now)
-	e1row, e5row := svs["E07@0"], svs["E07@5"]
-	if len(svs) != 2 || e1row.Name != "E07" || e1row.LastSeenS != 0 ||
-		e5row.SigID != 5 || e5row.LastSeenS != 1 || e5row.HealthCode != 0 || e5row.IOD != nil {
+	e1row, e5row := svs["E28@0"], svs["E28@5"]
+	if len(svs) != 2 || e1row.Name != "E28" || e1row.LastSeenS != 0 ||
+		e5row.SigID != 5 || e5row.LastSeenS != 0 || e5row.HealthCode != 0 || e5row.IOD != nil {
 		t.Fatalf("published per-signal reception: %+v", svs)
 	}
 	perrecv := e1row.Perrecv["mosaic"]
@@ -172,8 +176,9 @@ func TestSeptentrioNavigationCardAndMapUsePermittedPages(t *testing.T) {
 	if g := public.FeedGlobal(now); g.TotalLiveSVs != 1 || g.TotalLiveSignals != 2 {
 		t.Fatalf("published navigation counts: %+v", g)
 	}
+	// One word of an ephemeris is no health, orbit or clock yet.
 	if len(public.DecodedSVs(now)) != 0 {
-		t.Fatal("page header created decoded integrity data")
+		t.Fatal("a single page created decoded integrity data")
 	}
 	public.Reset()
 	if len(public.FeedStationCapabilities(now)) != 0 || len(public.MonitoringSatellites(now)) != 0 ||

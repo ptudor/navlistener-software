@@ -1024,7 +1024,7 @@ func TestRejectedRequestBodyDrainIsBounded(t *testing.T) {
 // u-blox band fields standing in for them. A departure appears only once a baseline
 // exists.
 func TestObserversCarryFrontEnds(t *testing.T) {
-	s := testServer([]config.Source{{Name: "p3", Type: "sbf", Addr: "10.0.0.3:28784", CaptureOnly: true}})
+	s := testServer([]config.Source{{Name: "p3", Type: "sbf", Addr: "10.0.0.3:28784"}})
 	gain, variance := 40, 98
 	s.store.Apply(&ingest.RawFrame{
 		Source: "p3", Recv: time.Now(), MsgType: ingest.SBFReceiverStatusBlock,

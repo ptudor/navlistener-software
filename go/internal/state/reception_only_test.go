@@ -61,7 +61,7 @@ func TestUbloxUndecodedSignalsCountAsReception(t *testing.T) {
 	}
 	rows := s.FeedSVs(now)
 	decoded := s.DecodedSVs(now)
-	l2of := 0
+	l2of, l2ofHealth := 0, 0
 	for name, row := range rows {
 		switch {
 		case row.GnssID == 2 && row.SigID == 5:
@@ -79,13 +79,26 @@ func TestUbloxUndecodedSignalsCountAsReception(t *testing.T) {
 			}
 		case row.GnssID == 6 && row.SigID == 2:
 			l2of++
+			// An L2OF string is decoded into the satellite's @0 entry. Once one has
+			// carried the health words, the L2OF row serves that health and nothing else.
+			// The @0 row itself waits for a complete ephemeris.
+			if row.HealthCode != 0 {
+				l2ofHealth++
+				if l1, ok := rows[Key{G: gnss.GLONASS, Sv: row.SvID}.Name()]; ok &&
+					(row.HealthCode != l1.HealthCode || row.HealthSubcode != l1.HealthSubcode) {
+					t.Fatalf("L2OF row %s health %d/%d beside L1OF %d/%d", name, row.HealthCode, row.HealthSubcode, l1.HealthCode, l1.HealthSubcode)
+				}
+			}
+			if _, integrity := decoded[name]; integrity || row.EphAgeM != nil || row.XM != nil {
+				t.Fatalf("L2OF row %s duplicated the satellite's orbit or reached the detector: %+v", name, row)
+			}
 		}
 	}
 	if len(e5b) != 0 {
 		t.Fatalf("satellites heard on E5b with no E5b row: %v", e5b)
 	}
-	if l2of == 0 {
-		t.Fatal("no GLONASS L2OF row for a receiver that delivered L2OF strings")
+	if l2of == 0 || l2ofHealth == 0 {
+		t.Fatalf("GLONASS L2OF rows: %d, with the health their strings carried: %d", l2of, l2ofHealth)
 	}
 	if g := s.FeedGlobal(now); g.TotalLiveSignals != len(rows) {
 		t.Fatalf("global counts %d signals, the feed has %d rows", g.TotalLiveSignals, len(rows))
@@ -109,14 +122,13 @@ func TestBeiDouUndecodedSubframesNeedTheirParity(t *testing.T) {
 	apply(1, 1, subframe(0x1111_1110))  // B1I D2 from a GEO
 	apply(1, 3, subframe(0x2222_2220))  // B2I D2 from the same GEO
 	apply(24, 2, subframe(0x0333_3330)) // B2I D1
-	apply(24, 4, subframe(0x0444_4440)) // B3I D1
 	apply(2, 10, subframe(0x0555_5550)) // B3I D2
 	broken := subframe(0x0666_6660)
 	broken[3] ^= 1 << 12
 	apply(3, 1, broken)             // a flipped information bit
 	apply(4, 1, subframe(0x77)[:9]) // short
 
-	want := map[CapSignal]uint64{{Gnss: 3, Sig: 0}: 1, {Gnss: 3, Sig: 2}: 2, {Gnss: 3, Sig: 4}: 2}
+	want := map[CapSignal]uint64{{Gnss: 3, Sig: 0}: 1, {Gnss: 3, Sig: 2}: 2, {Gnss: 3, Sig: 4}: 1}
 	caps := s.FeedStationCapabilities(now)["x20"]
 	if len(caps) != len(want) {
 		t.Fatalf("capabilities: %+v", caps)
@@ -127,12 +139,12 @@ func TestBeiDouUndecodedSubframesNeedTheirParity(t *testing.T) {
 		}
 	}
 	rows := s.FeedSVs(now)
-	for _, name := range []string{"C01@0", "C01@2", "C24@2", "C24@4", "C02@4"} {
+	for _, name := range []string{"C01@0", "C01@2", "C24@2", "C02@4"} {
 		if row, ok := rows[name]; !ok || row.HealthCode != 0 || row.IOD != nil {
 			t.Fatalf("row %s: %+v (%v) of %d rows", name, row, ok, len(rows))
 		}
 	}
-	if len(rows) != 5 || len(s.DecodedSVs(now)) != 0 {
+	if len(rows) != 4 || len(s.DecodedSVs(now)) != 0 {
 		t.Fatalf("rows %d, detector rows %d", len(rows), len(s.DecodedSVs(now)))
 	}
 	// The GEO is on the coverage map and in the station's satellite count.

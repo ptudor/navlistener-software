@@ -100,8 +100,8 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
 
   // The collector serves health_code 0 for a signal it has received but whose
   // broadcast health it has not decoded: a signal with no decoder here, a page
-  // from a receiver whose pages are not decoded, or a health word still to
-  // arrive. Reception is all such a row establishes, so it is named for that.
+  // the collector does not decode, or a health word still to arrive. Reception
+  // is all such a row establishes, so it is named for that.
   // It is no claim about the satellite and takes no warning tone; health_code
   // remains the raw contract and is never rewritten here.
   if (broadcast.kind === 'unknown') {

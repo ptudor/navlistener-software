@@ -322,7 +322,7 @@ func TestNTRIPFieldsRejectedOnOtherSourceTypes(t *testing.T) {
 	}{
 		{"rtcm mountpoint", Source{Name: "s", Type: "rtcm", Addr: "host:1", CaptureOnly: true, Mountpoint: "M"}, "mountpoint"},
 		{"ubx username", Source{Name: "s", Type: "ubx", Addr: "host:1", Username: "u"}, "username"},
-		{"sbf plaintext opt-in", Source{Name: "s", Type: "sbf", Addr: "host:1", CaptureOnly: true, AllowInsecurePlaintext: true}, "allow_insecure_plaintext"},
+		{"sbf plaintext opt-in", Source{Name: "s", Type: "sbf", Addr: "host:1", AllowInsecurePlaintext: true}, "allow_insecure_plaintext"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -477,7 +477,7 @@ func TestNtripTransportSecurityValidation(t *testing.T) {
 }
 
 func TestByteSourcesRequireExplicitCaptureOnly(t *testing.T) {
-	for _, typ := range []string{"sbf", "rtcm", "ntrip"} {
+	for _, typ := range []string{"rtcm", "ntrip"} {
 		c := defaults()
 		s := Source{Name: typ, Type: typ, Addr: "127.0.0.1:1"}
 		if typ == "ntrip" {
@@ -533,7 +533,8 @@ func TestPushFeedGrantValidated(t *testing.T) {
 
 // TestPushSBFFeedGrant: SBF record format 1 carries each block whole, its
 // block number in its own header, so sbf is a push feed grant beside ubx and
-// rtcm; dial-mode sbf (a separate connector) still requires capture_only.
+// rtcm. A dial-mode sbf source (a separate connector) decodes its navigation
+// pages into live state, so it takes no capture_only, like a ubx source.
 func TestPushSBFFeedGrant(t *testing.T) {
 	cert, key := testKeypair(t)
 	c := pushConfig(Push{Addr: "0.0.0.0:5580", TLSCert: cert, TLSKey: key})
@@ -542,13 +543,13 @@ func TestPushSBFFeedGrant(t *testing.T) {
 		t.Errorf("sbf push feed grant rejected: %v", err)
 	}
 	ok := defaults()
-	ok.Ingest = []Source{{Name: "sbf-recv", Type: "sbf", Addr: "127.0.0.1:5555", CaptureOnly: true}}
+	ok.Ingest = []Source{{Name: "sbf-recv", Type: "sbf", Addr: "127.0.0.1:5555"}}
 	if err := ok.finalize(); err != nil {
 		t.Errorf("dial-mode sbf source rejected: %v", err)
 	}
-	ok.Ingest[0].CaptureOnly = false
-	if err := ok.finalize(); err == nil {
-		t.Error("dial-mode sbf source accepted without capture_only")
+	ok.Ingest[0].CaptureOnly = true
+	if err := ok.finalize(); err == nil || !strings.Contains(err.Error(), "capture_only") {
+		t.Errorf("dial-mode sbf source with capture_only: err = %v, want a capture_only rejection", err)
 	}
 }
 

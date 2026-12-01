@@ -103,11 +103,12 @@ All of that is what §6.1 migrates. None of it constrains this contract.
 
 ### 1.1 `svs` — one entry per satellite×signal
 
-Object keyed `name@sigid`. A receiver-verified Septentrio navigation page can
-establish reception before an ephemeris is available, and so can a u-blox frame
-of a signal the collector does not decode once it passes its own check (§3,
-reception only). GPS and QZSS L2C and L5
-pages also undergo the collector's CNAV CRC and PRN checks. A page uses the
+Object keyed `name@sigid`. A receiver-verified Septentrio navigation page of a
+message the collector decodes goes through the decoder a u-blox frame of the same
+broadcast does, after the collector's own parity or CRC and identity checks
+(CONSTELLATIONS.md §2.2). A verified page or u-blox frame of a signal the
+collector does not decode still establishes reception (§3, reception only), and
+a decoded one establishes it before an ephemeris is available. A page uses the
 u-blox identifier of the component that carries its message, so one broadcast
 heard by a u-blox and a Septentrio receiver is one row: GPS L2C is `@4`
 (L2 CM), not the `0:3` its capability is named by. Each row reports
@@ -622,19 +623,23 @@ fields plus `position_source: "almanac"`, and does not invent `sigid` or `conf`.
 Both are absent—not healthy—while the independent reference is delayed, coasted,
 missing that SV, or outside its orbit fit window.
 
-**Signals the collector does not decode are served as reception only.** Galileo E5b I/NAV
-(u-blox sigId 5/6), the BeiDou D2 message of the GEO satellites on B1I and B2I (sigId 1/3),
-B2I D1 (sigId 2) and B3I (sigId 4/10) have no decoder here: their pages are carried raw and
-counted under a `…_deferred` decode label, and nothing in them becomes health, orbit, clock
-or detector input. A served `E##@5` entry, for one, needs E5bSHS/E5bDVS health from I/NAV
-Word 5 and the E5b single-frequency group-delay scaling of OS-SIS-ICD §5.1.5 Eq. 19.
-What a page still proves is that a station received that signal from that satellite, once
-it passes its own check: the I/NAV flags and CRC for E5b, the BCH parity for a BeiDou
-subframe, or the verdict a Septentrio receiver attaches to its raw page. Such a page gives
-a reception-only row (§1.1) named by the canonical signal (`E##@5`, `C##@2`, `C##@4`, a GEO
-at `C##@0`), the station's capability, a coverage witness, and a place in the station's
-satellite count. GLONASS L2OF strings are decoded into the satellite's one `R##@0` entry
-and also keep a reception-only `R##@2` row. The rule is the same for both receiver
+**Signals the collector does not decode are served as reception only.** The BeiDou D2
+message of the GEO satellites on B1I, B2I and B3I (u-blox sigId 1/3/10) and B2I D1 (sigId 2)
+have no decoder here: their pages are carried raw and counted under a `…_deferred` decode
+label, and nothing in them becomes health, orbit, clock or detector input. Galileo E5b
+I/NAV (sigId 5/6) gives its `E##@5` entry the signal's status subset only
+(CONSTELLATIONS.md §2.1); its ephemeris and clock stay deferred. A Septentrio page stays
+reception only where CONSTELLATIONS.md §2.2 says so: a GEO's subframe, a B2I subframe, an
+I/NAV page built from both bands, and QZSS L1 C/B.
+What such a page still proves is that a station received that signal from that satellite,
+once it passes its own check: the I/NAV flags and CRC for E5b, the BCH parity for a BeiDou
+subframe, or the verdict a Septentrio receiver attaches to its raw page. It gives
+a reception-only row (§1.1) named by the canonical signal (`E##@5`, `C##@2`, a GEO
+at `C##@0` or `C##@4`), the station's capability, a coverage witness, and a place in the
+station's satellite count. GLONASS L2OF strings are decoded into the satellite's one
+`R##@0` entry and also keep an `R##@2` row. That row carries no orbit; once an L2OF
+string has carried the health words it serves the satellite's health, which is then its
+own decoded broadcast. The rule is the same for both receiver
 families, so signal and satellite totals do not depend on which receiver heard them.
 BeiDou B1C, the B2a pilot component and NavIC have no check here yet and are still
 counted under their decode label only.
@@ -1002,7 +1007,8 @@ rows are rewritten/dropped. One block is decoded as well as stored: ReceiverStat
 is receiver telemetry, so a collector that decodes it stores it in `rf_samples` as kind
 `receiver_status`, whole, instead of in `nav_frames`, and feeds its front-end gains to the
 station RF state (DEFENSE-PNT.md §2). Rows a previous build stored in `nav_frames` under
-`msg_type` 4014 stay where they are. Every other SBF block remains capture-only.
+`msg_type` 4014 stay where they are. Navigation pages stay in `nav_frames` and are also
+decoded into live state (CONSTELLATIONS.md §2.2). Every other SBF block remains capture-only.
 
 Raw replay ordering is now explicit. `received_at` still selects the half-open
 `[Since, Until)` window, but new rows replay by `receipt_order`, a persistent

@@ -1,6 +1,7 @@
-# `internal/ingest/testdata` — real captured UBX streams
+# `internal/ingest/testdata` — real captured receiver streams
 
-**Headline:** three raw byte captures from live u-blox receivers. They are the only test inputs
+**Headline:** three raw byte captures from live u-blox receivers, and one from a Septentrio
+mosaic-G5 with the u-blox frames of the same broadcasts. They are the only test inputs
 in the daemon that no one in this repo authored — real broadcasts, with real timing, real gaps,
 and real receiver quirks. Synthetic frames prove a decoder is self-consistent; these prove it
 matches what a satellite actually transmits.
@@ -14,10 +15,13 @@ matches what a satellite actually transmits.
 | `f9t_capture.ubx` | u-blox ZED-F9T (timing receiver) | ~204 KB | The workhorse. ~90 s of live UBX. GPS LNAV, Galileo I/NAV and F/NAV, BeiDou D1 and B-CNAV2. Also the payload for the C↔Go feeder end-to-end tests. |
 | `f9p_capture.ubx` | u-blox ZED-F9P | ~383 KB | Carries **both** GPS L1 C/A LNAV **and** L2C CNAV for the same SVs, which is what makes the CNAV-vs-LNAV agreement test possible. Also the GLONASS almanac source. |
 | `glo_superframe_capture.ubx` | u-blox | ~585 KB | Long enough to contain a complete GLONASS superframe — the 2.5-minute cycle needed to assemble almanac string pairs and the frame `NA` day number. |
+| `mosaic_g5_navigation.sbf` | Septentrio mosaic-G5 P3, firmware 1.0.0 | ~94 KB | Three minutes of SBF navigation-page blocks, byte for byte: 1,744 blocks, of which the receiver verified 966. GPS L1 C/A and L5, GLONASS L1OF and L2OF, Galileo E1, E5a and E5b, BeiDou B1I, B3I and B2a. Proves the page conversion and the central decoding of Septentrio pages. |
+| `mosaic_g5_navigation_ublox.csv` | u-blox, as stored by the historian | ~155 KB | The frames u-blox receivers delivered for the same satellites in the same minutes: `gnssId,svId,sigId,freqId,` and the frame's words in hex, big-endian. The independent encoding the Septentrio pages are compared with. |
 | `README.md` | — | — | This file. |
 
-These are raw UBX byte streams: `0xB5 0x62` sync, class/id, little-endian length, payload, and a
+The `.ubx` files are raw UBX byte streams: `0xB5 0x62` sync, class/id, little-endian length, payload, and a
 two-byte 8-bit Fletcher checksum. They are fed to `scanUBX` exactly as a live TCP stream would be.
+The `.sbf` file is a raw SBF block stream fed to `scanSBF` the same way.
 
 ---
 
@@ -51,7 +55,23 @@ survives every unit test written against the same (mistaken) reading of the ICD.
 survive being checked against a second, independently-specified encoding of the identical
 broadcast ephemeris.
 
-### 3. Integrity must-not-regress
+### 3. One broadcast, two receiver families
+
+`TestSBFNavigationWordsMatchUblox` (`../sbf_navigation_capture_test.go`) converts every
+verified page of the mosaic-G5 capture to the layout a u-blox receiver delivers and requires
+two things. Each page passes the collector's own parity or CRC check. And each page that a
+u-blox receiver also delivered is the same message bit for bit: 598 pages across GPS,
+GLONASS, Galileo and BeiDou, with none differing. It also pins what the capture cannot show:
+no u-blox receiver in it tracks E5b or B3I, so the 245 E5b pages are held to the I/NAV CRC
+alone, and B3I subframes 1–3 are compared with the B1I subframes of the same second of week.
+`../../state/sbf_decode_test.go` replays the same capture through live state: B1I and B3I
+give one position, and D1 and B-CNAV2 positions of one satellite agree within a decimetre.
+
+The capture was taken on 2026-12-01 from 22:25 UTC. Many of its pages failed the receiver's
+own check; they are in the file and are rejected. The u-blox rows are the historian's stored
+frames for that window, not a UBX byte capture.
+
+### 4. Integrity must-not-regress
 
 `TestRealGalileoINAVIntegrityAllCaptures` is guard: **every** I/NAV page across **all
 three** captures must pass the decoder's in-frame CRC check. The ephemeris tests prove that
@@ -115,6 +135,7 @@ frame count cited in a decoder comment, check which of the two it refers to.
 
 ```sh
 go test ./internal/ingest/ -run Real -v     # the real-frame suite, with per-test counts logged
+go test ./internal/ingest/ -run SBFNavigation -v   # the Septentrio page conversion against u-blox
 make check-e2e                              # from go/ — the C feeder replay tests
 ```
 

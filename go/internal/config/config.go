@@ -511,7 +511,7 @@ type Source struct {
 	Type        string `toml:"type"`                   // ubx | sbf | rtcm
 	Addr        string `toml:"addr"`                   // host:port to dial
 	Disabled    bool   `toml:"disabled,omitempty"`     // keep the entry but don't start it (pause)
-	CaptureOnly bool   `toml:"capture_only,omitempty"` // required for byte sources until their navigation decoders land
+	CaptureOnly bool   `toml:"capture_only,omitempty"` // required for rtcm and ntrip until their navigation decoders land
 
 	// Remark is an operator-supplied free-form station note (docs/OUTPUT.md §1.3):
 	// the ONLY thing that reaches the public observers feed's remark field
@@ -1026,14 +1026,15 @@ func (c *Config) finalize() error {
 		if strings.ContainsFunc(s.Addr, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return fmt.Errorf("ingest %q: addr contains control characters", s.Name)
 		}
-		if (s.Type == "sbf" || s.Type == "rtcm" || s.Type == "ntrip") && !s.CaptureOnly {
+		if (s.Type == "rtcm" || s.Type == "ntrip") && !s.CaptureOnly {
 			return fmt.Errorf("ingest %q: type %s is capture-only; set capture_only = true explicitly", s.Name, s.Type)
 		}
-		// capture_only is implied only for byte sources; on a ubx source (which
-		// decodes into live state) it has no effect, so an explicitly-set value is an
-		// operator misunderstanding — reject it rather than silently ignore it.
-		if s.Type == "ubx" && s.CaptureOnly {
-			return fmt.Errorf("ingest %q: capture_only is not valid on a ubx source (it decodes into live state; capture_only is implied only for byte sources sbf/rtcm/ntrip)", s.Name)
+		// capture_only is the operator's acknowledgement that a source reaches the
+		// historian only. A ubx source decodes into live state, and so do an sbf
+		// source's navigation pages (docs/CONSTELLATIONS.md §2.2), so the key would
+		// state something untrue there — reject it rather than silently ignore it.
+		if (s.Type == "ubx" || s.Type == "sbf") && s.CaptureOnly {
+			return fmt.Errorf("ingest %q: capture_only is not valid on a %s source (its navigation data decodes into live state; capture_only applies only to rtcm and ntrip)", s.Name, s.Type)
 		}
 		if s.Type != "ntrip" {
 			var field string

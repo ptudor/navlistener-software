@@ -77,7 +77,7 @@ nav-frame output and forward it untouched. Per source:
 | Source | Producer (on the receiver) | Raw frames `navlistener` consumes |
 |---|---|---|
 | **u-blox** | the F9P/F9T/F10 itself | **UBX-RXM-SFRBX** (raw nav words, per gnssId/sigId) + **UBX-RXM-RAWX** (pseudorange/Doppler/carrier-phase) + **UBX-NAV-SAT/SIG** (C/N0, el/az, prRes) + **UBX-NAV-HPPOSECEF/PVT** (receiver position) + **UBX-MON-HW/MON-RF** (jamming; MON-RF on F9+). |
-| **Septentrio** | mosaic-X5 / PolaRx / mosaic-G5 | **Capture-only for navigation:** SBF blocks are framed, CRC-checked, and raw-persisted; live navigation decode is planned. One block of receiver telemetry is decoded: ReceiverStatus, for its front-end gains ([DEFENSE-PNT.md §2](DEFENSE-PNT.md)). |
+| **Septentrio** | mosaic-X5 / PolaRx / mosaic-G5 | SBF blocks are framed, CRC-checked, and raw-persisted. **Navigation pages are decoded centrally:** the GPS, QZSS, GLONASS, Galileo and BeiDou raw-navigation blocks marked decoded in [CONSTELLATIONS.md §2.2](CONSTELLATIONS.md) are converted to the equivalent UBX frame and go through the same decoders. One block of receiver telemetry is decoded: ReceiverStatus, for its front-end gains ([DEFENSE-PNT.md §2](DEFENSE-PNT.md)). Every other block is capture-only. |
 | **RTCM3** | any RTCM source / caster | **Capture-only:** ephemeris/SSR messages are framed, CRC-checked, and raw-persisted; live navigation/SSR decode is planned. |
 
 The `gnss/frame` navigation decoders and orbit propagation live centrally. ESP32

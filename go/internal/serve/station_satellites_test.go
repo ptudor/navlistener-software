@@ -15,8 +15,9 @@ import (
 // The observers row carries how many satellites a station hears and its daily
 // peak, and omits the field for a station that has heard none.
 func TestObserversReportSatellitesHeard(t *testing.T) {
-	// A synthetic CRC-valid GPSRawCA block for G05 that the receiver marked as passing parity.
-	block, err := hex.DecodeString("2440ce55b10f3c0000000000000005010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+	// A GPSRawCA block as a mosaic-G5 sent it: subframe 1 of G20, which passed the
+	// receiver's parity check and passes the collector's.
+	block, err := hex.DecodeString("24405512b10f3c0060911d0f8f091401000000121b8fc1228f49a314f200f418f941201dd364472a73ceca2b4e7c61333dd2cf1e9e0900004833c40a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func TestObserversReportSatellitesHeard(t *testing.T) {
 	}
 	heard := found["mosaic"].Satellites
 	if heard == nil || heard.Heard != 1 || heard.Peak != 1 {
-		t.Fatalf("station hearing G05: %+v", found["mosaic"])
+		t.Fatalf("station hearing G20: %+v", found["mosaic"])
 	}
 	if found["board-only"].Satellites != nil {
 		t.Fatalf("a station with no navigation data reports satellites: %+v", found["board-only"])

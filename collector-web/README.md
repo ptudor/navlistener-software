@@ -26,10 +26,11 @@ operating state, not an unhealthy signal.
 A signal the collector has received but whose broadcast health it has not
 decoded is presented as `Reception only`, in every constellation, with a note
 explaining the term. The collector serves `health_code=0` for such a row: a
-signal with no decoder here (BeiDou B3I), a page from a receiver whose pages
-are not yet decoded centrally, a GLONASS L2OF row whose string is decoded into
-the satellite's L1OF row, or a Galileo E5a/E5b row with incomplete SHS/DVS/SISA
-evidence. The details show the raw report as `Not decoded` and the API is
+signal with no decoder here (BeiDou B2I, or a BeiDou GEO's D2 message), a
+Septentrio page the collector does not decode (an I/NAV page built from both
+bands), or a row whose health words have not arrived yet, such as a Galileo
+E5a/E5b row with incomplete SHS/DVS/SISA evidence. The details show the raw
+report as `Not decoded` and the API is
 unchanged. It is the collector's limit, not a flag on the satellite, so it has a
 neutral tone and no summary count. A decoded health value or an additional flag
 always takes precedence.

@@ -89,8 +89,9 @@ type FeedSV struct {
 	// ionosphere coefficient sets, served so they are queryable and (via the
 	// gnss_snapshots feed dumps) replayable — a broadcast iono-coefficient
 	// anomaly is a known spoofing tell, and evaluator will need
-	// them. Today: BeiDou B1I D1 subframe-1 α/β (B1I §5.2.4.7 Table 5-5 — the
-	// BDS model, NOT interchangeable with GPS's Klobuchar) on C##@0 entries,
+	// them. Today: BeiDou D1 subframe-1 α/β (B1I §5.2.4.7 Table 5-5 — the
+	// BDS model, NOT interchangeable with GPS's Klobuchar) on C##@0 entries
+	// and, from the same subframe on B3I, on C##@4 entries,
 	// and B-CNAV2 MT30's BDGIM α1..α9 (B2a Table 7-10, TECu) on C##@8
 	// entries. No evaluated delay is served from these yet — model evaluation
 	// is regression fix, and iono_model_m stays absent until it lands.
@@ -306,9 +307,16 @@ func (st *svState) hasFeedData() bool {
 func (s *Store) feedSVs(now time.Time, receipts map[Key]time.Time) map[string]FeedSV {
 	out := make(map[string]FeedSV)
 	weights := s.sourceVoteWeights(now)
+	// A GLONASS satellite broadcasts one string on both bands and its strings
+	// are decoded into the one @0 entry. Once an L2OF string has carried the
+	// health words, that health is the L2OF row's own decoded broadcast too.
+	l2Health := map[Key]int{}
 	for _, sh := range s.shards {
 		sh.mu.Lock()
 		for key, st := range sh.m {
+			if key.G == gnss.GLONASS && key.Sig == 0 && st.gloL2Health && st.haveHealth {
+				l2Health[Key{G: key.G, Sv: key.Sv, Sig: 2}] = st.health
+			}
 			at, received := receipts[key]
 			if !received && !st.hasFeedData() {
 				continue
@@ -323,7 +331,12 @@ func (s *Store) feedSVs(now time.Time, receipts map[Key]time.Time) map[string]Fe
 		sh.mu.Unlock()
 	}
 	for key, at := range receipts {
-		out[key.Name()] = signalRow(key, at, now)
+		row := signalRow(key, at, now)
+		if health, ok := l2Health[key]; ok {
+			row.HealthCode, row.HealthIssueLevel = healthFor(key.G, key.Sig, health)
+			row.HealthSubcode = health
+		}
+		out[key.Name()] = row
 	}
 	return out
 }

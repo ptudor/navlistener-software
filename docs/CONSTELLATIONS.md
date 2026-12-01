@@ -17,8 +17,10 @@ orbit/clock equations — those live in `docs/MATH.md`. Health/URA/integrity int
 transport are `docs/DESIGN.md`.
 
 **The edge does not decode.** The C and ESP32 feeders forward UBX raw
-navigation records over GNF1. SBF and RTCM ingest paths are capture-only
-pending central decoders, apart from one SBF block of receiver telemetry (§2.2);
+navigation records over GNF1, and the ESP32 forwards a Septentrio receiver's SBF
+blocks whole. The SBF navigation pages listed in §2.2 are decoded centrally by the
+decoders that take the UBX frames, and one SBF block of receiver telemetry is
+decoded; every other SBF block and all RTCM are capture-only pending central decoders;
 the current feeder implementations do not provide
 the full planned receiver-format matrix. Navigation decoding, ephemeris
 assembly, and orbit propagation run centrally in `navlistener`.
@@ -50,14 +52,15 @@ natively (no remap on ingest) and which our feeds emit (`docs/OUTPUT.md §0`):
 means raw data can be retained when received, without a live navigation decoder.
 **Planned** identifies formats outside current decoder support. The message and
 frequency columns include both current coverage and extensions; the status column
-is the implementation boundary. SBF and RTCM remain capture-only even when the
-equivalent UBX navigation signal is decoded.
+is the implementation boundary. RTCM remains capture-only even when the
+equivalent UBX navigation signal is decoded; an SBF navigation page is decoded
+where §2.2 marks its block decoded.
 
 | Constellation | gnssId | Letter | Navigation formats | Signals / freqs | Source ICD (doc # / edition) | Status |
 |---|---|---|---|---|---|---|
 | **GPS** | 0 | G | L1 C/A **LNAV** (subframes 1–5); L2C/L5 **CNAV** (msg 10/11/30–37); L1C **CNAV-2** | L1 1575.42, L2 1227.60, L5 1176.45 MHz | IS-GPS-200 (Rev N, 2022); IS-GPS-705 (L5, Rev J); IS-GPS-800 (L1C, Rev J) | **LNAV and CNAV implemented**, including LNAV almanacs; CNAV-2 planned |
 | **Galileo** | 2 | E | E1-B **I/NAV** (word types 0–10, 16 reduced-CED, 17–20 FEC2, 63 dummy); E5a **F/NAV**; E5b **I/NAV**; E6-B **C/NAV** | E1 1575.42, E5a 1176.45, E5b 1207.14, E6 1278.75 MHz | Galileo OS SIS ICD Issue 2.2 (Nov 2025); Galileo HAS SIS ICD 1.0 (E6) | **E1-B I/NAV (including almanacs) and E5a F/NAV implemented**; E5b has CRC, reception, and signal-specific SHS/DVS/SISA status decoding while its ephemeris/clock application remains deferred; E6 C/NAV planned |
-| **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I) + B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV1/B-CNAV3 planned** |
+| **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I, and subframes 1–3 on B3I) + B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV1/B-CNAV3 planned** |
 | **GLONASS** | 6 | R | L1OF/L2OF **strings 1–15** (eph strings 1–4, time string 5, almanac 6–15) | L1 ~1602+k·0.5625, L2 ~1246+k·0.4375 MHz (FDMA, k=−7..+6); L3OC 1202.025 (CDMA, future) | GLONASS ICD Ed. 5.1 (2008, FDMA); GLONASS ICD CDMA Gen. Desc. Ed. 1.0 (L3OC) | **L1OF/L2OF implemented**, including almanacs; L3OC planned |
 | **QZSS** 🇯🇵 | 5 | J | L1 C/A **LNAV** (GPS-compatible); L2C/L5 **CNAV**; L1C **CNAV-2**; **L1S** (SLAS + DC Report); **L6** (L6D/L6E CLAS/MADOCA) | L1 1575.42, L2 1227.60, L5 1176.45, L1S 1575.42, L6 1278.75 MHz | IS-QZSS-PNT-005 (2023); IS-QZSS-L1S-005; IS-QZSS-L6-005 | LNAV/CNAV validation shipped, including LNAV almanacs; **CNAV-2/L1S/L6 planned** |
 | **NavIC/IRNSS** 🇮🇳 | 7 | I | L5/S **SPS NAV** (master frame, subframes 1–4); **L1 SPS** NAV (NVS-01 onward) | L5 1176.45, S 2492.028, **L1 1575.42** (NVS-01+) MHz | IRNSS SPS ICD Version 1.1 (Aug 2017); NavIC L1 SPS ICD 1.0 (2023) | **planned / captured raw only; no live decoder** |
@@ -78,9 +81,10 @@ way around. QZSS also broadcasts an SBAS-like service on L1S; see §3.
 
 ## 2. Nav-frame ingestion path
 
-The collector accepts UBX, SBF, and RTCM streams. Supported UBX navigation signals are
-decoded in `gnss/frame`; SBF and RTCM are framed, checked, and retained raw by the
-historian pending central decoders. See §2.1–§2.3 for connector and feeder support.
+The collector accepts UBX, SBF, and RTCM streams. Supported UBX navigation signals and
+the SBF navigation pages of §2.2 are decoded in `gnss/frame`; every SBF block and RTCM
+message is framed, checked, and retained raw by the historian, and RTCM has no central
+decoder yet. See §2.1–§2.3 for connector and feeder support.
 The parser's contract: **untrusted input**
 — every length, index, and bit-read is bounds-checked. A frame that fails parity/CRC is
 counted (`navlistener_nav_crc_fail_total{gnssid,sigid,source}` — the `source` label is
@@ -129,7 +133,8 @@ table):
 | 3 BDS | 0 | B1I D1 | `BdsD1` |
 | 3 BDS | 1,3 | B1I/B2I D2 | not decoded (`BdsD2` reserved), counted `bds_d2_deferred`; a subframe that passes BCH parity is reception only, at the D1 signal's row (`C##@0`, `C##@2`) |
 | 3 BDS | 2 | B2I D1 | not decoded (needs capture-verified ID mapping), counted `bds_b2i_deferred`; reception only at `C##@2` |
-| 3 BDS | 4,10 | B3I D1/D2 | not decoded, counted `bds_b3i_deferred`; reception only at `C##@4` |
+| 3 BDS | 4 | B3I D1 | `BdsD1`, on its own `C##@4` row: subframes 1–3 give health, URA, ephemeris and clock. They are the B1I subframes bit for bit (§2.2). The clock takes no group delay, because it is referenced to B3I (BDS-SIS-B3I-1.0 §5.2.4.10). Subframes 4–5 are not decoded from B3I: the almanac is taken from B1I |
+| 3 BDS | 10 | B3I D2 | not decoded (`BdsD2` reserved), counted `bds_d2_deferred`; reception only at `C##@4` |
 | 3 BDS | 5,6 | B1 Cp/Cd (B1C) | planned/unsupported (`BdsCnav1` reserved) |
 | 3 BDS | 7 | B2 ap (B2a companion) | planned/unsupported (needs capture-verified ID mapping) |
 | 3 BDS | 8 | B2 ad (B2a) | `BdsCnav2` |
@@ -155,43 +160,67 @@ currently implements only UBX input. The ESP32 configures and reads a P3's mosai
 for its own receiver status and forwards the blocks it configures to the collector
 ([SBF-RECEIVER.md](../esp32/docs/SBF-RECEIVER.md)). See the
 [mosaic-G5 P3 integration proposal](proposals/OBSERVER-TIME-MOTION-AND-SEPTENTRIO.md#custom-mosaic-g5-p3-observer)
-for the remaining telemetry and decoding work. SBF wraps
+for the remaining telemetry work. SBF wraps
 the *already-de-interleaved* ICD nav bits (Septentrio does the word unpacking on the
-receiver), so a future central decoder skips step 1 above and goes straight to parity/CRC +
+receiver), so central decoding skips step 1 above and goes straight to parity/CRC +
 parameter extraction. Both dial and push paths retain the original CRC-checked blocks.
+
+**Central decoding.** A page the receiver marked as passing its parity or CRC check, of a
+block marked *decoded* below, is converted to the frame a u-blox receiver delivers for the
+same broadcast (`ingest.SBFNavigationWords`) and goes through the §2.1 decoder for that
+signal. It must pass the collector's own parity or CRC check and identity checks there
+before it becomes health, orbit, clock or detector input, and one that fails gives nothing.
+Checked on three minutes of a mosaic-G5 P3's output (966 verified pages,
+`go/internal/ingest/testdata`): every page passes the collector's check, and every page a
+u-blox receiver also delivered is the same message bit for bit (GPS L1 C/A 52, GPS L5 57,
+GLONASS L1OF 70 and L2OF 90, Galileo E1 96 and E5a 18, BeiDou B1I 27 and B2a 134). The 245
+E5b pages have no u-blox counterpart there and pass the I/NAV CRC. Of the 90 B3I
+subframes, the 54 from subframes 1–3 that a u-blox receiver delivered on B1I are those B1I
+subframes bit for bit; some subframe 5 pages differ between the two signals. No QZSS
+satellite and no verified L2C page is in that capture, so those two paths rest on the
+reference guide's layouts. Limits of the decoded blocks:
+
+- `GALRawINAV`: a page built from one E1 and one E5b sub-page stays reception only,
+  because the block does not say which band sent the odd part and that part differs
+  between the bands. E5b pages give the E5b status subset of §2.1.
+- `BDSRaw`: the block does not mark D1 or D2. The ICD assigns each ranging code a
+  satellite type (BDS-SIS-B3I-1.0 Table 4-1), and a GEO's page is D2, which stays reception
+  only. B2I stays reception only.
+- `QZSRawL1CA`: L1 C/A is decoded; L1 C/B stays reception only.
+
 The receiver card counts each navigation page in the P3's configured Res3 stream once
 when its SBF source, satellite, payload length and receiver-reported broadcast CRC or
-parity status agree. Signal totals use the canonical receiver identifiers, including
+parity status agree, and for a decoded block when the page has also passed the
+collector's own check. Signal totals use the canonical receiver identifiers, including
 BeiDou B3I (3:4). Mixed Galileo I/NAV pages count once under E1 and require permission
 for both E1 and E5b. MeasEpoch can refresh the receiver's last-seen time. ReceiverStatus
 (4014) supplies the front-end gains for the station RF state (`DEFENSE-PNT.md §2`).
-The block-specific satellite navigation decoders in this table are planned
-(the block ID's low 13 bits, ignoring the 3-bit revision):
+The blocks (the block ID's low 13 bits, ignoring the 3-bit revision):
 
-| SBF block | ID | Yields |
-|---|---|---|
-| `GPSRawCA` | 4017 | GPS L1 C/A LNAV subframe → `GpsLnav` |
-| `GPSRawL2C` | 4018 | GPS L2C CNAV message → `GpsCnav` |
-| `GPSRawL5` | 4019 | GPS L5 CNAV message → `GpsCnav` |
-| `GPSRawL1C` | 4221 | GPS L1C CNAV-2 → `GpsCnav2` |
-| `GLORawCA` | 4026 | GLONASS L1/L2 OF string → `GloNav` |
-| `GALRawFNAV` | 4022 | Galileo E5a F/NAV page → `GalFnav` |
-| `GALRawINAV` | 4023 | Galileo E1-B/E5b I/NAV page → `GalInav` |
-| `GALRawCNAV` | 4024 | Galileo E6-B C/NAV page → `GalCnav` |
-| `BDSRaw` | 4047 | BeiDou B1I/B3I D1/D2 → `BdsD1`/`BdsD2` |
-| `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` |
-| `BDSRawB2a` | 4219 | BeiDou B-CNAV2 → `BdsCnav2` |
-| `BDSRawB2b` | 4242 | BeiDou B-CNAV3 → `BdsCnav3` |
-| `QZSRawL1CA` | 4066 | **QZSS L1 C/A LNAV** → `QzsLnav` |
-| `QZSRawL2C` | 4067 | QZSS L2C CNAV → `QzsCnav` |
-| `QZSRawL5` | 4068 | QZSS L5 CNAV → `QzsCnav` |
-| `QZSRawL6` | 4069 | **QZSS L6D/L6E** → `QzsL6` |
-| `QZSRawL1S` | 4228 | **QZSS L1S** SLAS/DC-report → `QzsL1s` |
-| `QZSRawL1C` | 4227 | QZSS L1C CNAV-2 → `QzsCnav2` |
-| `NAVICRaw` | **4093** | **NavIC L5/S SPS NAV** → `NavicNav` |
-| `NAVICLNAVRaw` | 4259 | NavIC L1 SPS NAV → `NavicL1Nav` |
-| `GEORawL1` | 4020 | SBAS L1 C/A block → `SbasL1` |
-| `GEORawL5` | 4021 | SBAS L5 DFMC block → `SbasL5` ◇ |
+| SBF block | ID | Yields | Central decoding |
+|---|---|---|---|
+| `GPSRawCA` | 4017 | GPS L1 C/A LNAV subframe → `GpsLnav` | decoded |
+| `GPSRawL2C` | 4018 | GPS L2C CNAV message → `GpsCnav` | decoded |
+| `GPSRawL5` | 4019 | GPS L5 CNAV message → `GpsCnav` | decoded |
+| `GPSRawL1C` | 4221 | GPS L1C CNAV-2 → `GpsCnav2` | planned |
+| `GLORawCA` | 4026 | GLONASS L1/L2 OF string → `GloNav` | decoded |
+| `GALRawFNAV` | 4022 | Galileo E5a F/NAV page → `GalFnav` | decoded |
+| `GALRawINAV` | 4023 | Galileo E1-B/E5b I/NAV page → `GalInav` | decoded, single-band pages |
+| `GALRawCNAV` | 4024 | Galileo E6-B C/NAV page → `GalCnav` | planned |
+| `BDSRaw` | 4047 | BeiDou B1I/B3I D1/D2 → `BdsD1`/`BdsD2` | D1 decoded; D2 planned |
+| `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` | planned |
+| `BDSRawB2a` | 4219 | BeiDou B-CNAV2 → `BdsCnav2` | decoded |
+| `BDSRawB2b` | 4242 | BeiDou B-CNAV3 → `BdsCnav3` | planned |
+| `QZSRawL1CA` | 4066 | **QZSS L1 C/A LNAV** → `QzsLnav` | decoded (L1 C/A) |
+| `QZSRawL2C` | 4067 | QZSS L2C CNAV → `QzsCnav` | decoded |
+| `QZSRawL5` | 4068 | QZSS L5 CNAV → `QzsCnav` | decoded |
+| `QZSRawL6` | 4069 | **QZSS L6D/L6E** → `QzsL6` | planned |
+| `QZSRawL1S` | 4228 | **QZSS L1S** SLAS/DC-report → `QzsL1s` | planned |
+| `QZSRawL1C` | 4227 | QZSS L1C CNAV-2 → `QzsCnav2` | planned |
+| `NAVICRaw` | **4093** | **NavIC L5/S SPS NAV** → `NavicNav` | planned |
+| `NAVICLNAVRaw` | 4259 | NavIC L1 SPS NAV → `NavicL1Nav` | planned |
+| `GEORawL1` | 4020 | SBAS L1 C/A block → `SbasL1` | planned; pages are counted |
+| `GEORawL5` | 4021 | SBAS L5 DFMC block → `SbasL5` ◇ | planned |
 
 Septentrio block 4093 carries NavIC raw navigation data. Its central decoder
 is part of the planned NavIC support.
@@ -202,8 +231,8 @@ is part of the planned NavIC support.
 > (Septentrio may not yet emit a NavIC-L1 raw block at all) — must be re-verified against the
 > receiver's *shipping* firmware SBF Reference Guide and actual capabilities before
 > implementing live block decoders. Septentrio adds raw-nav blocks per firmware
-> release; this table is a decoding plan, not an implemented dispatch table or a
-> guarantee that a particular module emits every listed block.
+> release; a row marked planned is a decoding plan, not an implemented dispatch or a
+> guarantee that a particular module emits that block.
 
 ### 2.3 RTCM3 — ephemeris & SSR
 
@@ -401,7 +430,7 @@ metadata: the collector dispatches decode on `(gnssId, sigId)`, so `0` still dec
 
 This registry reserves identifiers for planned formats as well as implemented
 decoders. SBF block numbers describe receiver formats, not live central decoding;
-use §1 and §2.1 for current coverage.
+use §1, §2.1 and §2.2 for current coverage.
 
 | # | Name | Constellation / signal | Raw payload | Source |
 |---|---|---|---|---|
@@ -411,7 +440,7 @@ use §1 and §2.1 for current coverage.
 | 0x20 | `GalInav` | Galileo E1-B / E5b I/NAV (same page layout; complete E1 navigation decode and E5b status-subset decode) | 240-bit page (2×120b half-pages) | UBX (2,0/1/5/6) / SBF 4023 |
 | 0x21 | `GalFnav` | Galileo E5a F/NAV | 244-bit page | UBX (2,3/4) / SBF 4022 |
 | 0x22 | `GalCnav` (reserved/planned) | Galileo E6-B C/NAV | 486-bit page | SBF 4024 |
-| 0x30 | `BdsD1` | BeiDou B1I D1 (MEO/IGSO) | 300-bit subframe | UBX (3,0) / SBF 4047 |
+| 0x30 | `BdsD1` | BeiDou B1I and B3I D1 (MEO/IGSO) | 300-bit subframe | UBX (3,0/4) / SBF 4047 |
 | 0x31 | `BdsD2` (reserved/planned) | BeiDou B1I D2 (GEO) | 300-bit subframe | raw capture only |
 | 0x32 | `BdsCnav1` (reserved/planned) | BeiDou B1C B-CNAV1 | frame (1800 symbols → payload) | raw capture only |
 | 0x33 | `BdsCnav2` | BeiDou B2a B-CNAV2 | 600-symbol frame (288-bit message) | UBX (3,8) / SBF 4219 |
