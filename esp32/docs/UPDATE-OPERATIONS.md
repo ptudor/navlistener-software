@@ -222,6 +222,22 @@ Use `resume --prepare-only --release N` to continue an interrupted build.
 When ready to publish, supply the approved configuration and run `make release-resume RELEASE=N`.
 The publisher checks both origins against the recorded starting timestamp before pushing the release.
 
+A prepared candidate does not keep. Its timestamp was signed when it was prepared and
+expires 14 days later, so publish within that time: `release-resume` prints the remaining
+lifetimes, refuses a candidate whose timestamp, snapshot or channel metadata has expired,
+and does so before any tag or push. Replace a candidate that is too old, or that testing
+showed to be wrong, with a successor built on it:
+`release.py --config "$RELEASE_CONFIG" release --prepare-only --supersede-prepared N --notes RELEASE-NOTES.md`.
+The successor takes the next number and is the one to resume and publish. The replaced
+candidate's files are published with it, because the successor's signed metadata was
+built on them, and its release stays listed by the releases role; `release-promote`
+refuses it, so no channel selects a build that was replaced before it reached a device.
+
+`main` may move on between preparing and publishing. The publisher pushes the release tag
+and leaves a branch that already contains the release commit as it is. It advances a
+branch that is behind, and refuses one that does not contain the commit before creating
+the tag.
+
 Use the actual reserved number; metadata-only transactions print names such
 as `metadata-7`, which `release-resume` also accepts. Do not edit or delete
 published images or reduce metadata versions to undo an interrupted release.

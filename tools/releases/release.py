@@ -109,6 +109,45 @@ def clean(config):
     if not idf.is_dir() or git("rev-parse", "HEAD", cwd=idf) != pin["esp_idf_revision"] or git("status", "--porcelain", "--untracked-files=no", cwd=idf):
         raise ValueError(f"activate the pinned, clean ESP-IDF {pin['esp_idf_tag']} environment before releasing")
 
+def source_refs(remote, revision, branch, tag, *, source=SOURCE):
+    """The refs one software remote still needs for a release.
+
+    Always the tag. The branch only to advance it: a candidate prepared earlier
+    is published from a commit the branch has since moved past, and pushing that
+    commit to the branch would be refused as a rewind after the tag had already
+    gone out with it. A branch that neither contains the release commit nor can
+    be fast-forwarded to it is refused here, before any tag exists.
+    """
+    listed = git("ls-remote", remote, f"refs/heads/{branch}", cwd=source).split()
+    tip = listed[0] if listed else None
+
+    def descends(descendant, ancestor):
+        result = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=source,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode not in (0, 1):
+            raise ValueError(f"{remote}/{branch} is at a commit this checkout does not have; fetch it before publishing")
+        return result.returncode == 0
+
+    if tip is None or (tip != revision and descends(revision, tip)):
+        return [f"{revision}:refs/heads/{branch}", f"refs/tags/{tag}"]
+    if tip == revision or descends(tip, revision):
+        return [f"refs/tags/{tag}"]
+    raise ValueError(f"{remote}/{branch} does not contain the release commit and is not behind it; "
+                     "integrate the release commit into that branch before publishing")
+
+def require_current(repository, successor):
+    """Refuse to publish online metadata that devices already reject as expired.
+
+    The timestamp, snapshot and channel roles are signed when a candidate is
+    prepared, so one published much later arrives with little or none of their
+    lifetime left. Checked before anything leaves this machine.
+    """
+    expiry = repository.expiry()
+    expired = [role for role in ("timestamp", "snapshot", *CHANNELS) if expiry[role] <= repository.now]
+    if expired:
+        raise ValueError(f"the prepared {', '.join(expired)} metadata expired on "
+                         f"{min(expiry[role] for role in expired):%Y-%m-%d}; devices would refuse it. {successor}")
+
 def save_transaction(directory, transaction, signers):
     role = "releases" if directory.name.isdecimal() else "timestamp"
     envelope = Metadata(Targets(unrecognized_fields={"transaction": transaction}))
@@ -285,12 +324,20 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             print(f"Signed release {tx['sequence']} prepared at {candidate}")
             return
         if tx["phase"] == "prepared" and "revision" in tx:
+            # Nothing has left this machine yet, so a candidate that can no longer be
+            # published is refused while it can still be superseded.
+            held = Repository(candidate, signers); held.load(bootstrap)
+            report_lifetimes(held)
+            require_current(held, f"Prepare its successor: release --prepare-only --supersede-prepared {tx['sequence']}")
             if "prepared_from_timestamp" in tx:
                 previous = public_timestamp(config["origins"])
                 if previous is not None and previous != tx["prepared_from_timestamp"]:
                     raise ValueError("public timestamp differs from the base of the prepared release")
                 tx["previous_timestamp"] = previous
             tag = TAGS[config["track"]].format(tx["sequence"])
+            # Settle every remote's push before the tag exists. A push refused after
+            # that leaves a published tag and a candidate that cannot be superseded.
+            pushes = [(remote, source_refs(remote, tx["revision"], config["branch"], tag)) for remote in config["remotes"]]
             try:
                 revision = git("rev-parse", f"{tag}^{{commit}}")
             except subprocess.CalledProcessError:
@@ -298,8 +345,8 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
                 revision = tx["revision"]
             if revision != tx["revision"]:
                 raise ValueError("release tag already names a different source commit")
-            for remote in config["remotes"]:
-                subprocess.run(["git", "push", remote, f"{tx['revision']}:refs/heads/{config['branch']}", f"refs/tags/{tag}"], cwd=SOURCE, check=True)
+            for remote, refs in pushes:
+                subprocess.run(["git", "push", remote, *refs], cwd=SOURCE, check=True)
             tx["phase"] = "source-pushed"; save_transaction(directory, tx, signers)
         files = {name: (candidate / name).read_bytes() for name in index}
         repository = Repository(candidate, signers); repository.load(bootstrap, renewing=tx.get("action") in RENEWALS)
@@ -523,6 +570,10 @@ def main():
         else:
             if args.command in ("promote","withdraw"):
                 if f"releases/{args.release}.json" not in base.metadata["releases"].signed.targets:raise ValueError("release is not authorized by the offline release role")
+                # A superseded candidate's files are published with its successor, which was
+                # built on them, and it stays authorized. It was replaced before it reached
+                # a device, so no channel may select it.
+                if args.command=="promote" and str(args.release) in superseded:raise ValueError(f"release {args.release} was superseded before publication; promote its successor")
                 old=base.channel_value(args.channel)
                 if args.command=="promote" and args.release in old["withdrawn"]:raise ValueError("withdrawn release cannot be promoted; publish a new release")
                 if args.command=="withdraw" and len(set(old["withdrawn"]+[args.release]))>32:raise ValueError("withdrawal list exceeds the device profile")

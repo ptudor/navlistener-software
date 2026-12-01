@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -342,12 +343,14 @@ class AdapterTests(unittest.TestCase):
             release.configuration(config_path)
         directory = Path(config["state_dir"]) / "transactions/2"
         candidate = directory / "candidate"
-        candidate.mkdir(parents=True)
+        directory.mkdir(parents=True)
+        shutil.copytree(self.base / "open-state/repository", candidate)
         artifact = candidate / "sample.bin"
         artifact.write_bytes(b"sample")
         tx = {"phase": "signed", "sequence": 2, "revision": "a" * 40, "prepared_from_timestamp": "b" * 64}
         release.freeze_candidate(directory, tx, signers)
-        with patch.object(release, "public_timestamp") as public, patch.object(release, "git") as git, patch.object(release, "publish") as publish:
+        with patch.object(release, "public_timestamp") as public, patch.object(release, "git") as git, patch.object(release, "publish") as publish, \
+                contextlib.redirect_stdout(io.StringIO()):
             release.finish(directory, tx, config, signers, root, prepare_only=True)
             self.assertEqual(release.load_transaction(directory, signers)["phase"], "prepared")
             public.assert_not_called()
@@ -359,6 +362,95 @@ class AdapterTests(unittest.TestCase):
                 release.finish(directory, tx, config, signers, root, prepare_only=True)
             git.assert_not_called()
             publish.assert_not_called()
+
+    def test_prepared_release_with_expired_online_metadata_is_refused_before_anything_is_pushed(self):
+        config, signers, root = release.configuration(self.release_config())
+        directory = Path(config["state_dir"]) / "transactions/2"
+        directory.mkdir(parents=True)
+        # Prepared twenty days ago: its timestamp lapsed six days ago.
+        old = Repository(directory / "candidate", signers, now=datetime.now(timezone.utc) - timedelta(days=20))
+        old.bootstrap(); old.publish_local()
+        tx = {"phase": "signed", "sequence": 2, "revision": "a" * 40, "prepared_from_timestamp": "b" * 64}
+        release.freeze_candidate(directory, tx, signers)
+        with patch.object(release, "public_timestamp") as public, patch.object(release, "git") as git, \
+                patch.object(release, "publish") as publish, patch.object(release.subprocess, "run") as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, r"prepared timestamp metadata expired on \d{4}-\d\d-\d\d.*--supersede-prepared 2"):
+                release.finish(directory, tx, config, signers, root)
+            for untouched in (public, git, publish, run):
+                untouched.assert_not_called()
+        self.assertEqual(release.load_transaction(directory, signers)["phase"], "prepared")
+
+    def test_source_push_leaves_an_advanced_branch_alone_and_refuses_a_diverged_one(self):
+        work = Path(tempfile.mkdtemp(dir=self.base))
+        remote = Path(tempfile.mkdtemp(dir=self.base)) / "remote.git"
+        def run(*args, cwd=work):
+            return subprocess.check_output(["git", "-c", "user.name=release-test", "-c", "user.email=release-test@example.invalid",
+                                            "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
+        def commit(name):
+            (work / name).write_text(name)
+            run("add", "--", name); run("commit", "--quiet", "-m", name)
+            return run("rev-parse", "HEAD")
+        run("init", "--quiet", "--bare", str(remote), cwd=self.base)
+        run("init", "--quiet", "-b", "main")
+        reserved = commit("BUILD_NUMBER")
+        tag = "firmware-open-5"
+        branch, tagged = f"{reserved}:refs/heads/main", f"refs/tags/{tag}"
+        refs = lambda revision=reserved: release.source_refs(str(remote), revision, "main", tag, source=work)
+        # A new remote, and one whose branch is behind the release commit, take the branch too.
+        self.assertEqual(refs(), [branch, tagged])
+        run("push", "--quiet", str(remote), f"{reserved}:refs/heads/main")
+        self.assertEqual(refs(), [tagged])
+        later = commit("later-work")
+        self.assertEqual(refs(later), [f"{later}:refs/heads/main", tagged])
+        # The branch has moved past the reserved commit: it contains the release and is left
+        # alone, so the push that follows cannot be refused as a rewind after the tag went out.
+        run("push", "--quiet", str(remote), "main:refs/heads/main")
+        self.assertEqual(refs(), [tagged])
+        run("tag", "-a", tag, reserved, "-m", "release")
+        run("push", "--quiet", str(remote), *refs())
+        self.assertEqual(run("ls-remote", str(remote), "refs/heads/main").split()[0], later)
+        self.assertEqual(run("ls-remote", str(remote), f"refs/tags/{tag}^{{}}").split()[0], reserved)
+        # A branch that does not contain the release commit is refused before any tag exists.
+        run("checkout", "--quiet", "--orphan", "elsewhere"); run("rm", "--quiet", "-rf", ".")
+        unrelated = commit("unrelated")
+        run("push", "--quiet", "--force", str(remote), f"{unrelated}:refs/heads/main")
+        with self.assertRaisesRegex(ValueError, "does not contain the release commit"):
+            refs()
+        # So is one at a commit this checkout has never fetched.
+        other = Path(tempfile.mkdtemp(dir=self.base))
+        run("clone", "--quiet", str(remote), str(other), cwd=self.base)
+        (other / "elsewhere-only").write_text("x")
+        run("add", "--", "elsewhere-only", cwd=other); run("commit", "--quiet", "-m", "elsewhere", cwd=other)
+        run("push", "--quiet", str(remote), "HEAD:refs/heads/main", cwd=other)
+        with self.assertRaisesRegex(ValueError, "does not have; fetch it"):
+            refs()
+
+    def test_a_superseded_release_stays_authorized_and_cannot_be_promoted(self):
+        config_path = self.release_config()
+        config, signers, root = release.configuration(config_path)
+        state = Path(config["state_dir"])
+        state.mkdir(parents=True)
+        shutil.copytree(self.base / "open-state/repository", state / "repository")
+        repository = Repository(state / "repository", signers); repository.load(root)
+        for sequence in (2, 3):
+            signed, key = sign_image(self.image(), signers.config, True)
+            repository.add_release(sequence=sequence, version="0.1.0", revision="a" * 40, image=signed, board_family=board_family(signed),
+                boot_key_id=key, provenance=b"{}", licenses=b"[]", notes=b"notes\n", layout=3)
+        repository.publish_local()
+        # Release 3 was prepared on top of the unpublished candidate 2 and then published.
+        for name, tx in (("2", {"phase": "prepared", "sequence": 2}), ("3", {"phase": "complete", "sequence": 3, "supersedes": 2})):
+            (state / "transactions" / name).mkdir(parents=True)
+            release.save_transaction(state / "transactions" / name, tx, signers)
+        def promote(sequence):
+            argv = ["release.py", "--config", str(config_path), "promote", "--release", str(sequence), "--channel", "canary", "--percent", "5"]
+            with patch.object(sys, "argv", argv), patch.object(release, "clean"), patch.object(release, "public_timestamp", return_value=None), \
+                    patch.object(release, "finish") as finish, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                release.main()
+            return finish
+        with self.assertRaisesRegex(ValueError, "release 2 was superseded before publication; promote its successor"):
+            promote(2)
+        promote(3).assert_called_once()
 
     def test_superseded_candidate_requires_the_signed_inventory_and_original_base(self):
         config, signers, _ = release.configuration(self.release_config(open_approved=False), prepare_only=True)
