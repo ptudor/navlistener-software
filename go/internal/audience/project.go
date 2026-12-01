@@ -44,6 +44,13 @@ func ProjectPublic(f *ingest.RawFrame) (*ingest.RawFrame, bool) {
 	if err != nil || !c.PublicEligible() {
 		return nil, false
 	}
+	// MeasEpoch groups can span constellations. Their GNF1 header has no signal
+	// identity. Publish station activity only under an unrestricted attributed
+	// grant until individual SBF signals are projected through the allow-list.
+	if f.MsgType == ingest.SBFMeasEpochBlock && len(f.SBFHeader) != 0 &&
+		(!c.PublicAttributed() || len(c.Publication.Signals) != 0) {
+		return nil, false
+	}
 	// f.SigID is the raw receiver tag (Galileo E1-B arrives as sigId 1);
 	// AllowsSignal compares it in the canonical signal space the grant is
 	// stored in, so the documented "2:0" grant admits real E1-B traffic. The

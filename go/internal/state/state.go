@@ -729,6 +729,8 @@ type Store struct {
 	capMu    sync.Mutex
 	caps     map[string]*capStation
 	declared map[string][]CapSignal
+	// Latest measured SBF epoch per station, guarded by capMu.
+	sbfLastMeasured map[string]time.Time
 }
 
 // New builds a Store with n shards (n >= 1).
@@ -749,6 +751,7 @@ func New(n int) *Store {
 		agcRestore:       make(map[string]map[int]agcBaseline),
 		gainRestore:      make(map[string]map[uint8]agcBaseline),
 		caps:             make(map[string]*capStation),
+		sbfLastMeasured:  make(map[string]time.Time),
 	}
 	for i := range s.shards {
 		s.shards[i] = &shard{m: make(map[Key]*svState)}
@@ -822,6 +825,14 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 	// envelope so a byte frame's zero svId is counted as what it is (a captured
 	// byte frame), not as an out-of-envelope GPS header.
 	if f.Obs == nil && f.Words == nil {
+		if f.Source != "" && f.HasSBFCodeMeasurement() {
+			at := f.ObservationTime()
+			s.capMu.Lock()
+			if at.After(s.sbfLastMeasured[f.Source]) {
+				s.sbfLastMeasured[f.Source] = at
+			}
+			s.capMu.Unlock()
+		}
 		if !s.projection {
 			metrics.CapturedOnlyTotal.WithLabelValues(f.Source, "byte_frame").Inc()
 		}

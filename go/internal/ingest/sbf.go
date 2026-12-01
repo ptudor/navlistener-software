@@ -18,11 +18,13 @@ import (
 // A dial capture and an sbf push session (wire.SBFFormat) give the same frame: the
 // block number and body with the original header, kept for the historian and exact
 // reconstruction. One block is decoded as well: ReceiverStatus, whose front-end gains
-// feed the station RF state (sbf_receiver_status.go). Navigation, measurement and
-// solution blocks are captured only.
+// feed the station RF state (sbf_receiver_status.go). A valid MeasEpoch also
+// supplies the station's last measurement time. All original blocks are retained.
 const (
-	sbfSync1 = '$'
-	sbfSync2 = '@'
+	// SBFMeasEpochBlock contains a receiver's code and carrier measurements.
+	SBFMeasEpochBlock = 4027
+	sbfSync1          = '$'
+	sbfSync2          = '@'
 	// sbfScanBuf is the bufio buffer scanSBF peeks whole blocks out of. The real
 	// overrun invariant is: the largest Peek extent is the largest
 	// multiple-of-4 uint16 Length (65532) minus the 2 already-consumed sync bytes
@@ -91,6 +93,46 @@ func scanSBF(r io.Reader, source string, now func() time.Time, emit func(*RawFra
 		}
 		emit(f)
 	}
+}
+
+// HasSBFCodeMeasurement reports whether a validated MeasEpoch contains a satellite
+// pseudorange. Every secondary range is relative to its group's primary range.
+// Walk all groups before accepting any evidence, including extended sub-blocks.
+func (f *RawFrame) HasSBFCodeMeasurement() bool {
+	body := f.Bytes
+	if f.MsgType != SBFMeasEpochBlock || len(f.SBFHeader) != 8 || len(body) < 12 {
+		return false
+	}
+	groups, primarySize, secondarySize := int(body[6]), int(body[7]), int(body[8])
+	if groups == 0 || primarySize < 20 || body[9]&0x80 != 0 { // empty or scrambled epoch
+		return false
+	}
+	remaining := body[12:]
+	var measured bool
+	for range groups {
+		if len(remaining) < primarySize {
+			return false
+		}
+		primary := remaining[:primarySize]
+		secondaries := int(primary[19])
+		if secondaries > 0 && secondarySize < 12 {
+			return false
+		}
+		size := primarySize + secondaries*secondarySize
+		if size > len(remaining) {
+			return false
+		}
+		// SBF-REF satellite number ranges used by the observer's sbf_svid.
+		svid := primary[2]
+		knownSV := (svid >= 1 && svid <= 61) || (svid >= 63 && svid <= 68) ||
+			(svid >= 71 && svid <= 106) || (svid >= 120 && svid <= 245)
+		// Both CodeMSB and CodeLSB are zero when the code is unavailable.
+		if knownSV && (primary[3]&0x0f != 0 || binary.LittleEndian.Uint32(primary[4:8]) != 0) {
+			measured = true
+		}
+		remaining = remaining[size:]
+	}
+	return measured && len(remaining) < 4 // the wire length includes word padding
 }
 
 // crc16ccitt is the CRC-16-CCITT (poly 0x1021, init 0, unreflected) Septentrio

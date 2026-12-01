@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,58 @@ import (
 	"github.com/ptudor/navlistener/internal/ingest"
 	"github.com/ptudor/navlistener/internal/state"
 )
+
+func TestSeptentrioMeasurementLastSeen(t *testing.T) {
+	// Synthetic CRC-valid MeasEpoch with a primary range and a secondary sub-block.
+	block, err := hex.DecodeString("2440c35ebb2f380050d41200fd0801180c00000000000b0140e20100000000000000007a0000000100000000000000000000000000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	operator, public, events := state.New(1), state.NewProjection(1), state.NewProjection(1)
+	frames := make(chan *ingest.RawFrame, 8)
+	for _, tc := range []struct {
+		id         string
+		age        time.Duration
+		mode       identity.AggregateUse
+		metadata   identity.StationMetadata
+		restricted bool
+	}{
+		{"public-mosaic", 7 * time.Second, identity.AggregatePublicAttributed, identity.MetadataCoarse, false},
+		{"public-mosaic", 30 * time.Second, identity.AggregatePublicAttributed, identity.MetadataCoarse, false},
+		{"private-mosaic", time.Second, identity.AggregatePrivate, identity.MetadataNone, false},
+		{"replayed-mosaic", 90 * time.Second, identity.AggregatePublicAttributed, identity.MetadataCoarse, false},
+		{"restricted-mosaic", time.Second, identity.AggregatePublicAttributed, identity.MetadataCoarse, true},
+		{"anonymous-mosaic", time.Second, identity.AggregatePublicAnonymous, identity.MetadataNone, false},
+	} {
+		f := scanOne(t, block, now)
+		f.Source, f.Recv, f.RecvLocal, f.RecvStamped = tc.id, now.Add(-tc.age), now, true
+		f.Observer = identity.NewPrivateContext(tc.id, identity.CredentialToken)
+		f.Observer.Publication.AggregateUse = tc.mode
+		f.Observer.Publication.StationMetadata = tc.metadata
+		if tc.restricted {
+			f.Observer.Publication.Signals = []identity.Signal{{GnssID: 0, SigID: 0}}
+		}
+		frames <- f
+	}
+	close(frames)
+	var last atomic.Int64
+	decodeLoop(frames, operator, public, events, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), &last, nil, nil, nil)
+	ages := public.ReceiverLastSeen(now)
+	if age, ok := ages["public-mosaic"]; !ok || age != 7 || len(ages) != 1 {
+		t.Fatalf("public station ages = %v", ages)
+	}
+	if _, ok := operator.ReceiverLastSeen(now)["private-mosaic"]; !ok {
+		t.Fatal("private measurement missing from operator view")
+	}
+	if len(public.FeedCapabilityReports(now)) != 0 || len(public.FeedStationRF(now)) != 0 {
+		t.Fatal("station timestamp created capability or RF evidence")
+	}
+	public.Reset()
+	if len(public.ReceiverLastSeen(now)) != 0 {
+		t.Fatal("measurement survived authorization reset")
+	}
+}
 
 // TestDecodeLoopDrainsAllFramesBeforeClose guards decodeLoop must apply
 // every frame a producer sends, including ones sent concurrently right up until

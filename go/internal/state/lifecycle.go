@@ -46,6 +46,7 @@ func (s *Store) Reset() {
 	s.agcRestore = make(map[string]map[int]agcBaseline)
 	s.gainRestore = make(map[string]map[uint8]agcBaseline)
 	s.caps = make(map[string]*capStation)
+	clear(s.sbfLastMeasured)
 	// Declarations are authorization evidence too. They are relearned from
 	// post-change trusted receipts; retaining them could expose a withdrawn
 	// station through capability reports/events even with no new nav frames.

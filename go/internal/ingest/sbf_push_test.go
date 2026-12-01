@@ -33,6 +33,47 @@ func sbfFixture(t *testing.T, s string) []byte {
 	return b
 }
 
+func TestSBFCodeMeasurementEvidence(t *testing.T) {
+	// One primary range in a 24-byte extended sub-block and one secondary.
+	body := make([]byte, 12+24+12)
+	body[6], body[7], body[8] = 1, 24, 12
+	body[14], body[16], body[31] = 11, 1, 1
+	for _, tc := range []struct {
+		name string
+		edit func([]byte)
+		want bool
+	}{
+		{"measured", func([]byte) {}, true},
+		{"no range", func(b []byte) { b[16] = 0 }, false},
+		{"no satellite", func(b []byte) { b[14] = 0 }, false},
+		{"reserved satellite", func(b []byte) { b[14] = 110 }, false},
+		{"empty", func(b []byte) { b[6] = 0 }, false},
+		{"scrambled", func(b []byte) { b[9] = 0x80 }, false},
+		{"short primary", func(b []byte) { b[7] = 19 }, false},
+		{"short secondary", func(b []byte) { b[8] = 8 }, false},
+		{"missing second group", func(b []byte) { b[6] = 2 }, false},
+		{"truncated secondaries", func(b []byte) { b[31] = 2 }, false},
+		{"unexpected trailing words", func(b []byte) { b[31] = 0 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := bytes.Clone(body)
+			tc.edit(b)
+			block := sbfWrap(SBFMeasEpochBlock, b)
+			f, err := RestoreSBF(SBFMeasEpochBlock, b, block[:8])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.HasSBFCodeMeasurement(); got != tc.want {
+				t.Fatalf("code measurement = %t, want %t", got, tc.want)
+			}
+			f.SBFHeader = nil
+			if f.HasSBFCodeMeasurement() {
+				t.Fatal("legacy body without verified SBF framing established liveness")
+			}
+		})
+	}
+}
+
 // sbfTestBlock builds a CRC-valid block of the given ID and total length.
 func sbfTestBlock(id uint16, length int) []byte {
 	b := make([]byte, length)
