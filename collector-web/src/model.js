@@ -48,7 +48,16 @@ export const GPS_L5_SERVICE_STATUS = Object.freeze({
   source: 'https://www.gps.gov/civil-navigation-cnav-message',
 })
 
-export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
+// Presentation policy for verified Galileo E5 reception whose signal-specific
+// broadcast health has not been decoded into this row. Retire this exception as
+// each E5 ingest path gains complete health decoding; health_code remains the
+// raw contract and is never rewritten here.
+export const GALILEO_E5_RECEPTION_STATUS = Object.freeze({
+  phase: 'reception-only',
+  reviewed: '2026-12-01',
+})
+
+export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS, galileoE5Status = GALILEO_E5_RECEPTION_STATUS) {
   const broadcast = health([signal])
   const preOperational = l5ServiceStatus.phase === 'pre-operational'
     && signal.gnssid === 0 && [6, 7].includes(signal.sigid)
@@ -58,9 +67,15 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
     && signal.health_code === 3 && signal.health_subcode === 1 && signal.health_issue_level === 2
     && signal.alert === false && signal.wn_mismatch !== true
     && signal.acc_index !== 15 && signal.acc_index !== -16
-  return expectedFlag
-    ? { name: 'Pre-operational', tone: 'warning', kind: 'preoperational', preOperational }
-    : { ...broadcast, preOperational }
+  if (expectedFlag) return { name: 'Pre-operational', tone: 'warning', kind: 'preoperational', preOperational, galileoE5Exception: false }
+
+  const galileoE5Exception = galileoE5Status.phase === 'reception-only'
+    && signal.gnssid === 2 && [3, 5].includes(signal.sigid)
+    && signal.health_code === 0
+  if (galileoE5Exception && broadcast.kind === 'unknown') {
+    return { name: 'Reception only', tone: 'warning', kind: 'receptiononly', preOperational, galileoE5Exception }
+  }
+  return { ...broadcast, preOperational, galileoE5Exception }
 }
 
 // The u-blox signal identifiers the feed serves beside each constellation's

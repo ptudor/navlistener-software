@@ -68,7 +68,9 @@ const presentSystems = computed(() => {
 })
 const flaggedCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('flagged')).length)
 const preoperationalCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('preoperational')).length)
+const receptionOnlyCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('receptiononly')).length)
 const hasGPSL5Context = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).preOperational)))
+const hasGalileoE5Context = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).galileoE5Exception)))
 const activeSystems = computed(() => {
   return coverageActivity.value.map((activity) => ({
     ...SYSTEMS.find((system) => system.id === activity.id),
@@ -158,6 +160,7 @@ function healthText(info) {
     OK: 'health.ok',
     'Partly known': 'health.partly_known',
     'Pre-operational': 'health.preoperational',
+    'Reception only': 'health.reception_only',
     Unknown: 'health.unknown',
   }
   return t(keys[info.name] || 'health.unknown')
@@ -474,9 +477,10 @@ onBeforeUnmount(() => {
     <section id="satellites" class="content-section" aria-labelledby="satellite-heading">
       <div class="section-heading">
         <div><h2 id="satellite-heading"><span class="section-index" aria-hidden="true">01</span>{{ t('satellite.heading') }}</h2><p>{{ t('satellite.description') }}</p></div>
-        <div v-if="flaggedCount || preoperationalCount" class="health-summary">
+        <div v-if="flaggedCount || preoperationalCount || receptionOnlyCount" class="health-summary">
           <button v-if="flaggedCount" class="flag-link" type="button" @click="selectHealth('flagged')">{{ t(flaggedCount === 1 ? 'satellite.flagged_count' : 'satellite.flagged_count_plural', { count: flaggedCount }) }}</button>
           <button v-if="preoperationalCount" class="flag-link" type="button" @click="selectHealth('preoperational')">{{ t(preoperationalCount === 1 ? 'satellite.preoperational_count' : 'satellite.preoperational_count_plural', { count: preoperationalCount }) }}</button>
+          <button v-if="receptionOnlyCount" class="flag-link" type="button" @click="selectHealth('receptiononly')">{{ t(receptionOnlyCount === 1 ? 'satellite.reception_only_count' : 'satellite.reception_only_count_plural', { count: receptionOnlyCount }) }}</button>
         </div>
       </div>
       <div class="panel">
@@ -489,7 +493,7 @@ onBeforeUnmount(() => {
             <label for="search" class="sr-only">{{ t('satellite.search') }}</label>
             <input id="search" v-model="query" type="search" :placeholder="t('satellite.search_placeholder')" autocomplete="off" maxlength="100">
             <label for="health-filter" class="sr-only">{{ t('satellite.health_filter') }}</label>
-            <select id="health-filter" v-model="healthFilter"><option value="all">{{ t('satellite.all_health') }}</option><option value="flagged">{{ t('satellite.broadcast_flags') }}</option><option value="preoperational">{{ t('satellite.preoperational_flags') }}</option><option value="ok">{{ t('satellite.reported_ok') }}</option><option value="unknown">{{ t('satellite.unknown_health') }}</option></select>
+            <select id="health-filter" v-model="healthFilter"><option value="all">{{ t('satellite.all_health') }}</option><option value="flagged">{{ t('satellite.broadcast_flags') }}</option><option value="preoperational">{{ t('satellite.preoperational_flags') }}</option><option value="receptiononly">{{ t('satellite.reception_only_flags') }}</option><option value="ok">{{ t('satellite.reported_ok') }}</option><option value="unknown">{{ t('satellite.unknown_health') }}</option></select>
           </div>
         </div>
         <div class="table-wrap">
@@ -505,6 +509,7 @@ onBeforeUnmount(() => {
                     <span class="signal-label">{{ displaySignalName(signal) }}</span>
                     <span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span>
                     <a v-if="signalHealth(signal).preOperational" class="signal-context" href="#gps-l5-note" :aria-label="t('satellite.l5_context')" :title="t('satellite.l5_note')">ⓘ</a>
+                    <a v-if="signalHealth(signal).galileoE5Exception" class="signal-context" href="#galileo-e5-note" :aria-label="t('satellite.e5_context')" :title="t('satellite.e5_note')">ⓘ</a>
                   </li></ul></td>
                   <td><ul class="signal-summary signal-reception"><li v-for="signal in satellite.signals" :key="signal.sigid"><span class="sr-only">{{ displaySignalName(signal) }}: </span><span class="age" :class="ageClass(signal.last_seen_s, 'svs')" :title="ageTitle(signal.last_seen_s, 'svs')">{{ ageText(signal.last_seen_s, 'svs') }}</span></li></ul></td>
                   <td class="expand-cell"><button class="expand" type="button" :aria-label="t('satellite.detail_label', { name: satellite.name })" :aria-expanded="opened.has(satellite.key)" :aria-controls="`detail-${satellite.key}`" @click="toggleSatellite(satellite.key)">{{ opened.has(satellite.key) ? '−' : '+' }}</button></td>
@@ -516,6 +521,7 @@ onBeforeUnmount(() => {
                       <article v-for="signal in satellite.signals" :key="signal.sigid" class="signal-card">
                         <h3><span>{{ displaySignalName(signal) }}</span><span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span></h3>
                         <p v-if="signalHealth(signal).preOperational" class="signal-note">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
+                        <p v-if="signalHealth(signal).galileoE5Exception" class="signal-note">{{ t('satellite.e5_note') }}</p>
                         <dl class="facts">
                           <dt>{{ t('satellite.signal_id') }}</dt><dd>{{ count(signal.sigid) }}</dd>
                           <dt>{{ t('satellite.raw_broadcast_health') }}</dt><dd>{{ healthText(health([signal])) }}</dd>
@@ -541,6 +547,7 @@ onBeforeUnmount(() => {
       </div>
       <p class="feed-note" :data-tone="feedNoteTone('svs')">{{ feedNote('svs') }}</p>
       <p v-if="hasGPSL5Context" id="gps-l5-note" class="feed-note" tabindex="-1">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
+      <p v-if="hasGalileoE5Context" id="galileo-e5-note" class="feed-note" tabindex="-1">{{ t('satellite.e5_note') }}</p>
     </section>
 
     <section id="observers" class="content-section" aria-labelledby="receiver-heading">

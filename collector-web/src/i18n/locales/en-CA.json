@@ -65,6 +65,7 @@
     "ok": "OK",
     "partly_known": "Partly known",
     "preoperational": "Pre-operational",
+    "reception_only": "Reception only",
     "unknown": "Unknown"
   },
   "metrics": {
@@ -87,6 +88,8 @@
     "flagged_count_plural": "{count} satellites with other signal flags →",
     "preoperational_count": "{count} satellite with pre-operational L5 →",
     "preoperational_count_plural": "{count} satellites with pre-operational L5 →",
+    "reception_only_count": "{count} satellite with reception-only Galileo E5 →",
+    "reception_only_count_plural": "{count} satellites with reception-only Galileo E5 →",
     "filter_label": "Filter by constellation",
     "all": "All",
     "search": "Search satellites",
@@ -95,6 +98,7 @@
     "all_health": "All health",
     "broadcast_flags": "Other signal flags",
     "preoperational_flags": "Pre-operational L5 flags",
+    "reception_only_flags": "Reception-only Galileo E5",
     "reported_ok": "With an OK signal",
     "unknown_health": "With unknown health",
     "caption": "Satellites reported by the collector. Use the details button for individual signal information.",
@@ -109,6 +113,8 @@
     "l5_context": "About GPS L5 pre-operational health",
     "l5_note": "GPS L5 is pre-operational, with an unhealthy broadcast flag expected during this phase. Successful reception does not establish navigation accuracy. Additional alerts remain flagged.",
     "l5_source": "GPS.gov service status",
+    "e5_context": "About Galileo E5 reception-only health",
+    "e5_note": "Galileo E5a/E5b reception is verified, but this collector has not decoded a broadcast health value for this signal row. Reception does not establish signal health or navigation accuracy. Additional flags remain visible.",
     "last_received": "Last received",
     "details": "Details",
     "loading": "Loading satellite observations…",
@@ -193,7 +199,7 @@
     "context_heading": "A little context for the numbers",
     "context_copy": "GNSS is the family of satellite systems used for navigation and timing. These counts describe this collector’s public observations, not the total satellites in orbit or the sky at your location. Multiple signals from the same satellite are grouped together.",
     "health_heading": "Broadcast health, with reception in view",
-    "health_copy": "“OK” is a signal’s reported health state. Pre-operational GPS L5 flags are shown separately from other signal flags; the original broadcast report remains in the details. Neither reception nor a reported health state certifies a position fix or receiver integrity. Check each signal’s reception time; older broadcasts remain in the feed until they expire.",
+    "health_copy": "“OK” is a signal’s reported health state. Pre-operational GPS L5 flags and verified Galileo E5 reception without decoded health are shown as separate conditions; the original broadcast report remains in the details. Neither reception nor a reported health state certifies a position fix or receiver integrity. Check each signal’s reception time; older broadcasts remain in the feed until they expire.",
     "explore": "Explore Integrity Satellite"
   },
   "map": {

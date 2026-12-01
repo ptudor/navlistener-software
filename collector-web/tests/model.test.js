@@ -67,6 +67,26 @@ test('additional L5 alerts and missing evidence remain flagged', () => {
   assert.equal(signalHealth({ ...l5Flag, health_code: 1, health_subcode: 0, health_issue_level: 0 }).kind, 'ok')
 })
 
+test('verified Galileo E5 reception without decoded health has its own condition', () => {
+  for (const sigid of [3, 5]) {
+    const signal = Object.freeze({ gnssid: 2, svid: 21, sigid, health_code: 0, last_seen_s: 7 })
+    const presented = signalHealth(signal)
+    assert.equal(presented.name, 'Reception only')
+    assert.equal(presented.kind, 'receptiononly')
+    assert.equal(presented.galileoE5Exception, true)
+    assert.equal(health([signal]).name, 'Unknown')
+    assert.equal(signal.health_code, 0)
+  }
+})
+
+test('Galileo E5 exception never hides decoded health or additional flags', () => {
+  assert.equal(signalHealth({ gnssid: 2, sigid: 0, health_code: 0 }).kind, 'unknown')
+  assert.equal(signalHealth({ gnssid: 2, sigid: 3, health_code: 1 }).kind, 'ok')
+  assert.equal(signalHealth({ gnssid: 2, sigid: 5, health_code: 2 }).kind, 'flagged')
+  assert.equal(signalHealth({ gnssid: 2, sigid: 5, health_code: 0, alert: true }).kind, 'flagged')
+  assert.equal(signalHealth({ gnssid: 2, sigid: 5, health_code: 0 }, undefined, { phase: 'decoded' }).kind, 'unknown')
+})
+
 test('mixed signal filters distinguish L5 context from other flags without hiding either', () => {
   const l1 = { ...l5Flag, sigid: 0, health_code: 1, health_subcode: 0, health_issue_level: 0, last_seen_s: 3600 }
   const feed = { svs: { l1, l5: l5Flag } }
@@ -78,6 +98,15 @@ test('mixed signal filters distinguish L5 context from other flags without hidin
 
   const [flagged] = groupSatellites({ svs: { l1: { ...l1, health_code: 3 }, l5: l5Flag } })
   assert.deepEqual(flagged.healthKinds, ['flagged', 'preoperational'])
+})
+
+test('satellite filters retain Galileo E5 reception-only beside decoded health', () => {
+  const [satellite] = groupSatellites({ svs: {
+    e1: { gnssid: 2, svid: 21, sigid: 0, health_code: 1 },
+    e5a: { gnssid: 2, svid: 21, sigid: 3, health_code: 0 },
+    e5b: { gnssid: 2, svid: 21, sigid: 5, health_code: 0 },
+  } })
+  assert.deepEqual(satellite.healthKinds, ['ok', 'receptiononly'])
 })
 
 test('GPS and QZSS CNAV signals use carrier names with distinct components', () => {

@@ -17,6 +17,13 @@ the original broadcast health remains in the details and the API is unchanged.
 Additional accuracy alerts, broadcast-week mismatches, and no-accuracy-prediction
 indices keep that signal in the other-flags category.
 
+Verified Galileo E5a/E5b reception whose signal-specific broadcast health has
+not been decoded is presented as `Reception only`, not as an unexplained
+`Unknown`. The raw `health_code=0` remains visible in details and unchanged in
+the API. A decoded health value or an additional flag always takes precedence.
+`GALILEO_E5_RECEPTION_STATUS` records this presentation exception so it can be
+retired as the relevant ingest paths gain complete health decoding.
+
 `GPS_L5_SERVICE_STATUS` in `src/model.js` records the presentation policy, source,
 and review date. Review the [GPS.gov CNAV service status](https://www.gps.gov/civil-navigation-cnav-message)
 and update the policy when L5 becomes operational. This annotation does not infer
