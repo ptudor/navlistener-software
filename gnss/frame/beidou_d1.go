@@ -230,6 +230,14 @@ func beidouBCHValid(words []uint32) bool {
 	return true
 }
 
+// BeiDouParityValid reports whether a ten-word BeiDou subframe passes its
+// BCH(15,11,1) parity. D1 and D2 subframes on B1I, B2I and B3I share this word
+// structure (BDS-SIS-ICD-2.1 §5.1.3), so the check also verifies a subframe
+// whose content has no decoder here.
+func BeiDouParityValid(words []uint32) bool {
+	return len(words) >= 10 && beidouBCHValid(words)
+}
+
 // DecodeBeiDouD1 decodes one D1 subframe from ten words.
 func DecodeBeiDouD1(words []uint32) (*BeiDouSubframe, error) {
 	if len(words) < 10 {

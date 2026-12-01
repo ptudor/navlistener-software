@@ -228,7 +228,10 @@ ack_interval = "1s"
 #                             # "gnss:sig" signals this silicon can produce (GPS L1, Galileo
 #                             # I/NAV + F/NAV, BeiDou D1, GLONASS). The integrity layer flags a
 #                             # declared signal that goes silent, or an observed one not listed
-#                             # here (docs/INTEGRITY.md §6). Omit if unknown.
+#                             # here (docs/INTEGRITY.md §6). Omit if unknown. List every signal
+#                             # the receiver delivers, decoded here or not: verified frames of
+#                             # Galileo E5b ("2:5"), BeiDou B2I ("3:2") and B3I ("3:4") count as
+#                             # reception, so one left out reads as a signal the silicon lacks.
 
 # [[ingest]]
 # name = "mosaic-x5"          # a Septentrio receiver

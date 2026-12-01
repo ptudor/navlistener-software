@@ -125,10 +125,11 @@ table):
 | 0 GPS | 6,7 | L5 I/Q | `GpsCnav` |
 | 2 Gal | 0,1 | E1 C/B | `GalInav` |
 | 2 Gal | 3,4 | E5a I/Q | `GalFnav` |
-| 2 Gal | 5,6 | E5b I/Q | `GalInav` page-layout label only — **not dispatched**: carried raw, counted `gal_e5b_deferred`; no `E##@5`/`@6` state or capability is served from a u-blox frame. A Septentrio receiver's verified page gives a reception-only `E##@5` row and the `2:5` capability (OUTPUT.md §1.1) |
+| 2 Gal | 5,6 | E5b I/Q | `GalInav` page-layout label only — **not decoded**: carried raw, counted `gal_e5b_deferred`. A page that passes the I/NAV check gives a reception-only `E##@5` row and the `2:5` capability, as a Septentrio receiver's verified page does (OUTPUT.md §3) |
 | 3 BDS | 0 | B1I D1 | `BdsD1` |
-| 3 BDS | 1,3 | B1I/B2I D2 | planned/unsupported (`BdsD2` reserved) |
-| 3 BDS | 2 | B2I D1 | planned/unsupported (needs capture-verified ID mapping) |
+| 3 BDS | 1,3 | B1I/B2I D2 | not decoded (`BdsD2` reserved), counted `bds_d2_deferred`; a subframe that passes BCH parity is reception only, at the D1 signal's row (`C##@0`, `C##@2`) |
+| 3 BDS | 2 | B2I D1 | not decoded (needs capture-verified ID mapping), counted `bds_b2i_deferred`; reception only at `C##@2` |
+| 3 BDS | 4,10 | B3I D1/D2 | not decoded, counted `bds_b3i_deferred`; reception only at `C##@4` |
 | 3 BDS | 5,6 | B1 Cp/Cd (B1C) | planned/unsupported (`BdsCnav1` reserved) |
 | 3 BDS | 7 | B2 ap (B2a companion) | planned/unsupported (needs capture-verified ID mapping) |
 | 3 BDS | 8 | B2 ad (B2a) | `BdsCnav2` |

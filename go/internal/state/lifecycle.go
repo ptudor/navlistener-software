@@ -53,7 +53,7 @@ func (s *Store) Reset() {
 	// station through capability reports/events even with no new nav frames.
 	s.declared = nil
 	clear(s.monitoringRoster)
-	clear(s.sbfSignals)
+	clear(s.receivedSignals)
 	// A withdrawn station's satellite counts are its receipts too.
 	s.skyMu.Lock()
 	clear(s.sky)

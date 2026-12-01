@@ -7,8 +7,11 @@ import (
 	"time"
 
 	"github.com/ptudor/gnss"
+	"github.com/ptudor/gnss/frame"
 	"github.com/ptudor/gnss/gnsstime"
+	"github.com/ptudor/navlistener/internal/identity"
 	"github.com/ptudor/navlistener/internal/ingest"
+	"github.com/ptudor/navlistener/internal/metrics"
 )
 
 type monitoringKey struct {
@@ -16,19 +19,23 @@ type monitoringKey struct {
 	sv     int
 }
 
-// SBF raw navigation pages provide reception evidence. Keep it separate from
-// centrally decoded words, which also feed orbit, health and integrity checks.
-func (s *Store) recordSBFWitness(page ingest.SBFNavigationPage, source string, at time.Time) {
-	if at.IsZero() || !svIDInRange(page.System, page.SvID) || page.System == gnss.SBAS ||
-		page.System == gnss.NavIC || (page.System == gnss.GLONASS && page.SvID > 24) {
+// recordReception notes that source received one signal of one satellite at a
+// time, from a frame or page that passed its parity or CRC and that the
+// collector does not decode further: a Septentrio raw navigation page, or a
+// u-blox frame of a signal with no decoder here. It gives the signal a
+// reception-only row and the satellite a coverage witness. Keep it separate
+// from centrally decoded words, which also feed orbit, health and integrity checks.
+func (s *Store) recordReception(system gnss.GNSSID, sv, signal int, source string, at time.Time) {
+	if at.IsZero() || sv < 1 || !svIDInRange(system, sv) || system == gnss.SBAS ||
+		system == gnss.NavIC || (system == gnss.GLONASS && sv > 24) {
 		return
 	}
-	key := monitoringKey{page.System, page.SvID}
+	key := monitoringKey{system, sv}
 	s.monitoringMu.Lock()
 	defer s.monitoringMu.Unlock()
-	signal := Key{G: page.System, Sv: page.SvID, Sig: page.Signal}
-	if at.After(s.sbfSignals[signal]) {
-		s.sbfSignals[signal] = at
+	row := Key{G: system, Sv: sv, Sig: signal}
+	if at.After(s.receivedSignals[row]) {
+		s.receivedSignals[row] = at
 	}
 	seen := s.monitoringRoster[key]
 	if seen == nil {
@@ -40,10 +47,45 @@ func (s *Store) recordSBFWitness(page ingest.SBFNavigationPage, source string, a
 	}
 }
 
-func (s *Store) sbfSignalTimes() map[Key]time.Time {
+func (s *Store) receivedSignalTimes() map[Key]time.Time {
 	s.monitoringMu.Lock()
 	defer s.monitoringMu.Unlock()
-	return maps.Clone(s.sbfSignals)
+	return maps.Clone(s.receivedSignals)
+}
+
+// applyReception serves a u-blox frame of a signal the collector does not decode
+// as what it still proves: this station received that signal from that satellite.
+// checked is the frame's own parity or CRC verdict, taken here; it is the
+// collector's counterpart of the verdict a Septentrio receiver attaches to a raw
+// page, so both receiver families are counted by one rule. A verified frame adds
+// the station's capability, a reception-only satellite row and a coverage
+// witness. It adds no health, orbit or detector input: those wait for a decoder.
+// label keeps counting the undecoded traffic either way.
+func (s *Store) applyReception(f *ingest.RawFrame, label string, kind decodeKind, checked error) {
+	if !s.projection {
+		metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), label).Inc()
+	}
+	if checked != nil {
+		s.countDecodeFailure(f, kind, checked)
+		return
+	}
+	if f.Source == "" {
+		return
+	}
+	s.recordCapability(f, f.GnssID, f.SigID, f.LocalRecv())
+	// The row is named in the canonical signal space, where a Septentrio page of the
+	// same signal is: E5b-Q with E5b-I, a GEO's D2 message with the D1 signal it rides.
+	s.recordReception(f.GnssID, f.SvID, identity.CanonicalSigID(int(f.GnssID), f.SigID), f.Source, f.ObservationTime())
+}
+
+func beidouParity(words []uint32) error {
+	if len(words) < 10 {
+		return frame.ErrShortFrame
+	}
+	if !frame.BeiDouParityValid(words) {
+		return frame.ErrBadBCH
+	}
+	return nil
 }
 
 // MonitoringSatellite reports observation evidence even before a complete

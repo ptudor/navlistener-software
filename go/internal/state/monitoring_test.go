@@ -179,7 +179,7 @@ func TestMonitoringScopeForSBF(t *testing.T) {
 		{System: gnss.GPS, SvID: 33}, {System: gnss.GLONASS, SvID: 25},
 		{System: gnss.SBAS, SvID: 120}, {System: gnss.NavIC, SvID: 1},
 	} {
-		s.recordSBFWitness(page, "station", now)
+		s.recordReception(page.System, page.SvID, page.Signal, "station", now)
 	}
 	if got := s.MonitoringSatellites(now); len(got) != 0 {
 		t.Fatalf("out-of-scope satellites on map: %+v", got)

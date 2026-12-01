@@ -680,8 +680,8 @@ type Store struct {
 
 	generation       storeGeneration
 	monitoringMu     sync.Mutex
-	monitoringRoster map[monitoringKey]map[string]time.Time // retained satellite IDs and recent SBF pages by source
-	sbfSignals       map[Key]time.Time                      // newest verified navigation page per signal, retained for the SV TTL
+	monitoringRoster map[monitoringKey]map[string]time.Time // retained satellite IDs and recent reception-only frames by source
+	receivedSignals  map[Key]time.Time                      // newest verified, undecoded frame or page per signal, retained for the SV TTL
 
 	sbasMu sync.Mutex
 	sbas   map[int]*sbasState
@@ -749,7 +749,7 @@ func New(n int) *Store {
 	s := &Store{
 		shards:           make([]*shard, n),
 		monitoringRoster: make(map[monitoringKey]map[string]time.Time),
-		sbfSignals:       make(map[Key]time.Time),
+		receivedSignals:  make(map[Key]time.Time),
 		sbas:             make(map[int]*sbasState),
 		gloAlmanac:       make(map[int]gloAlmSlot),
 		almanacs:         make(map[almanacKey]keplerAlmanac),
@@ -887,13 +887,17 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		// Dispatching to a separate @5 key with those semantics is a real decoder deliverable
 		// that also needs a live E5b capture to validate (the fleet's validated F9 is
 		// E5a-configured; an F9 tracks E5a or E5b, not both). Until then the honest state is
-		// "carried raw": no SV state, no capability (capability only after structural
-		// decode), counted under its own label so real E5b traffic is visible in /metrics
-		// instead of vanishing into the label-free "unsupported" bucket (the navic_deferred
-		// idiom, regression fix).
-		if !s.projection {
-			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "gal_e5b_deferred").Inc()
-		}
+		// "carried raw": no decoded SV state, counted under its own label so real E5b
+		// traffic is visible in /metrics instead of vanishing into the label-free
+		// "unsupported" bucket (the navic_deferred idiom, regression fix).
+		//
+		// Reception is a different claim and is served. The page passes the same I/NAV
+		// flag and CRC check as an E1-B page (every E5b page in the ZED-F9P capture under
+		// ingest/testdata does), and that structural check is what earns the station the
+		// E5b capability and the satellite a reception-only row: the evidence a
+		// Septentrio receiver's verified E5b page already counts for.
+		_, err := frame.DecodeGalileoINAV(f.Words)
+		s.applyReception(f, "gal_e5b_deferred", kindINAV, err)
 	case f.GnssID == gnss.BeiDou && f.SigID == 0: // B1I D1 NAV
 		s.applyBeiDouD1(f)
 	case f.GnssID == gnss.BeiDou && f.SigID == 8: // B2a data component, B-CNAV2
@@ -907,16 +911,17 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		// signal that prioritizes building the D2 decoder — instead of the
 		// frames vanishing into the label-free "unsupported" bucket.
 		// docs/CONSTELLATIONS.md §2.1: u-blox (3,1)=B1I D2, (3,3)=B2I D2.
-		if !s.projection {
-			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "bds_d2_deferred").Inc()
-		}
+		// A subframe that passes its BCH parity still shows the GEO was received.
+		s.applyReception(f, "bds_d2_deferred", kindD1, beidouParity(f.Words))
 	case f.GnssID == gnss.BeiDou && f.SigID == 2:
 		// B2I D1 (u-blox (3,2), CONSTELLATIONS.md §2.1) — deferred like D2
 		//; the legacy BDS-2 B2I ICD is vendored (BDS-SIS-B2I-2.1) but
 		// no capture-verified ID mapping exists yet.
-		if !s.projection {
-			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "bds_b2i_deferred").Inc()
-		}
+		s.applyReception(f, "bds_b2i_deferred", kindD1, beidouParity(f.Words))
+	case f.GnssID == gnss.BeiDou && (f.SigID == 4 || f.SigID == 10):
+		// B3I D1 and D2 (u-blox (3,4) and (3,10)): the legacy message on a third
+		// band, with no decoder here either.
+		s.applyReception(f, "bds_b3i_deferred", kindD1, beidouParity(f.Words))
 	case f.GnssID == gnss.BeiDou && (f.SigID == 5 || f.SigID == 6):
 		// B1C pilot/data, B-CNAV1 (u-blox (3,5)/(3,6)) — planned (CONSTELLATIONS.md
 		// marks BdsCnav1 reserved), deferred with its own label.
@@ -1132,7 +1137,7 @@ func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigation
 		s.foldGPSCNAV(&nav, m, at)
 	}
 	s.recordCapability(f, page.System, page.Signal, at)
-	s.recordSBFWitness(page, f.Source, at)
+	s.recordReception(page.System, page.SvID, page.Signal, f.Source, at)
 }
 
 func (s *Store) decodeGPSCNAV(f *ingest.RawFrame) *frame.GPSCNAV {
@@ -2088,6 +2093,12 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) {
 	recv := f.LocalRecv()
 	if f.Source != "" {
 		s.recordCapability(f, f.GnssID, f.SigID, recv)
+		if f.SigID == 2 {
+			// An L2OF string folds into the satellite's one decoded entry below.
+			// The band keeps a reception row of its own, as a Septentrio's L2
+			// page gives it, so the signals counted do not depend on the receiver.
+			s.recordReception(f.GnssID, f.SvID, 2, f.Source, f.ObservationTime())
+		}
 	}
 
 	key := Key{G: f.GnssID, Sv: f.SvID, Sig: 0}
@@ -2771,9 +2782,9 @@ func (s *Store) Expire(now time.Time, ttl time.Duration) {
 		sh.mu.Unlock()
 	}
 	s.monitoringMu.Lock()
-	for key, at := range s.sbfSignals {
+	for key, at := range s.receivedSignals {
 		if now.Sub(at) > ttl {
-			delete(s.sbfSignals, key)
+			delete(s.receivedSignals, key)
 		}
 	}
 	for _, seen := range s.monitoringRoster {

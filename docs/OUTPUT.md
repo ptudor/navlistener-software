@@ -104,7 +104,9 @@ All of that is what §6.1 migrates. None of it constrains this contract.
 ### 1.1 `svs` — one entry per satellite×signal
 
 Object keyed `name@sigid`. A receiver-verified Septentrio navigation page can
-establish reception before an ephemeris is available. GPS and QZSS L2C and L5
+establish reception before an ephemeris is available, and so can a u-blox frame
+of a signal the collector does not decode once it passes its own check (§3,
+reception only). GPS and QZSS L2C and L5
 pages also undergo the collector's CNAV CRC and PRN checks. A page uses the
 u-blox identifier of the component that carries its message, so one broadcast
 heard by a u-blox and a Septentrio receiver is one row: GPS L2C is `@4`
@@ -599,17 +601,22 @@ fields plus `position_source: "almanac"`, and does not invent `sigid` or `conf`.
 Both are absent—not healthy—while the independent reference is delayed, coasted,
 missing that SV, or outside its orbit fit window.
 
-**Galileo E5b from a u-blox receiver (sigId 5/6) has no served rows**. Its E5b I/NAV
-pages are carried raw under the `GalInav` page-layout label and counted under the
-`gal_e5b_deferred` decode label; they give no `E##@5`/`E##@6` SV entries, station
-capabilities, or events until the E5b dispatch ships (it needs E5bSHS/E5bDVS health from
-I/NAV Word 5 and the E5b single-frequency group-delay scaling of OS-SIS-ICD §5.1.5 Eq. 19,
-and a live E5b capture to validate against). A Septentrio receiver's verified E5b page is
-different evidence: it gives a reception-only `E##@5` row (§1.1) and the `2:5` capability,
-with no health, orbit or events. The same holds for the other signals the collector does
-not decode (BeiDou B2I, B3I and the GEO D2 message, GLONASS L2OF as its own row): a
-Septentrio page shows their reception, a u-blox frame does not yet, so the two receiver
-families' signal and frame totals are not comparable for those signals.
+**Signals the collector does not decode are served as reception only.** Galileo E5b I/NAV
+(u-blox sigId 5/6), the BeiDou D2 message of the GEO satellites on B1I and B2I (sigId 1/3),
+B2I D1 (sigId 2) and B3I (sigId 4/10) have no decoder here: their pages are carried raw and
+counted under a `…_deferred` decode label, and nothing in them becomes health, orbit, clock
+or detector input. A served `E##@5` entry, for one, needs E5bSHS/E5bDVS health from I/NAV
+Word 5 and the E5b single-frequency group-delay scaling of OS-SIS-ICD §5.1.5 Eq. 19.
+What a page still proves is that a station received that signal from that satellite, once
+it passes its own check: the I/NAV flags and CRC for E5b, the BCH parity for a BeiDou
+subframe, or the verdict a Septentrio receiver attaches to its raw page. Such a page gives
+a reception-only row (§1.1) named by the canonical signal (`E##@5`, `C##@2`, `C##@4`, a GEO
+at `C##@0`), the station's capability, a coverage witness, and a place in the station's
+satellite count. GLONASS L2OF strings are decoded into the satellite's one `R##@0` entry
+and also keep a reception-only `R##@2` row. The rule is the same for both receiver
+families, so signal and satellite totals do not depend on which receiver heard them.
+BeiDou B1C, the B2a pilot component and NavIC have no check here yet and are still
+counted under their decode label only.
 
 ---
 

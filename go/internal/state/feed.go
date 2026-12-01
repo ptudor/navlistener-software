@@ -264,7 +264,7 @@ type SBASEntry struct {
 
 // FeedSVs builds the svs feed as of now (docs/OUTPUT.md §1.1).
 func (s *Store) FeedSVs(now time.Time) map[string]FeedSV {
-	return s.feedSVs(now, s.sbfSignalTimes())
+	return s.feedSVs(now, s.receivedSignalTimes())
 }
 
 // DecodedSVs supplies the integrity detector with independently decoded
@@ -631,7 +631,7 @@ func (s *Store) FeedGlobal(now time.Time) GlobalFeed {
 	g := GlobalFeed{LeapSeconds: int(gpsUTCOffset), Counts: map[string]int{}}
 	svs := map[gnss.GNSSID]map[int]bool{} // distinct SVIDs per constellation
 	var last time.Time
-	signals := s.sbfSignalTimes()
+	signals := s.receivedSignalTimes()
 	for _, sh := range s.shards {
 		sh.mu.Lock()
 		for key, st := range sh.m {
