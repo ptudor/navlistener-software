@@ -209,6 +209,12 @@ Flat object inside the envelope: `last_seen` (epoch s), per-constellation `<c>_s
 `total_live_svs`. Offsets are transcribed broadcast values (MATH.md §8), not computed by us;
 receiver disagreement on them is an integrity signal, not an averaging problem.
 
+`total_live_receivers` counts the stations with a navigation frame, a Septentrio range
+measurement or an RF sample in the last five minutes. In a public view those are the
+stations whose `observers` row (§1.3) has a `last_seen_s` of at most 300, plus one for all
+anonymous contributors together, which have no row. A private row's age also follows board
+reports and receiver solutions; those do not make a station a reporting receiver.
+
 ### 1.3 `observers` — the station list
 
 Array of station records: `id`, `vendor`, `remark`, `disabled`, the receiver

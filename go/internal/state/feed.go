@@ -693,8 +693,9 @@ func (s *Store) FeedGlobal(now time.Time) GlobalFeed {
 	return g
 }
 
-// liveReceiverWindow bounds how recently a station must have produced a nav frame
-// or RF-telemetry sample to count toward total_live_receivers. Mirrors
+// liveReceiverWindow bounds how recently a station must have produced a nav frame,
+// an SBF range measurement or an RF-telemetry sample to count toward
+// total_live_receivers. Mirrors
 // detect.ObserverOfflineThreshold ("an observer unseen this long is offline",
 // docs/INTEGRITY.md §2) — duplicated as a local constant rather than imported
 // because detect depends on state, not the reverse; keep the two in sync if the
@@ -747,7 +748,8 @@ func (s *Store) lastSeenAges(now time.Time, includePrivate bool) map[string]int 
 	// nothing to hold or raise for it: an enrolled observer that lost its
 	// receiver stream but kept reporting was invisible to station_offline.
 	// Liveness is the union of every input a station produces; the live
-	// receiver count (countLiveReceivers) deliberately stays nav/RF-only.
+	// receiver count (countLiveReceivers) deliberately stays with the receiver
+	// inputs above and never counts these two.
 	if includePrivate {
 		for id, st := range s.boards {
 			if t, ok := last[id]; !ok || st.last.ReceivedAt.After(t) {
@@ -768,14 +770,21 @@ func (s *Store) lastSeenAges(now time.Time, includePrivate bool) map[string]int 
 	return out
 }
 
-// countLiveReceivers counts distinct stations seen (via either a decoded nav
-// frame or RF telemetry) within liveReceiverWindow of now — the union of
-// s.caps and s.rf, since a station can report one, the other, or both.
+// countLiveReceivers counts distinct stations seen within liveReceiverWindow of
+// now through a navigation frame, an SBF range measurement or RF telemetry: the
+// receiver inputs ReceiverLastSeen reads, since a station can report any of
+// them. The count and a station's own last-seen age therefore agree about
+// whether that station is reporting.
 func (s *Store) countLiveReceivers(now time.Time) int {
 	live := map[string]bool{}
 	s.capMu.Lock()
 	for id, st := range s.caps {
 		if now.Sub(st.lastSeen) <= liveReceiverWindow {
+			live[id] = true
+		}
+	}
+	for id, at := range s.sbfLastMeasured {
+		if now.Sub(at) <= liveReceiverWindow {
 			live[id] = true
 		}
 	}

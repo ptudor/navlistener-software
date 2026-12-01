@@ -59,6 +59,17 @@ func TestSeptentrioMeasurementLastSeen(t *testing.T) {
 	if _, ok := operator.ReceiverLastSeen(now)["private-mosaic"]; !ok {
 		t.Fatal("private measurement missing from operator view")
 	}
+	// A station whose row says it is reporting is counted as reporting, and stops
+	// being counted when its age passes the same five minutes.
+	if got := public.FeedGlobal(now).TotalLiveReceivers; got != 1 {
+		t.Fatalf("public reporting receivers = %d, want the one measuring station", got)
+	}
+	if got := operator.FeedGlobal(now).TotalLiveReceivers; got != 4 {
+		t.Fatalf("operator reporting receivers = %d, want every station with a current measurement", got)
+	}
+	if got := public.FeedGlobal(now.Add(6 * time.Minute)).TotalLiveReceivers; got != 0 {
+		t.Fatalf("public reporting receivers after six silent minutes = %d", got)
+	}
 	if len(public.FeedCapabilityReports(now)) != 0 || len(public.FeedStationRF(now)) != 0 {
 		t.Fatal("station timestamp created capability or RF evidence")
 	}
