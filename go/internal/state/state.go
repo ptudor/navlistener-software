@@ -707,9 +707,10 @@ type Store struct {
 
 	// Per-station RF-environment state for the PNT-defense layer (docs/DEFENSE-PNT.md):
 	// station-scoped (keyed by ingest source / observer id), not per-SV.
-	rfMu   sync.Mutex
-	rf     map[string]*rfStation
-	boards map[string]*boardStation // also guarded by rfMu
+	rfMu           sync.Mutex
+	rf             map[string]*rfStation
+	boards         map[string]*boardStation // also guarded by rfMu
+	publicStations publicStationStore       // optional country, model and sensor publication for this view
 	// Checkpointed AGC baselines awaiting their band's first report (rf.go), also
 	// guarded by rfMu; gainRestore holds a Septentrio station's front-end gain
 	// baselines the same way, by FrontEndID.

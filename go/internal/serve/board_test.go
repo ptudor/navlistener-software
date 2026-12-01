@@ -2,6 +2,7 @@ package serve
 
 import (
 	"encoding/json"
+	"github.com/ptudor/navlistener/internal/config"
 	"github.com/ptudor/navlistener/internal/identity"
 	"github.com/ptudor/navlistener/internal/ingest"
 	"strings"
@@ -33,5 +34,71 @@ func TestObserversBoardDetailsPrivateOnly(t *testing.T) {
 	public := s.observers(now, s.store, nil, identity.Audience{Kind: identity.AudiencePublic})
 	if len(public) != 0 {
 		t.Fatal("public observer enumeration from private board")
+	}
+}
+
+func TestPublicSensorDisclosureRequiresAnAttributedRowAndOptIn(t *testing.T) {
+	s := testServer(nil)
+	now := time.Now().UTC()
+	profile := config.PublicStation{ReceiverModel: "Example GNSS", CountryCode: "US", Sensors: true}
+	s.store.ConfigurePublicStations(map[string]config.PublicStation{"station": profile, "quiet": profile})
+	ctx := identity.NewPrivateContext("station", identity.CredentialToken)
+	ctx.Publication.AggregateUse, ctx.Publication.StationMetadata = identity.AggregatePublicAttributed, identity.MetadataCoarse
+	temp, pressure, current, shunt := 0.0, uint32(101325), 0.25, int32(-360)
+	f := &ingest.RawFrame{Source: "station", Observer: ctx, Recv: now, Details: &ingest.ObserverDetails{
+		Environment:    &ingest.BoardEnvironment{MCP9808C: &temp, PressurePa: &pressure},
+		PressureSensor: "bmp384", Rails: &ingest.BoardRails{Channels: []ingest.BoardRail{{Channel: 1, CurrentAmps: &current, ShuntMicrovolts: &shunt}}},
+		EEPROM: &ingest.BoardEEPROM{BoardUID: "private-serial"}, Firmware: "private-version",
+	}}
+	public := identity.Audience{Kind: identity.AudiencePublic}
+	s.store.RecordPublicSensors(f)
+	if got := s.observers(now, s.store, nil, public); len(got) != 0 {
+		t.Fatalf("sensor report or silent profile created a public row: %+v", got)
+	}
+	sources := []config.Source{{Name: "station"}, {Name: "profileless"}}
+	got := s.observers(now, s.store, sources, public)
+	if len(got) != 2 || got[0].ReceiverModel != profile.ReceiverModel || got[0].CountryCode != "US" ||
+		!got[0].SensorReporting || got[0].Sensors == nil || !got[0].Sensors.SampleTime.Equal(now) ||
+		got[0].LastSeen != nil || got[1].Sensors != nil || got[1].CountryCode != "" {
+		t.Fatalf("incorrect public projection: %+v", got)
+	}
+	want := map[string]float64{"MCP9808/temperature/°C": 0, "BMP384/pressure/hPa": 1013.25,
+		"INA3221 CH1/current/mA": 250, "INA3221 CH1/shunt_voltage/µV": -360}
+	if len(got[0].Sensors.Readings) != len(want) {
+		t.Fatalf("unexpected readings: %+v", got[0].Sensors)
+	}
+	for _, r := range got[0].Sensors.Readings {
+		key := r.Sensor + "/" + r.Quantity + "/" + r.Unit
+		if v, ok := want[key]; !ok || r.Value != v {
+			t.Fatalf("unexpected reading: %+v", r)
+		}
+		delete(want, key)
+	}
+	body, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(body), "private-") || strings.Contains(string(body), `"board"`) {
+		t.Fatalf("private details in public readings: %s (%v)", body, err)
+	}
+	// A network-only report and an out-of-order sensor sample neither erase nor refresh the reading.
+	f.Recv, f.Details = now.Add(time.Minute), &ingest.ObserverDetails{Network: &ingest.BoardNetwork{}}
+	s.store.RecordPublicSensors(f)
+	f.Recv, f.Details = now.Add(-time.Minute), &ingest.ObserverDetails{Environment: &ingest.BoardEnvironment{}}
+	s.store.RecordPublicSensors(f)
+	if _, sample := s.store.PublicStation("station", now.Add(time.Minute)); sample == nil || !sample.SampleTime.Equal(now) {
+		t.Fatal("unrelated report replaced the sensor sample")
+	}
+	if _, sample := s.store.PublicStation("station", now.Add(12*time.Minute)); sample != nil {
+		t.Fatal("published a stale sensor sample")
+	}
+	s.store.Reset()
+	f.Recv, f.Details = now, &ingest.ObserverDetails{Environment: &ingest.BoardEnvironment{MCP9808C: &temp}}
+	for _, mode := range []identity.AggregateUse{identity.AggregatePrivate, identity.AggregatePublicAnonymous} {
+		f.Observer.Publication.AggregateUse = mode
+		s.store.RecordPublicSensors(f)
+	}
+	f.Observer = ctx
+	f.Observer.ObserverID = "other"
+	s.store.RecordPublicSensors(f)
+	if _, sample := s.store.PublicStation("station", now); sample != nil {
+		t.Fatal("withdrawn or private sample in the public view")
 	}
 }

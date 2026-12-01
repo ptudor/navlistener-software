@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -148,6 +149,8 @@ type Collector struct {
 // the daemon can run collector-only. The refresh cadences default per §5.
 type Serve struct {
 	Addr string `toml:"addr"` // e.g. 127.0.0.1:8080; empty = serve disabled
+	// Display settings apply only to an already attributed public observer.
+	PublicStations map[string]PublicStation `toml:"public_station"`
 	// MapReference defaults on when serving. The independent public BKG orbit
 	// download supplies map geometry only, never receiver or integrity evidence.
 	MapReference      *bool  `toml:"map_reference"`
@@ -173,6 +176,12 @@ type Serve struct {
 	// Principals are standalone/bootstrap read grants. Production uses the
 	// versioned DB view instead; the two modes are mutually exclusive.
 	Principals []ServePrincipal `toml:"principal"`
+}
+
+type PublicStation struct {
+	ReceiverModel string `toml:"receiver_model"`
+	CountryCode   string `toml:"country_code"`
+	Sensors       bool   `toml:"sensors"`
 }
 
 type ServePrincipal struct {
@@ -744,6 +753,18 @@ func defaults() *Config {
 // strict and fatal: an unknown connector type or a duplicate source name is a
 // configuration error, not a warning.
 func (c *Config) finalize() error {
+	for id, p := range c.Serve.PublicStations {
+		if !identity.ValidOpaqueObserverID(id) || len(id) > 4096 {
+			return fmt.Errorf("serve.public_station: invalid observer ID")
+		}
+		if p.CountryCode != "" && (len(p.CountryCode) != 2 || strings.Trim(p.CountryCode, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "") {
+			return fmt.Errorf("serve.public_station %q: country_code must be a two-letter uppercase country code", id)
+		}
+		if len(p.ReceiverModel) > 120 || strings.TrimSpace(p.ReceiverModel) != p.ReceiverModel ||
+			strings.IndexFunc(p.ReceiverModel, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			return fmt.Errorf("serve.public_station %q: invalid receiver_model", id)
+		}
+	}
 	if err := c.Reception.Validate(); err != nil {
 		return err
 	}

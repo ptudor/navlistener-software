@@ -140,6 +140,24 @@
     "age_title": "Time since the last reception"
   },
   "receiver": {
+    "sensors": "Sensor readings",
+    "sensor_sample": "Sampled {time}",
+    "sensor_part": "Sensor",
+    "measurement": "Measurement",
+    "reading": "Reading",
+    "waiting_for_sensors": "Waiting for a recent sensor sample.",
+    "quantities": {
+      "temperature": "Temperature",
+      "humidity": "Relative humidity",
+      "pressure": "Station pressure",
+      "thermocouple": "Thermocouple temperature",
+      "cold_junction": "Cold-junction temperature",
+      "regulator_temperature": "Regulator temperature",
+      "regulator_peak": "Peak regulator temperature",
+      "bus_voltage": "Rail voltage",
+      "current": "Rail current",
+      "shunt_voltage": "Shunt voltage"
+    },
     "heading": "On the receiving end",
     "description": "The receivers contributing to this public view.",
     "waiting": "Waiting for data",

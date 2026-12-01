@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CoverageMap from './components/CoverageMap.vue'
+import StationSensors from './components/StationSensors.vue'
 import { LOCALE_LABELS, SUPPORTED_LOCALES } from './i18n/localeLabels.js'
 import {
   SYSTEMS,
@@ -56,6 +57,7 @@ const localeLinks = SUPPORTED_LOCALES.map((locale) => ({
 const homeHref = computed(() => pagePath(props.locale))
 const sectionHref = (section) => props.page === 'map' ? `${pagePath(props.locale)}#${section}` : `#${section}`
 const currentLocaleLabel = computed(() => LOCALE_LABELS[props.locale] || LOCALE_LABELS.en)
+const regionNames = computed(() => new Intl.DisplayNames([props.locale], { type: 'region', fallback: 'none' }))
 const satellites = computed(() => groupSatellites(feeds.svs.data))
 const presentSystems = computed(() => {
   const ids = new Set(satellites.value.map((satellite) => satellite.id))
@@ -181,6 +183,7 @@ const observers = computed(() => (feeds.observers.data?.observers || [])
     return {
       ...observer,
       number,
+      publicLabel: [observer.receiver_model, /^[A-Z]{2}$/.test(observer.country_code || '') && regionNames.value.of(observer.country_code)].filter(Boolean).join(' · '),
       capabilities,
       lastSeen: times.length ? Math.max(...times) : null,
       firstSeen: firstSeen.length ? Math.min(...firstSeen) : null,
@@ -524,7 +527,11 @@ onBeforeUnmount(() => {
       <div class="section-heading"><div><h2 id="receiver-heading"><span class="section-index" aria-hidden="true">02</span>{{ t('receiver.heading') }}</h2><p>{{ t('receiver.description') }}</p></div><span class="section-label">{{ observerTotal }}</span></div>
       <div class="panel">
         <article v-for="observer in observers" :key="observer.id" class="receiver">
-          <div class="receiver-identity"><h3>{{ t('receiver.name', { number: observer.number }) }}</h3><span class="status" :data-tone="observerStatus(observer).tone"><span class="dot" aria-hidden="true"></span><span>{{ observerStatus(observer).text }}</span></span></div>
+          <div class="receiver-identity">
+            <h3>{{ t('receiver.name', { number: observer.number }) }}</h3>
+            <p v-if="observer.publicLabel" class="receiver-model">{{ observer.publicLabel }}</p>
+            <span class="status" :data-tone="observerStatus(observer).tone"><span class="dot" aria-hidden="true"></span><span>{{ observerStatus(observer).text }}</span></span>
+          </div>
           <div><span class="receiver-stat">{{ t('receiver.frames') }}</span><strong class="receiver-value">{{ count(observer.frames) }}</strong></div>
           <div><span class="receiver-stat">{{ t('receiver.signals') }}</span><strong class="receiver-value">{{ observer.capabilities.length ? count(observer.capabilities.length) : '—' }}</strong></div>
           <div class="receiver-systems"><span class="receiver-stat">{{ t('receiver.constellations') }}</span><br><span v-for="system in observer.systems" :key="system.id" class="receiver-system" :class="toneClass(system)">{{ system.name }}</span><p v-if="!observer.systems.length">{{ t('satellite.not_reported') }}</p></div>
@@ -533,6 +540,7 @@ onBeforeUnmount(() => {
             <p v-if="observer.firstSeen" class="feed-note">{{ t('receiver.first_observed', { time: stamp(observer.firstSeen * 1000) }) }}</p>
             <div class="table-wrap"><table class="capabilities"><caption class="sr-only">{{ t('receiver.details_caption', { number: observer.number }) }}</caption><thead><tr><th scope="col">{{ t('receiver.constellation') }}</th><th scope="col">{{ t('receiver.signal_id') }}</th><th scope="col">{{ t('receiver.frames_short') }}</th><th scope="col">{{ t('receiver.last_received') }}</th></tr></thead><tbody><tr v-for="capability in observer.capabilities" :key="`${capability.gnss}-${capability.sig}`"><td>{{ systemFor(capability.gnss).name }}</td><td class="mono">{{ count(capability.sig) }}</td><td class="mono">{{ count(capability.count) }}</td><td><span class="age" :class="ageClass(capabilityAge(capability), 'observers')" :title="ageTitle(capabilityAge(capability), 'observers')">{{ ageText(capabilityAge(capability), 'observers') }}</span></td></tr></tbody></table></div>
           </details>
+          <StationSensors v-if="observer.sensor_reporting" :sample="observer.sensors" :now="feeds.observers.time + elapsed(feeds.observers) * 1000" :locale="props.locale" />
         </article>
         <p v-if="!observers.length" class="empty">{{ feeds.observers.data ? t('receiver.none') : feeds.observers.error ? t('receiver.temporarily_unavailable') : t('receiver.loading') }}</p>
       </div>

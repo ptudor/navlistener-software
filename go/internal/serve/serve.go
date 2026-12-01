@@ -774,10 +774,14 @@ type envelope struct {
 // consumer (and the integrity layer) knows what it should be reporting (docs/CONSTELLATIONS.md
 // §7, docs/INTEGRITY.md §6).
 type observer struct {
-	ID       string `json:"id"`
-	Vendor   string `json:"vendor"`
-	Remark   string `json:"remark"`
-	Disabled bool   `json:"disabled"`
+	ID              string                    `json:"id"`
+	Vendor          string                    `json:"vendor"`
+	Remark          string                    `json:"remark"`
+	Disabled        bool                      `json:"disabled"`
+	ReceiverModel   string                    `json:"receiver_model,omitempty"`
+	CountryCode     string                    `json:"country_code,omitempty"`
+	SensorReporting bool                      `json:"sensor_reporting,omitempty"`
+	Sensors         *state.PublicSensorSample `json:"sensors,omitempty"`
 	// LastSeen (epoch seconds) and LastSeenS (age at serving time) are the
 	// station's receiver liveness: the most recent input of any kind the
 	// collector has from it — the same source the station_offline detector
@@ -930,6 +934,14 @@ func (s *Server) observers(now time.Time, st *state.Store, sources []config.Sour
 		}
 		liveness(&o)
 		out = append(out, o)
+	}
+	if selected.Kind == identity.AudiencePublic {
+		for i := range out {
+			o := &out[i]
+			profile, sample := st.PublicStation(o.ID, now)
+			o.ReceiverModel, o.CountryCode = profile.ReceiverModel, profile.CountryCode
+			o.SensorReporting, o.Sensors = profile.Sensors, sample
+		}
 	}
 	return out
 }

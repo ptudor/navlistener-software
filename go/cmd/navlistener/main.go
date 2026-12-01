@@ -169,6 +169,7 @@ func run() int {
 	// Pipeline: ingest → decode → live state (+ optional persist historian).
 	state.SetLeapSeconds(cfg.State.LeapSeconds) // interim config override for ΔtLS
 	live, publicLive, publicEventsLive := newAudienceStores(cfg.State.Shards)
+	publicLive.ConfigurePublicStations(cfg.Serve.PublicStations)
 	audienceRegistry := audience.NewRegistry(cfg.State.Shards, cfg.Ingest)
 	audienceRegistry.SetLogger(log)
 	audienceRegistry.Register(identity.Audience{Kind: identity.AudiencePublic}, publicLive, audience.PublicSources(cfg.Ingest))
@@ -916,6 +917,9 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 		live.Apply(f)
 		if scoped != nil {
 			scoped.ApplyPrivate(f)
+		}
+		if f.Details != nil {
+			publicLive.RecordPublicSensors(f)
 		}
 		if publicFrame, ok := audience.ProjectPublic(f); ok {
 			publicLive.Apply(publicFrame)

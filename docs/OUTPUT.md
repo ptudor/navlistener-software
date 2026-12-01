@@ -224,6 +224,22 @@ L1OF (`6:0`) and L2OF (`6:2`) are separate bands and stay distinct. The per-SV
 coordinates, versions, clock drift and per-SV reception are not served here; the
 per-SV view is the `svs` feed's `perrecv` (§1.1).
 
+An attributed public station can also display its GNSS `receiver_model` and
+`country_code`. Generate its TOML entry from a saved bench report with
+`python3 esp32/tools/public_station_profile.py --country US --sensors report.json`.
+The tool checks the EEPROM device tree against the receiver's own UBX MON-VER
+or Septentrio ReceiverSetup result and binds the label to the report's board ID.
+Install the generated entry in the collector configuration when publishing the
+station. For a software feeder, the operator can set the model from its equipment
+record. Country is an operator selection.
+
+The optional `sensors` setting enables `sensor_reporting` on an existing public
+row. Its `sensors` object carries `sample_time` and measured values with sensor
+name, quantity and unit. Pressure is local absolute pressure in hPa. An empty or
+expired sample omits the object. The collector accepts samples under the
+station's current attributed grant and clears them on withdrawal. A sensor
+report cannot create a public receiver or increase its GNSS station count.
+
 `rf` holds `rf_trust`, the C/N₀ fit (`cn0_mean_db_hz`, `cn0_elev_resid_var`, `num_sats`)
 and, by the station's receiver, `bands` or `front_ends`. A u-blox band has `block`, `agc`,
 `agc_departure`, `cw_suppress`, `noise_level`, `jam_state` and `ant_status`. A Septentrio
