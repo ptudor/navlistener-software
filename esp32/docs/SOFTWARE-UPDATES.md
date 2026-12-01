@@ -567,7 +567,7 @@ reports that freshness could not be re-established.
 | TUF release targets | Authorize immutable release files | 2-of-3 offline/HSM keys; cannot change a channel or manufacture a Secure Boot signature |
 | TUF channel targets | Promote, pause, or withdraw authorized releases | Separate 1-of-1 narrow online/HSM key for each channel |
 | TUF snapshot/timestamp | Bind a consistent repository view and freshness | Separate 1-of-1 online publisher keys with short expiry and limited roles |
-| Device update HMAC key | Authorize local service requests | Per-device encrypted NVS secret; cannot authorize firmware |
+| Device update HMAC key | Authorize local service requests | Per-device NVS secret, encrypted on a trusted board. It cannot authorize a repository release. It does authorize the attended direct image (`ota.py service-recovery`), which bypasses the repository: a trusted board then accepts any image signed by a fused Secure Boot key, an older release included, and an open board accepts any compatible image |
 | Device identity key | Authenticate an observer to its collector | ATECC608C non-extractable key once provisioned; never used to sign releases |
 
 The TLS certificate protects transport and privacy. Firmware authorization

@@ -425,7 +425,12 @@ python3 esp32/tools/ota.py --device DEVICE set-policy --key-file PRIVATE_PAIRING
 ```
 
 Download, install and cancel are also separate commands. `service-recovery`
-is the explicit attended image/URL path. An install that discards backlog
+is the explicit attended image/URL path. It does not consult the repository, so
+it applies no release sequence, withdrawal or channel: the pairing key alone
+selects the image. A trusted board still boots only an image signed by a fused
+Secure Boot key; an open board checks only that the image is built for it. It is
+also the one way to replace a release that can no longer reach a collector, since
+unattended installation waits for an acknowledged, empty queue. An install that discards backlog
 requires the explicit `--discard-backlog` option; the response reports records
 present when producers paused. Use normal safe install for unattended devices.
 
