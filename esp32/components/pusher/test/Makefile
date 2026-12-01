@@ -7,8 +7,10 @@ TESTS := ack_stall_test tls_want_yield_test endpoint_fallback_test tunnel_path_t
 .PHONY: all clean
 all: $(addprefix $(BUILD)/,$(TESTS))
 	@set -e; for t in $(addprefix $(BUILD)/,$(TESTS)); do ./$$t; done
+	./$(BUILD)/sbf_session_test no-psram
+$(BUILD)/sbf_session_test: CPPFLAGS += -DCONFIG_NVF_SPOOL_PSRAM=1 -DCONFIG_NVF_SPOOL_PSRAM_FRAMES=1024 -DCONFIG_NVF_SPOOL_PSRAM_BYTES=131072
 $(BUILD)/%: %.c $(COMMON) ../src/pusher.c ../include/ack_progress.h ../../../../common/endpoint_fallback.h $(wildcard stubs/*.h stubs/freertos/*.h stubs/mbedtls/*.h)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(COMMON)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) -o $@ $< $(COMMON)
 clean:
 	rm -rf $(BUILD)

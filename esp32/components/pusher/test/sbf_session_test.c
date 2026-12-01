@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "idf_stubs.h"
+#include "esp_heap_caps.h"
 #define select test_select
 #include "../src/pusher.c"
 #undef select
@@ -15,6 +16,12 @@ static esp_tls_t transport;
 static uint8_t written[16384], inbound[1024];
 static size_t written_len, head, tail;
 static unsigned writes;
+
+static uint32_t available_heaps;
+void *heap_caps_malloc(size_t n, uint32_t caps)
+{
+    return (caps & available_heaps) ? malloc(n) : NULL;
+}
 
 int64_t esp_timer_get_time(void) { return 0; }
 esp_tls_t *esp_tls_init(void) { return &transport; }
@@ -70,8 +77,11 @@ static bool hello_contains(const char *text)
     return false;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    bool have_psram = argc == 1;
+    assert(have_psram || (argc == 2 && !strcmp(argv[1], "no-psram")));
+    available_heaps = MALLOC_CAP_INTERNAL | (have_psram ? MALLOC_CAP_SPIRAM : 0);
     s_cfg = (pusher_cfg_t){ .host = "collector.invalid", .port = 5580, .token = "t", .station = "p3",
                             .feed = "sbf", .sbf_format = GNF1_SBF_FORMAT, .session = "boot-1" };
 
@@ -112,17 +122,28 @@ int main(void)
     assert(gnf1_rd_be64(written + GNF1_FRAME_HDR) == 6);
     assert(!memcmp(written + GNF1_DATA_HDR, large, sizeof large));
 
-    // 6. A backlog of large records is collected a few at a time, so the transport copies stay
-    //    within SPOOL_COLLECT_BYTES of internal RAM; small records still come 64 to a batch.
+    // A full TLS session needs internal RAM for AES and Wi-Fi. A PSRAM spool
+    // must be able to drain while the internal heap is occupied.
     assert(spool_init(1024));
-    for (int i = 0; i < 8; i++) assert(spool_append(large, sizeof large));
+    bool external = false;
+    spool_memory_stats(NULL, NULL, &external);
+    assert(external == have_psram);
+    for (int i = 0; i < 7; i++) assert(spool_append(large, sizeof large));
     spool_frame_t batch[DRAIN_BATCH];
+    available_heaps = have_psram ? MALLOC_CAP_INTERNAL : 0;
+    assert(spool_collect(0, batch, DRAIN_BATCH) == 0);
+    assert(spool_acked() == 0);
+    available_heaps = have_psram ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL;
     size_t got = spool_collect(0, batch, DRAIN_BATCH);
     assert(got == SPOOL_COLLECT_BYTES / sizeof large && got >= 1);
-    for (size_t i = 0; i < got; i++) free(batch[i].data);
-    spool_ack(8);
+    for (size_t i = 0; i < got; i++) {
+        assert(batch[i].seq == i + 1 && batch[i].len == sizeof large);
+        assert(!memcmp(batch[i].data, large, sizeof large));
+        free(batch[i].data);
+    }
+    spool_ack(7);
     for (int i = 0; i < 100; i++) assert(spool_append(small, sizeof small));
-    got = spool_collect(8, batch, DRAIN_BATCH);
+    got = spool_collect(7, batch, DRAIN_BATCH);
     assert(got == DRAIN_BATCH);
     for (size_t i = 0; i < got; i++) free(batch[i].data);
 

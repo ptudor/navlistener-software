@@ -47,11 +47,10 @@ uint64_t spool_try_append(const uint8_t *data,uint32_t len);
 // spool_ack drops every record with seq <= n and advances the ack watermark.
 void spool_ack(uint64_t n);
 
-// spool_collect copies up to `max` records with seq > `after` into out (oldest first), in
-// internal RAM, and stops before the copies would pass SPOOL_COLLECT_BYTES, though it always
-// takes the first record. An SBF block record reaches 8 KiB, so a backlog of them must not
-// take the internal heap the network stack needs. The caller frees each out[i].data. Returns
-// the count.
+// Copy up to `max` records following `after`, oldest first, from the spool's
+// configured heap. Each batch is bounded by SPOOL_COLLECT_BYTES, allowing one
+// larger record. The caller frees each returned copy. An allocation failure
+// ends the batch and leaves unacknowledged records available for retry.
 #define SPOOL_COLLECT_BYTES (32 * 1024)
 size_t spool_collect(uint64_t after, spool_frame_t *out, size_t max);
 
