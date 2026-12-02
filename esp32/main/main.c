@@ -378,7 +378,6 @@ static void ethernet_uplink_start(void)
 
 static void network_start(void)
 {
-    ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_wifi_joins = netcfg_has_wifi(&g_cfg);
     network_health_configure(s_wifi_joins,observer_board_wired_uplink());
@@ -511,6 +510,8 @@ void app_main(void)
     }
     ubx_parser_init(&s_parser, on_record, app_now_ns, NULL);
     s_parser.solution_stamp=observer_time_capture;
+    // The clock task can post an RTC or GNSS time to lwIP before a link is configured.
+    ESP_ERROR_CHECK(esp_netif_init());
     // Priority 7 drains UART ahead of TLS work. Startup failure must not leave
     // a network-connected observer silently collecting no bytes.
     observer_time_start();
