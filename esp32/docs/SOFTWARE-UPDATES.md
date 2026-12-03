@@ -574,13 +574,13 @@ reports that freshness could not be re-established.
 
 | Key | Purpose | Storage and authority |
 | --- | --- | --- |
-| Secure Boot RSA-3072 key set | Authenticate the ESP bootloader and app image | Offline signers or HSMs; three public digests fused into each production ESP32-S3 |
+| Secure Boot RSA-3072 key set | Authenticate the field application and the locked bootloader | Offline signers or HSMs. A locked board verifies against its fused digests. On an Open board, the running signed application supplies the accepted OTA key digests. |
 | TUF root threshold | Authorize and rotate TUF roles and keys | 2-of-3 offline keys; initial trusted root metadata embedded in authenticated firmware |
 | TUF release targets | Authorize immutable release files | 2-of-3 offline/HSM keys; cannot change a channel or manufacture a Secure Boot signature |
 | TUF channel targets | Promote, pause, or withdraw authorized releases | Separate 1-of-1 narrow online/HSM key for each channel |
 | TUF snapshot/timestamp | Bind a consistent repository view and freshness | Separate 1-of-1 online publisher keys with short expiry and limited roles |
-| Device update HMAC key | Authorize local service requests | Per-device NVS secret, encrypted on a trusted board. It cannot authorize a repository release. It does authorize the attended direct image (`ota.py service-recovery`), which bypasses the repository: a trusted board then accepts any image signed by a fused Secure Boot key, an older release included, and an open board accepts any compatible image |
-| Device identity key | Authenticate an observer to its collector | ATECC608C non-extractable key once provisioned; never used to sign releases |
+| Device update HMAC key | Authorize local service requests | Per-device NVS secret, encrypted on a locked board. Attended direct recovery can select an older compatible image. The common field application still requires an image signed by a key the board accepts. |
+| Device identity key | Authenticate the observer to its collector and the firmware hosts | Non-extractable ATECC608C key on the enrolled receiver. |
 
 The TLS certificate protects transport and privacy. Firmware authorization
 requires an authorized TUF release-manifest target file and a Secure Boot
@@ -593,23 +593,26 @@ named by the targets role and stays delegated after that; without the snapshot
 key it can no longer place anything in a snapshot. Replacing a delegated key
 itself is not yet a release command.
 
-The production baseline provisions exactly three independently generated
+The locked commissioning profile provisions exactly three independently generated
 RSA-3072 Secure Boot keys and digest slots: active, rotation, and recovery. The
 baseline bootloader and immutable factory application carry signatures from all
 three before Secure Boot is enabled; routine OTA applications carry only the
 active signature. Provisioning verifies each digest eFuse in sequence and
 write-protects it. No slot is left unused for first boot to revoke implicitly.
 
-A rotation release is signed by the next active key. It may revoke a retired or
-compromised digest only after the new application is rollback-safe, confirmed,
-and recovery images have been proved bootable through a remaining key. Automatic
+A locked board can rotate to another provisioned signing key. For an Open
+board, the incoming image must carry a signature accepted by the running
+application. Check this signing-key transition on both hardware profiles before
+rotating the field signer. A locked board may revoke a retired or compromised
+digest only after the new application is rollback-safe, confirmed, and recovery
+images have been proved bootable through a remaining key. Automatic
 aggressive key revocation stays disabled. Private signing material is never
 stored in this repository, a firmware build directory, a CI variable, or
 release logs.
 
 ## Production ESP32 security
 
-Production observers should enable all three controls:
+Locked observers use all three controls.
 
 1. **Secure Boot v2** with RSA-PSS/RSA-3072 verifies the bootloader and every app
    at boot and during OTA.
@@ -618,12 +621,9 @@ Production observers should enable all three controls:
 3. **NVS encryption** protects Wi-Fi, collector, update-control, and other NVS
    credentials with its separate XTS scheme and protected `nvs_keys` partition.
 
-The current project configuration leaves Secure Boot and flash encryption off
-and explicitly sets `CONFIG_NVS_ENCRYPTION=n`. That configuration is limited to
-development and service baselines. Production uses the profile below.
-
-The initial production profile is pinned to ESP-IDF 5.5.4 and enables the
-options corresponding to:
+The factory bootloader establishes these protections during commissioning. The
+common field application detects them on the running ESP32. The locked factory
+profile is pinned to ESP-IDF 5.5.4 and enables the following options.
 
 ```text
 CONFIG_SECURE_BOOT=y

@@ -79,30 +79,20 @@ startup before reopening a USB console that resets the chip on connection.
 Use `commission report` and `update status` to verify the running build and
 enrollment. The factory recovery image and device credentials are preserved.
 
-**Initial USB baseline.** From `esp32/`, in the pinned ESP-IDF environment, set
-`OPEN_BUILD` to the saved open baseline build directory and `PORT` to the
-bench board's USB port. On a board already using layout 3, the following
-works with Wi-Fi and Ethernet disconnected. The generated flash arguments
-write the bootloader, partition table, factory app and initial OTA selection.
-The board boots the freshly written factory app and retains its network
-settings, pairing key, update state and journal. A reset loses observations
-still buffered in RAM. Older layouts require the [USB migration procedure](../README.md#build--flash).
+Use the factory commissioning procedure to install the bootloader and partition
+table on new hardware. A commissioned Open board on layout 3 takes the signed
+field application through the offline USB installer above.
 
-```sh
-(
-  set -e
-  python tools/production_profile.py --profile open "$OPEN_BUILD/sdkconfig"
-  cd "$OPEN_BUILD"
-  python -m esptool --chip esp32s3 --port "$PORT" --baud 460800 write_flash @flash_args
-)
-```
+**Unattended Lab run.** On the Open board's USB console, enter
+`update policy install lab` and read it back with `update status`. Connect
+Wi-Fi or Ethernet and use a collector that advertises `durable_ack` so the
+receiver can drain its spool and reboot. An X20 initializes Ethernet during
+setup and requests a DHCP lease when the link comes up.
 
-**Unattended Lab run.** Pair the local update key during setup, connect the
-board over Wi-Fi or Ethernet, and use a test collector that advertises
-`durable_ack`. Both firmware hosts must serve the Lab repository over HTTPS.
-A published `metadata/timestamp.json` must return HTTP 200, and a request for
-the next root version that does not exist must return HTTP 404. From `esp32/`,
-set `DEVICE` to the board's network address and `PAIRING_KEY` to its key file.
+Both firmware hosts must serve the Lab catalog over HTTPS. For an authorized
+client, `metadata/timestamp.json` returns HTTP 200 after publication and a
+missing next numbered root returns HTTP 404. For management over the LAN, use
+the board's address and its previously paired local control key.
 
 ```sh
 python3 tools/ota.py --device "$DEVICE" status
@@ -124,7 +114,7 @@ acceptance response only records that a command entered the queue.
 | Keep the firmware origin reachable but withhold durable collector ACKs | The image stages, the board reports `waiting-safe`, and the old release keeps collecting. Restoring durable ACKs and draining the queue lets an automatic retry install. |
 | Reset or cut power during an unconfirmed trial | The bootloader returns to the known-good image. Status records the failed release. A later check of the same candidate leaves the restored image running. |
 | Run the receiver at its normal maximum rate across download and reboot | Compare receiver timestamps and the last acknowledged sequence before reboot with the first observations of the next session. Queued records have a drain gate. UART input can still arrive while producers are paused. |
-| Disconnect both uplinks after a successful OTA and repeat the USB flash | The chosen USB image boots from factory with settings intact. Record its version on the console before reconnecting. |
+| Disconnect both uplinks after a successful OTA and install a signed image by USB | The board boots the selected OTA slot and retains its commissioning record. Read the running version and policy over USB before reconnecting. |
 
 For field commissioning after the Lab and Canary trials, set the paired
 device to `--mode install --channel stable` and read the policy back. Stable
@@ -236,7 +226,9 @@ certificate. On a paired board, `ota.py --device DEVICE
 set-mirror --key-file KEY --host updates.example.com` selects the mirror
 across reboots and firmware updates. Use `--public` in place of `--host` to
 restore the public pair. The embedded signing root and image checks apply on
-every host.
+every host. A mirror operator can delay making a signed catalog available
+while its metadata remains valid. Issuing a different channel selection
+requires the channel signing authority trusted by the receivers.
 
 On an open board running 1.0.0, the physical USB console accepts
 `update status`, `update policy install lab`, `update check` and
