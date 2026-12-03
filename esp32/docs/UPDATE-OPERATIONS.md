@@ -1,16 +1,14 @@
 # Operating software updates
 
-Firmware 1.0.0 uses one signed ESP32-S3 application on Open and Trusted
-hardware. Both firmware hostnames serve each repository at its own path.
-Each repository independently approves the exact same signed application
-bytes. Bootloaders and factory commissioning remain specific to the board's
-security state. An Open board retains attended USB flashing.
+Open and Trusted hardware fetch the same signed ESP32-S3 application and the
+same signed catalog. Stable, Canary and Lab are rollout channels within it.
+Both firmware hostnames serve `/firmware/v1/`. An enterprise mirror serves
+that same path. Each device authenticates with its enrolled ATECC certificate.
 
-| Repository | Device state | Path |
-| --- | --- | --- |
-| Trusted | Secure Boot, release flash encryption and encrypted update storage | `/firmware/trusted/v1/` |
-| Open | Secure Boot and flash encryption both off | `/firmware/open/v1/` |
-| Test | Explicit bench build with throwaway keys | `/firmware/test/v1/` |
+| Hardware | Verification at the receiver |
+| --- | --- |
+| Open | The running signed application supplies the update key. The bench USB installer can update an unlocked board offline. |
+| Trusted | Secure Boot verifies the fused signing-key digest at boot. The board uses release flash encryption and encrypted update storage. |
 
 ## During development
 
@@ -29,9 +27,10 @@ security state. An Open board retains attended USB flashing.
   settings first; the erase also clears the journal. Use a fresh build directory
   as shown in the README. App-only OTA cannot change the partition table.
   Subsequent configuration resets reprint the same persistent setup password.
-- A board keeps the root it first trusted in `update_meta`. Moving a board to a
-  different profile or a recreated repository means erasing that partition (or
-  the whole flash) over USB; an app update never changes a board's track.
+- The field application embeds one public bootstrap root and persists its
+  verified rotations. Use the signed USB installer for an unlocked bench
+  receiver with the supported partition layout. A fresh field catalog starts
+  in automatic Stable on known field hardware. Select Lab explicitly for a trial.
 
 Build/flash instructions remain in the [ESP32 README](../README.md). The
 attended `first-boot-flash` command refuses builds that enable chip locking.
@@ -39,7 +38,7 @@ No updater or release command runs eFuse programming.
 
 ## Test an automatic update on one board
 
-Use one unlocked ESP32-S3 with a readable hardware manifest. Pick two open-track
+Use one unlocked ESP32-S3 with a readable hardware manifest. Pick two signed field
 builds that trust the same root. The USB baseline must boot and collect on this
 board. The Lab candidate must have a higher release number and include the
 board's hardware revision. A local rebuild with the same number is already
@@ -47,7 +46,7 @@ current for OTA purposes.
 
 **Check the candidate before it goes online.** From the software repository
 root, point `CANDIDATE` at the prepared transaction's `candidate` directory and
-`OPEN_ROOT` at the public bootstrap root used for the USB build. Set
+`FIELD_ROOT` at the public bootstrap root used for the USB build. Set
 `BOARD_FAMILY` and `BOARD_REVISION` from the board manifest, for example
 `gnss-color-zed-x20` and `2` for X20 revision B. This runs the firmware's
 metadata verifier on the host with layout 3 and today's clock. Expect
@@ -55,9 +54,9 @@ metadata verifier on the host with layout 3 and today's clock. Expect
 
 ```sh
 make -C esp32/components/ota/test tuf-client
-cmp "$OPEN_ROOT" "$CANDIDATE/metadata/1.root.json" &&
+cmp "$FIELD_ROOT" "$CANDIDATE/metadata/1.root.json" &&
   esp32/components/ota/test/build/update_tuf_test "$CANDIDATE" 0 \
-    --profile=open --family="$BOARD_FAMILY" --revision="$BOARD_REVISION" --now="$(date +%s)"
+    --hardware=open --family="$BOARD_FAMILY" --revision="$BOARD_REVISION" --now="$(date +%s)"
 ```
 
 **Offline USB update of a commissioned Open board.** In the pinned ESP-IDF
@@ -192,9 +191,9 @@ This signs locally and makes a TUF repository. It does not publish test
 firmware to any origin. A test build asks only for `/firmware/test/v1/`, which
 no tool publishes, so it never polls a release track. The host tests exercise
 repository verification and interrupted publication locally. Network delivery
-to real boards is exercised on the open track's Lab channel. Physical
+to real boards is exercised on the field catalog's Lab channel. Physical
 power-loss, trial-boot rollback and observation timing tests remain necessary
-before trusted approval.
+before a rollout to locked boards.
 
 ## Hostnames and publishing
 
@@ -204,19 +203,11 @@ before trusted approval.
 | Firmware | `firmware.intsat.net` | `firmware.intsat.space` |
 | Collector machine alias | `klax1-navlistener.intsat.net` | `klax1-navlistener.intsat.space` |
 
-Both firmware origins serve each track below its own path on the existing
-collector server, from one static directory per track:
-
-| Track | Path | Static directory |
-| --- | --- | --- |
-| Trusted | `/firmware/trusted/v1/` | `/usr/local/www/navlistener-firmware/trusted` |
-| Open | `/firmware/open/v1/` | `/usr/local/www/navlistener-firmware/open` |
-
-A server configured for the older `/firmware/v1/` URL needs explicit mappings
-for the track paths above. Before the first publication, a request for an empty
-track's `metadata/timestamp.json` should reach its directory and return HTTP
-404 on both hosts. After publication the same request must return HTTP 200 and
-identical signed bytes on both hosts.
+The catalog base is `https://firmware.intsat.net/firmware/v1/` or
+`https://firmware.intsat.space/firmware/v1/`. Both read one static tree,
+`/usr/local/www/navlistener-firmware/field`. With an admitted client
+certificate, `metadata/timestamp.json` returns HTTP 200 and identical bytes
+on both hosts after publication. A missing next numbered root returns 404.
 
 DNS aliases remain within their own domain, and TLS verifies the hostname
 actually used. The second domain helps with domain-specific failures; both
@@ -237,7 +228,7 @@ a server that omits client authentication stops the transfer before flash is
 written. Commission or renew the receiver's operational certificate before
 its first network update. The attended Open USB installer works offline.
 
-For an enterprise mirror, copy the signed repository to the same track path on
+For an enterprise mirror, copy the signed repository to the same `/firmware/v1/` path on
 a dedicated HTTPS hostname. Keep immutable targets and versioned metadata,
 then publish `metadata/timestamp.json` last. The hostname must present a valid
 certificate trusted by the board and require the receiver's operational client
@@ -260,13 +251,11 @@ own configured services. An arbitrary hostname is not rewritten by suffix.
 
 ### Release configuration
 
-Keep one release configuration per track outside Git. The trusted track's
-fields are:
+Keep one field release configuration outside Git.
 
 ```json
 {
-  "track": "trusted",
-  "trusted_approved": false,
+  "field_approved": false,
   "state_dir": "/secure/navlisten/releases",
   "signers": "/secure/navlisten/signers.json",
   "root": "/secure/navlisten/releases/trust-root.json",
@@ -283,32 +272,21 @@ fields are:
 }
 ```
 
-Replace the example paths. Leave `trusted_approved` false until keys,
-hardware commissioning and rollback/soak testing have been reviewed. Initialize
-trusted repository state with `release.py init-trusted --keys SIGNERS_JSON
---state STATE_DIRECTORY` after supplying the trusted adapters. The generated
-public root is the one used by the firmware build and public verifier.
+Set the paths for the signing workstation. Initialize the catalog once with
+`release.py init-field --keys SIGNERS_JSON --state STATE_DIRECTORY`.
+The resulting public root goes into the common application. Set
+`field_approved` for publication after the signing keys and origin are ready.
+The origin wrapper runs the following command on the firmware server.
 
-An open configuration names `"track": "open"` and `"open_approved"` in place
-of those two fields, with its own `state_dir`, `signers`, `root` and
-`publish_command`. A configuration serves one track: it is refused if it
-carries the other track's approval, points at signers or a root marked for
-another profile, or omits `track`.
-
-Each track's publish wrapper uses the approved server transport to run the
-origin adapter against that track's directory:
-
-```text
-/usr/local/bin/python3.12 /usr/local/libexec/navlisten-release-origin.py --track trusted --root /usr/local/www/navlistener-firmware/trusted
-/usr/local/bin/python3.12 /usr/local/libexec/navlisten-release-origin.py --track open --root /usr/local/www/navlistener-firmware/open
+```sh
+/usr/local/bin/python3.12 /usr/local/libexec/navlisten-release-origin.py --root /usr/local/www/navlistener-firmware/field
 ```
 
 Install that program from `tools/releases/origin.py`. It receives a JSON header
 line and file bytes on stdin and returns a digest receipt. It has no signing
 keys. It refuses path escapes, replacement of immutable objects, a timestamp
 commit based on outdated state, an upload prepared for a different track and a
-root marked for another profile. A wrapper pointed at the wrong directory
-therefore stops at its first object and writes nothing. Publication uploads
+root marked for another catalog. Publication uploads
 immutable files, checks identical bytes through both hostnames, and publishes
 timestamp last.
 
@@ -331,10 +309,8 @@ absolute directory on a filesystem that supports Unix permissions.
 
 Both software remotes use one annotated tag, `firmware-N`, for a common field release.
 It points to the reserved commit and records the SHA-256 of the signed image.
-Open and Trusted use those same bytes. Each track separately signs its
-metadata and selects its own rollout channel. Publishing a track starts its
-release at 100% of Lab. A signed transaction records its progress. Every
-command below acts on the track named by `RELEASE_CONFIG`.
+Open and Trusted use those same bytes. Each new release starts at 100% of Lab.
+Promotion and withdrawal apply to every device on the selected channel.
 
 ```sh
 make release-resume RELEASE=42
@@ -348,7 +324,7 @@ make release-refresh-online
 To prepare a signed candidate before the origins are ready, run
 `"$RELEASE_PYTHON" tools/releases/release.py --config "$RELEASE_CONFIG" release --prepare-only --notes RELEASE-NOTES.md`.
 This reserves a build number, builds twice and verifies the signed artifacts locally.
-An open-track configuration can leave `open_approved` false and omit the publisher during preparation.
+The field configuration can leave `field_approved` false and omit the publisher during preparation.
 Use `resume --prepare-only --release N` to continue an interrupted build.
 When ready to publish, supply the approved configuration and run `make release-resume RELEASE=N`.
 The publisher checks both origins against the recorded starting timestamp before pushing the release.
@@ -420,111 +396,39 @@ renew the targets or releases role, and include every expired role in the same
 `ROLES`. Everything else refuses until the renewal is published. An expired
 role only stops updates; renewing late harms no device.
 
-### Preparing a common field application
+### Building the common field application
 
-Both external release configurations need a `common_application` object.
-Its `roots` map names the absolute public bootstrap root paths under `open`
-and `trusted`. Its `image_signers` entry names the Trusted firmware signer
-configuration. Set `common_peer_config` in each release configuration to the
-absolute path of the other configuration. The publisher verifies that both
-metadata authorities signed transactions for the same source and image before
-pushing a release tag. The release transaction pins both root hashes and the
-first Secure Boot image key ID.
-
-Reserve the build once with the Open configuration. After two reproducible
-builds, the release tool signs the application once. Prepare the Trusted
-repository from that immutable transaction with the same software checkout:
-
-```sh
-"$RELEASE_PYTHON" tools/releases/release.py --config "$OPEN_CONFIG" release --prepare-only --notes "$NOTES"
-"$RELEASE_PYTHON" tools/releases/release.py --config "$TRUSTED_CONFIG" adopt-common --from-config "$OPEN_CONFIG" --release "$BUILD"
-```
-
-The two signed release manifests must have the same application SHA-256. Each
-track still has its own release approvals, rollout channel and publication
-transaction. Before publishing 1.0.0, trial the shared bytes on an unlocked
-board and on a separately commissioned locked board. Check the running build,
-collector-verified hardware evidence, confirmation and recovery on both.
-For an offline USB upgrade of an Open board, use the signed application from
-the transaction and its existing layout. A common application requires its
-signature block even when it boots on unlocked hardware.
+The release tool builds `sdkconfig.defaults.common` with
+`NVF_TUF_ROOT_FILE` pointing at the catalog's public root. It verifies two
+independent builds, checks the root digest in their provenance, and signs
+the executable once. Commissioning determines each receiver's bootloader,
+storage protection and lock state.
 
 ### Preparing firmware signing keys on removable media
 
-The open and trusted tracks both verify signed firmware and signed update metadata. An open GPS board permits an attended USB reflash. A trusted board also enforces the approved firmware keys in hardware at boot. Track selection is independent of access to downloads and the visibility of observations.
+Protect the hardware image keys for the lifetime of the fleet. The active
+public RSA digest must match a non-revoked eFuse digest on each locked
+receiver. Provision backup keys and verify them before locking a chip.
 
-The legacy track-specific image signers each have three independent RSA-3072 keys. Common applications use the Trusted image signer on both tracks. Record their roles as **active**, **rotation**, and **recovery**. Use a distinct set for the other track. The Factory CA appliance has its own firmware key, and its onboard CA keys issue device certificates. Keep those keys separate from both GPS firmware sets.
+1. Keep the active, rotation and recovery image keys on encrypted media.
+   Generate each as an encrypted RSA-3072 PKCS#8 PEM with mode `0600`.
+   The Factory CA and device certificate keys have separate purposes.
+2. Export the three public keys and record the Secure Boot ID of each with
+   `release.py signer-entry --firmware --public-key FILE.pub`. This hashes
+   the ESP Secure Boot public-key representation. Verify all three IDs.
+3. Close the encrypted volume and verify a copy on separate physical media.
+   Test recovery by unlocking the copy, deriving the public keys and comparing
+   their IDs with the independent record. Retain the unlock material.
 
-1. Mount an encrypted volume for the private keys. On a FAT-formatted removable drive, an AES-256 disk image with a filesystem that supports Unix permissions works. Set `umask 077`. Generate each private key as an encrypted PKCS#8 PEM using the OpenSSL commands below, with a unique filename for each track and slot. The file adapter also checks the PEM encryption and file permissions when the volume is unlocked.
-2. Export each public PEM and record its track, slot, and Secure Boot key ID. From the software checkout, run `"$RELEASE_PYTHON" tools/releases/release.py signer-entry --firmware --public-key "$PUBLIC_PEM"`. The identifier hashes the ESP Secure Boot public-key representation. A SHA-256 checksum of the PEM file serves a different purpose. Compare all six IDs for uniqueness and keep the public record apart from the private vault.
-3. Close the encrypted image before copying it. Compare the closed primary and backup files byte for byte. To verify recovery, unlock the backup, derive a public key from each recovered private key, and compare its signer ID with the independent record. Keep the unlock material available to the custodian. Two files on one card share a failure point, so keep a verified copy on separate physical media for production recovery.
+### Initializing the field catalog
 
-The firmware signer authenticates an executable. Publishing an update also uses the track’s TUF metadata signers. Enrollment of the GPS device’s own certificate is a separate commissioning step.
-
-### Bringing up the open track
-
-The open track needs its own complete key set: fourteen P-256 metadata keys
-(three each for root, targets and releases; one each for Stable, Canary, Lab,
-snapshot and timestamp) and three RSA-3072 firmware keys. Never reuse a trusted
-key here. Generate each as an encrypted PKCS#8 file, mode `0600`, outside Git,
-with a generated passphrase that is backed up with the key:
-
-```sh
-umask 077
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes-256-cbc -out open-root-0.key
-openssl pkey -in open-root-0.key -pubout -out open-root-0.pub
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes-256-cbc -out open-firmware-0.key
-openssl pkey -in open-firmware-0.key -pubout -out open-firmware-0.pub
-```
-
-`release.py signer-entry --public-key FILE.pub` prints the `public` object for
-a metadata key, and with `--firmware` the `key_id` for a firmware key. It reads
-no private material. Assemble them into a `signers.json` whose `profile` is
-`open`, as described under [signing adapters](#signing-adapters-and-the-dangerous-parts),
-then:
-
-```sh
-"$RELEASE_PYTHON" tools/releases/release.py init-open \
-  --keys /secure/navlisten-open/signers.json --state /secure/navlisten-open/releases
-```
-
-Create the open static directory on the server, install its publish wrapper,
-and confirm both hostnames serve `/firmware/open/v1/` under the
-[static origin requirements](SOFTWARE-UPDATES.md#static-origin-requirements).
-An attended USB flash of an open build carrying the generated root enrolls
-the board on this track. Build the USB baseline in its own directory.
-
-```sh
-cd esp32
-idf.py -B build/open \
-  -D SDKCONFIG=build/open/sdkconfig \
-  -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;sdkconfig.defaults.open' \
-  -D IDF_TARGET=esp32s3 \
-  -D NVF_TUF_ROOT_FILE=/secure/navlisten-open/releases/trust-root.json build
-python tools/production_profile.py --profile open build/open/sdkconfig
-cd ..
-```
-
-Set `open_approved` once the keys are backed up and the origin serves, then
-release with `RELEASE_CONFIG` naming the open configuration. New releases start
-in Lab. Select Lab on the development board using the paired key and the
-[automatic update test procedure](#test-an-automatic-update-on-one-board),
-then promote to Canary and Stable after testing. The updater needs a
-readable hardware manifest: a board whose manifest EEPROM is unpopulated
-reports `ELIGIBILITY_HARDWARE_UNKNOWN` and stays on its running app.
-
-An open build never enables Secure Boot or flash encryption, and an open board
-does not become a trusted one by updating. Open signing keys deserve the same
-custody as trusted ones: they are the only thing standing between the network
-and every unlocked board that follows the track.
-
-The open profile also sets `CONFIG_NVF_SETUP_CONSOLE_PASSWORD=n`, as the
-production profile does: a fielded open board prints its setup-AP
-password on the USB console only on the boot that creates the label (the
-`NEW SETUP LABEL` line), never again on a later unprovisioned boot or after the
-eight-second configuration reset. Capture that first line at the bench as
-[PROVISIONING.md](PROVISIONING.md) describes; afterwards the password is
-available only from the physical label or the paired app.
+Supply the fourteen P-256 metadata keys and three RSA-3072 image keys
+described below in a `signers.json` marked `field`. The workstation can
+use the same hardware image keys already provisioned on the receivers.
+`release.py signer-entry --public-key FILE.pub` prints a public metadata
+entry. Add `--firmware` for an image key ID. Run `init-field` once and
+retain that public root across releases. Follow the offline USB procedure
+above to install the baseline on an unlocked bench receiver.
 
 ## Signing adapters and the dangerous parts
 
@@ -536,20 +440,19 @@ There are two independent kinds of signing key:
   releases each require two of three separate P-256 keys. Stable, Canary, Lab,
   snapshot and timestamp each use their own online key.
 
-`signers.json` names its `profile` (`trusted`, `open` or `test`) and lists each
+`signers.json` names its `profile` (`field` or `test`) and lists each
 metadata role under `roles`, with `public` containing the TUF key (`keyid`,
 `keytype`, `scheme`, `keyval.public`) and `command` containing an argument
 array. A command reads canonical metadata bytes and returns a TUF signature
 JSON object. `firmware` lists three entries with `public` PEM path, `key_id`
 and optional `command`; `firmware_active` selects the active index. That
 command reads padded image bytes and returns a 384-byte RSA-PSS signature.
-Each track has its own separately created configuration; one marked for
-another profile is refused, and only `test` may name unencrypted key files.
+Field and test signers have separate configurations. Only test signers may name unencrypted key files.
 The unused third offline signer may be disconnected; two valid signatures are
 still required. Adapter output is verified against its configured public key.
 
 The supplied `file_signer.py` supports encrypted private PEM files outside Git,
-with mode `0600`, for either release track. It prompts for the passphrase on
+with mode `0600`, for field releases. It prompts for the passphrase on
 the terminal, or accepts the *name* of a private environment variable through
 `--passphrase-env`. Add `--firmware` for the RSA adapter. A vault or hardware
 signer can implement the same stdin/stdout interface. No private-key path
@@ -600,8 +503,7 @@ requires the explicit `--discard-backlog` option; the response reports records
 present when producers paused. Use normal safe install for unattended devices.
 
 Collector controls are opt-in. `[updates]` requires an absolute `state_file`,
-at least one published static tree (`repository_path` for the trusted track,
-`open_repository_path` for the open track; they must differ), and
+the absolute `repository_path` of the field catalog, and
 `[[updates.principal]]` entries with `id`, `token_sha256` and explicit
 `[[updates.principal.device]]` grants containing `observer_id`, `enrollment_id`,
 `organization_id` and `collector_instance_id`. A read credential gains no update
@@ -613,22 +515,18 @@ once); a configuration granting more fails validation rather than enrolling
 devices that could never be commanded, and any refusal the state itself makes
 is logged and counted in `navlistener_update_capacity_refusals_total`.
 
-Each device reports the track it was built to follow as `trust_profile`
-(`trusted`, `open`, `test`, or `unreported` from firmware that predates the
-field) in `ota.py status`, the collector API and the app. The collector offers
-a device only its own track's releases. Treat the report as a label for sorting
-the fleet, not as proof: firmware on unlocked hardware can report anything, so
-a device counts as trusted because it was commissioned and locked, never
-because it says so.
+Each receiver reports its local hardware profile in `trust_profile`. Open and
+Trusted receivers see the same rollout choice. The dashboard's `hardware_trust`
+comes from the collector's verification of the enrolled device.
 
-That is now something the collector verifies. A commissioned board presents a
+A commissioned board presents a
 manufacturer-signed record on every connection and, when it was locked, a proof
 from its own microcontroller key bound to the TLS session
 ([commissioning and hardware trust](../../docs/COMMISSIONING.md);
 [the firmware's side](COMMISSIONING.md)). The collector's conclusion is
 `hardware_trust`, which `ota.py status` shows beside `trust_profile` together
 with `evidence_error` and whether a record is installed. `trust_profile` remains
-the build's own claim; `hardware_trust` is what a collector established.
+the device's own claim; `hardware_trust` is what a collector established.
 
 The app shows controls only when its current private-session credential has
 that grant. Requested/accepted is a command receipt; downloaded, rebooting,
@@ -645,16 +543,16 @@ producer pause and a final durable acknowledgment. A live-only collector makes
 the device wait; the updater does not silently discard observations.
 
 Metrics include update checks, errors, rollbacks, release adoption, the
-reported track (`navlistener_update_trust_profile_info`), the verified hardware
+reported hardware profile (`navlistener_update_trust_profile_info`), the verified hardware
 trust of the session (`navlistener_update_hardware_trust_info{observer,trust}`),
 reports in which a device's Secure Boot or TUF release key id differs from its
 previous report (`navlistener_update_key_id_changes_total{observer,key}`, the
 evidence wanted when a track or key rotation goes wrong),
 security profile drift, last report time, staging time, time waiting for
-safe reboot and, for each track the collector serves, when every catalog role
+safe reboot and when each role in the field catalog
 expires (`navlistener_update_metadata_expiry_timestamp_seconds{track,role}`,
 checked at startup and every six hours, with a log line 90 days before an
-offline role expires and a week before an online one). Drift is raised when security flags contradict the reported track:
+offline role expires and a week before an online one). Drift is raised when security flags contradict the reported hardware profile:
 a trusted build that is not fully locked, or an open or test build on a locked
 chip. On a collector that verifies commissioning evidence it is also raised when
 a device reports `trusted` while the session's verified `hardware_trust` is not

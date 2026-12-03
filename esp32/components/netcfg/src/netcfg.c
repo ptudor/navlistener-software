@@ -312,9 +312,23 @@ static esp_err_t save_post(httpd_req_t *req)
 // keeps a pointer to this handle, so it lives for the rest of setup.
 static httpd_handle_t s_portal;
 
+static esp_err_t setup_connection(httpd_handle_t server, int fd)
+{
+    (void)server;
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    struct ifreq interface = {0};
+    if (!ap || !nvf_socket_on_setup_ap(fd) ||
+        esp_netif_get_netif_impl_name(ap, interface.ifr_name) != ESP_OK)
+        return ESP_FAIL;
+    return setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &interface, sizeof interface) == 0 ? ESP_OK : ESP_FAIL;
+}
+
 static esp_err_t portal_start(void)
 {
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
+    // App provisioning adds routes to this server too. Apply the setup-AP
+    // boundary when accepting the connection, before dispatching any route.
+    hcfg.open_fn = setup_connection;
     // save_post keeps its locals on this task's stack: body[SAVE_POST_BODY_CAP] (4 KiB),
     // the decoder's pasted profile (1 KiB), two netcfg_t (~1.4 KiB) and scratch, and the
     // httpd default stack is 4096 — far too tight once httpd's own frames and the NVS/log

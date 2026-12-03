@@ -56,9 +56,8 @@ operator interfaces, and production device security.
   buffered record has a durable collector acknowledgment.
 - Every accepted release has two independent proofs: TUF target metadata
   authorizes it, and ESP32 Secure Boot v2 authenticates the application image.
-- Releases travel on one of two separately rooted tracks. The **trusted** track
-  serves locked hardware; the **open** track serves boards that are never
-  locked. See [Release tracks](#release-tracks).
+- Open and Trusted receivers use the same signed catalog and application.
+  The ESP32 enforces its hardware profile locally.
 - Operators see the current, available, downloaded, and trial versions, with
   progress, release notes, last check, and a stable error code.
 - The factory application remains an offline recovery path.
@@ -395,35 +394,20 @@ readable or copy-on-write. A reset, crash, watchdog, or failed health check
 before confirmation lets the bootloader return to the previous OTA slot. The
 next status report records both the failed and restored versions.
 
-## Release tracks
+## Field catalog and hardware trust
 
-Starting at 1.0.0 the field application embeds both public TUF roots. On an
-unlocked chip it selects Open. On a chip with Secure Boot and release flash
-encryption it selects Trusted and opens the commissioned encrypted NVS stores.
-The application refuses an incomplete hardware security state. Test builds
-keep a separate throwaway root. The two field tracks previously used distinct
-application builds.
+Both firmware hostnames serve `/firmware/v1/` with one TUF root, one set of
+channel decisions and one signed application image. A receiver uses the same
+path at an enterprise mirror. The application reads the chip's security state
+locally. On an unlocked ESP32, ESP-IDF verifies an update with the signing key
+from the running signed app. On a locked ESP32 it uses a non-revoked eFuse
+digest, and the bootloader verifies the image on every boot. The common app
+also verifies the artifact hash and image key ID in the signed manifest.
 
-| Device | Metadata path | ESP32 image verification |
-| --- | --- | --- |
-| Open | `/firmware/open/v1/` | Running signed application supplies the update key. Physical USB reflash is available. |
-| Trusted | `/firmware/trusted/v1/` | Secure Boot uses a non-revoked eFuse digest. The locked bootloader enforces the signature at boot. |
-
-Both tracks independently authorize the same image hash with their own TUF
-roles, expiry, rollout and withdrawal. The common application carries the
-Trusted firmware signer's first RSA-3072 Secure Boot v2 signature block.
-ESP-IDF's signed-update verifier reads a running image key on unlocked chips
-and an eFuse digest on locked chips. The updater also verifies the artifact
-hash and the image key named in the hardware-selected repository's manifest.
-The common application never enables Secure Boot or flash encryption. Trusted
-commissioning installs a separate bootloader and initializes the encryption
-keys during an attended operation.
-
-A device reports its profile in the update status. That report is a label for
-sorting a fleet, not evidence: firmware on unlocked hardware can report
-anything. Only locked hardware can establish which firmware is running, so a
-collector treats a device as trusted on the strength of its commissioning
-record, never on the strength of this field.
+An incomplete hardware security state prevents automatic updates. Trusted
+commissioning installs the bootloader and initializes encrypted storage in an
+attended operation. Only manufacturing changes the lock state. The collector
+verifies commissioning evidence for the dashboard's hardware trust display.
 
 ## TUF publication format
 
@@ -435,23 +419,22 @@ rotation and rollback, freeze, mix-and-match, and partial-publication attacks.
 Secure Boot remains an independent, chip-enforced signature check on the
 selected application.
 
-The update origin exposes one conventional static TUF repository per track.
-The open track has the same shape below `/firmware/open/v1/`:
+Both hosts expose the following static catalog.
 
 ```text
-/firmware/trusted/v1/metadata/1.root.json
-/firmware/trusted/v1/metadata/2.root.json
-/firmware/trusted/v1/metadata/timestamp.json
-/firmware/trusted/v1/metadata/42.snapshot.json
-/firmware/trusted/v1/metadata/17.targets.json
-/firmware/trusted/v1/metadata/9.releases.json
-/firmware/trusted/v1/metadata/23.stable.json
-/firmware/trusted/v1/targets/channels/<sha256>.stable.json
-/firmware/trusted/v1/targets/releases/<sha256>.31.json
-/firmware/trusted/v1/targets/artifacts/<sha256>.navfeeder-esp.bin
-/firmware/trusted/v1/targets/artifacts/<sha256>.provenance.json
-/firmware/trusted/v1/targets/artifacts/<sha256>.licenses.json
-/firmware/trusted/v1/targets/notes/<sha256>.31.md
+/firmware/v1/metadata/1.root.json
+/firmware/v1/metadata/2.root.json
+/firmware/v1/metadata/timestamp.json
+/firmware/v1/metadata/42.snapshot.json
+/firmware/v1/metadata/17.targets.json
+/firmware/v1/metadata/9.releases.json
+/firmware/v1/metadata/23.stable.json
+/firmware/v1/targets/channels/<sha256>.stable.json
+/firmware/v1/targets/releases/<sha256>.31.json
+/firmware/v1/targets/artifacts/<sha256>.navfeeder-esp.bin
+/firmware/v1/targets/artifacts/<sha256>.provenance.json
+/firmware/v1/targets/artifacts/<sha256>.licenses.json
+/firmware/v1/targets/notes/<sha256>.31.md
 ```
 
 The names illustrate TUF consistent snapshots; the publisher derives their
@@ -561,7 +544,7 @@ Each channel target file contains:
 Each immutable release-manifest target file contains:
 
 - release sequence, `VERSION`, `BUILD_NUMBER`, source revision, and publish time;
-- the trust profile of the track that authorized it;
+- the catalog marker (`field` for a field release);
 - target chip, board family, hardware revision range, partition-layout ID, and
   minimum updater version;
 - application target path, byte length, final signed-image SHA-256, and Secure
@@ -811,10 +794,7 @@ signer receipts, never private material or device credentials.
 
 ## Static origin requirements
 
-The existing site can host `/firmware/trusted/v1/` and `/firmware/open/v1/` as
-isolated static trees, one directory per track, outside the ordinary website
-deployment directory. For both, its HTTP server and TLS reverse proxy must
-provide:
+The firmware hosts serve one static tree at `/firmware/v1/` outside the website deployment directory. The HTTPS service provides the following.
 
 - direct HTTPS URLs with no redirect on any device-facing path;
 - `application/json` for metadata, `application/octet-stream` for images, and
@@ -920,8 +900,8 @@ the collector is older than the firmware, not that telemetry was lost.
 Collector storage retains transitions rather than every repeated status sample.
 It exposes current state to the operator API and metrics for check failures,
 download failures, staged age, install delay, trial rollback, version adoption,
-the reported track, and security-profile drift. Drift means security flags that
-contradict the reported track: a trusted build that is not fully locked, or an
+the reported hardware profile, and security-profile drift. Drift means security flags that
+contradict the reported hardware profile: a trusted build that is not fully locked, or an
 open or test build on a locked chip. An unlocked open device is not drifting.
 
 The local service evolves without removing current pairing, and every mutation
@@ -1053,10 +1033,7 @@ is not a production security or recovery test.
 6. **Default automatic mode:** Canary soak, explicit Stable promotion gates,
    recovery rehearsal, and then factory-default enablement.
 
-The first externally deployed automatic-update build on the trusted track must
-already use the production security baseline. Development can implement and
-test the earlier phases on unfused boards, but an unsigned field baseline
-cannot securely turn itself into the final trust model. The open track makes no
-such claim and does not wait for that baseline: it deploys to unlocked boards
-under the narrower guarantees in [Release tracks](#release-tracks), and an open
-board never becomes a trusted one by updating.
+A locked receiver requires the commissioned production bootloader and
+security settings before its first field deployment. An unlocked receiver
+uses the same field release with the verification described under
+[Field catalog and hardware trust](#field-catalog-and-hardware-trust).

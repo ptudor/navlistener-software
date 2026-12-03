@@ -186,7 +186,7 @@ bench report; its check names show the profile was applied.
 | `update.channel` | `stable`, `canary` or `lab` |
 | `update.mode` | `manual`, `download` or `install` |
 | `update.state` | One of the update states in [SOFTWARE-UPDATES.md](../esp32/docs/SOFTWARE-UPDATES.md#device-state-machine) |
-| `update.trust_profile` | The release track the board says it follows: `unreported`, `trusted`, `open` or `test` |
+| `update.trust_profile` | The hardware security profile the board reports: `unreported`, `trusted`, `open` or `test` |
 | `update.running_release`, `update.failed_release` | Release sequence numbers; `0` when none |
 | `update.error` | The latest update error's name, `OK` when none: 1–64 of `A–Z 0–9 _` |
 

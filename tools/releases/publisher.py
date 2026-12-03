@@ -13,11 +13,8 @@ from tuf.ngclient.fetcher import FetcherInterface
 from tuf.api.exceptions import DownloadHTTPError
 from repository import digest, encoded
 
-# Each release track is a separate repository below its own path. The firmware
-# compiles in the same pair for its profile; see update_runtime.c.
 ORIGINS = {
-    "trusted": ("https://firmware.intsat.net/firmware/trusted/v1/", "https://firmware.intsat.space/firmware/trusted/v1/"),
-    "open": ("https://firmware.intsat.net/firmware/open/v1/", "https://firmware.intsat.space/firmware/open/v1/"),
+    "field": ("https://firmware.intsat.net/firmware/v1/", "https://firmware.intsat.space/firmware/v1/"),
 }
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -111,10 +108,7 @@ def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
                             raise ValueError("public companion target differs from its manifest")
                     if firmware:
                         from firmware_signing import keys, key_id, verify_image
-                        signer = firmware
-                        if "common_image_signers" in firmware and int(manifest["version"].split(".")[0]) >= 1:
-                            signer = firmware["common_image_signers"]
-                        public, _ = keys(signer, release=signer["profile"] != "test")
+                        public, _ = keys(firmware, release=firmware["profile"] != "test")
                         key = next((key for key in public if key_id(key) == manifest["secure_boot_key_id"]), None)
                         if key is None:
                             raise ValueError("public image uses an unconfigured firmware signing key")

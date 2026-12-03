@@ -60,21 +60,15 @@ type catalogMetadata struct {
 	} `json:"signed"`
 }
 
-// repository selects the published tree for the track a device reports. A
-// device or persisted record that predates the report is on the trusted track;
-// a test build, or a track this collector does not serve, has no catalog.
+// Both field hardware profiles see the same channel choices.
 func (m *Manager) repository(profile string) (string, error) {
-	root := ""
 	switch profile {
-	case "trusted", "unreported", "":
-		root = m.config.Repository
-	case "open":
-		root = m.config.OpenRepository
+	case "open", "trusted", "unreported", "":
+		if m.config.Repository != "" {
+			return filepath.Clean(m.config.Repository), nil
+		}
 	}
-	if root == "" {
-		return "", errors.New("no catalog for this release track")
-	}
-	return filepath.Clean(root), nil
+	return "", errors.New("no field catalog for this device")
 }
 func (m *Manager) object(root, path string, limit int64, ref *reference) ([]byte, error) {
 	if !filepath.IsLocal(path) || strings.Contains(path, "..") {
@@ -199,32 +193,25 @@ func expiryState(role string, expires, now time.Time) string {
 	return ""
 }
 
-// observeLifetimes records when every served role of each track expires and
-// logs the roles that are expired or due for renewal. An unreadable catalog
-// zeroes that track's gauge so a stale value cannot stand in for it.
+// An unreadable catalog zeroes the gauges so stale values cannot hide a failure.
 func (m *Manager) observeLifetimes(log *slog.Logger) {
 	now := m.now()
-	for _, track := range []struct{ name, root string }{{"trusted", m.config.Repository}, {"open", m.config.OpenRepository}} {
-		if track.root == "" {
-			continue
-		}
-		expiry, err := m.lifetimes(filepath.Clean(track.root))
-		if err != nil {
-			log.Warn("update catalog lifetimes unreadable", "track", track.name, "error", err)
-			for _, role := range catalogRoles {
-				metadataExpiry.WithLabelValues(track.name, role).Set(0)
-			}
-			continue
-		}
+	expiry, err := m.lifetimes(filepath.Clean(m.config.Repository))
+	if err != nil {
+		log.Warn("update catalog lifetimes unreadable", "track", "field", "error", err)
 		for _, role := range catalogRoles {
-			expires := expiry[role]
-			metadataExpiry.WithLabelValues(track.name, role).Set(float64(expires.Unix()))
-			switch expiryState(role, expires, now) {
-			case "expired":
-				log.Error("update metadata expired; devices refuse updates until it is renewed", "track", track.name, "role", role, "expired", expires.UTC())
-			case "expiring":
-				log.Warn("update metadata expires soon; plan its renewal", "track", track.name, "role", role, "expires", expires.UTC(), "days", int(expires.Sub(now).Hours()/24))
-			}
+			metadataExpiry.WithLabelValues("field", role).Set(0)
+		}
+		return
+	}
+	for _, role := range catalogRoles {
+		expires := expiry[role]
+		metadataExpiry.WithLabelValues("field", role).Set(float64(expires.Unix()))
+		switch expiryState(role, expires, now) {
+		case "expired":
+			log.Error("update metadata expired; devices refuse updates until it is renewed", "track", "field", "role", role, "expired", expires.UTC())
+		case "expiring":
+			log.Warn("update metadata expires soon; plan its renewal", "track", "field", "role", role, "expires", expires.UTC(), "days", int(expires.Sub(now).Hours()/24))
 		}
 	}
 }

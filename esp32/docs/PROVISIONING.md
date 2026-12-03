@@ -144,7 +144,10 @@ clear a stored profile by submitting the box empty. The portal validates the
 complete record, saves it atomically, then reboots. Update-key pairing remains
 available only through this protected setup AP.
 
-On the ZED/X20, whose Ethernet port is its uplink, the Wi-Fi SSID field is
+The ZED/X20 starts its Ethernet DHCP client during setup and after provisioning.
+Plugging in a cable is enough to request a lease. Collector forwarding starts
+once the host, port and device token are set. The setup portal is available
+over the protected setup AP. On this board the Wi-Fi SSID field is
 optional: leave it empty for a wired-only observer. On the MAX the form also has
 two per-unit sensor settings, shown with their stored values: the mains frequency
 where the thermocouple is used (60 or 50 Hz) and the motion profile (surface or

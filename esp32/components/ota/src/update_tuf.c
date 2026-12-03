@@ -31,8 +31,20 @@ static int parse(metadata *m,char *bytes,size_t length) {
 }
 static bool sha_text(const char *text,uint8_t bytes[32]) { return text && strlen(text)==64 && nvf_ota_unhex(text,64,bytes); }
 const char *nvf_update_profile_name(unsigned profile) {
-    static const char *const names[]={"trusted","open","test"};
-    return profile>=UP_PROFILE_TRUSTED && profile<=UP_PROFILE_TEST?names[profile-UP_PROFILE_TRUSTED]:NULL;
+    static const char *const names[]={"trusted","open","test","field"};
+    return profile>=UP_PROFILE_TRUSTED && profile<=UP_CATALOG_FIELD?names[profile-UP_PROFILE_TRUSTED]:NULL;
+}
+unsigned nvf_update_catalog(unsigned hardware_profile) {
+    switch (hardware_profile) {
+    case UP_PROFILE_OPEN: case UP_PROFILE_TRUSTED: return UP_CATALOG_FIELD;
+    case UP_PROFILE_TEST: return UP_PROFILE_TEST;
+    default: return 0;
+    }
+}
+const char *nvf_update_catalog_path(unsigned catalog) {
+    if (catalog == UP_CATALOG_FIELD) return "/firmware/v1/";
+    if (catalog == UP_PROFILE_TEST) return "/firmware/test/v1/";
+    return NULL;
 }
 // The marker is mandatory: an unmarked root or manifest belongs to no profile.
 static bool profile_marker(const metadata *m,const char *field,unsigned expected) {
@@ -174,6 +186,7 @@ static int checkpoint(nvf_tuf_trust_t *trust,nvf_tuf_trust_t *candidate,uint64_t
     *trust=*candidate;return UP_OK;
 }
 int nvf_tuf_initialize(nvf_tuf_trust_t *trust,const char *bytes,size_t length,unsigned profile,const nvf_tuf_io_t *io) {
+    if(profile!=UP_CATALOG_FIELD && profile!=UP_PROFILE_TEST)return UP_META_INVALID;
     if(!bytes || !length || length>NVF_TUF_ROOT_CAP)return UP_TRUST_UNCONFIGURED;
     metadata root={0};char *copy=nvf_update_alloc(length+1);if(!copy)return UP_STORAGE;memcpy(copy,bytes,length);copy[length]=0;
     int err=parse(&root,copy,length);uint64_t version=0;

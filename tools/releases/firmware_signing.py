@@ -39,10 +39,10 @@ def init_test_firmware_keys(directory, config):
         config["firmware"].append({"public": str(public), "key_id": key_id(key.public_key()), "test_key": str(private)})
 
 def keys(config, release):
-    """release selects the real-key rules shared by the trusted and open tracks."""
+    """Field releases require production signing adapters."""
     entries = config["firmware"]
     profile = config.get("profile")
-    if len(entries) != 3 or profile not in ("trusted", "open", "test") or (profile == "test") == release:
+    if len(entries) != 3 or profile not in ("field", "test") or (profile == "test") == release:
         raise ValueError("three independent firmware public keys and a matching trust profile are required")
     result = []
     for entry in entries:

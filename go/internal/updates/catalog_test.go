@@ -40,13 +40,10 @@ func writeObject(t *testing.T, root, path string, value any) reference {
 	return reference{Version: 1, Length: int64(len(data)), Hashes: map[string]string{"sha256": hex.EncodeToString(hash[:])}}
 }
 
-// Each track reads only its own published tree; the other stays empty here.
+// Both hardware profiles read the same published tree.
 func catalog(t *testing.T, track string) {
 	m, _ := setup(t)
-	root, other := m.config.Repository, "open"
-	if track == "open" {
-		root, other = m.config.OpenRepository, "trusted"
-	}
+	root := m.config.Repository
 	write := func(path string, value any) reference { return writeObject(t, root, path, value) }
 	value := map[string]any{"generation": 9007199254740993, "release_sequence": 31, "percentage": 100, "withdrawn": []uint64{}, "advisory": map[string]string{"summary": "Test advisory"}}
 	target := write("targets/channels/draft.json", value)
@@ -69,14 +66,11 @@ func catalog(t *testing.T, track string) {
 	if choice.Generation != 9007199254740993 || choice.Release != 31 {
 		t.Fatal(choice)
 	}
-	if _, err = m.choice(other, "lab"); err == nil {
-		t.Fatal("one track's release offered to the other")
-	}
 	if _, err = m.choice("test", "lab"); err == nil {
 		t.Fatal("a test build was offered a release track's catalog")
 	}
 	if track == "trusted" {
-		// Firmware and persisted records that predate the report follow the trusted track.
+		// Records predating the profile field see the same catalog.
 		for _, legacy := range []string{"unreported", ""} {
 			if choice, err = m.choice(legacy, "lab"); err != nil || choice.Release != 31 {
 				t.Fatal(legacy, choice, err)
@@ -175,7 +169,7 @@ func TestCatalogReportsRolesExpiringSoon(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	m.observeLifetimes(slog.New(slog.NewTextHandler(&logged, nil)))
-	for _, want := range []string{"expires soon", "role=targets", "role=timestamp", "expired", "role=lab", "track=trusted", "unreadable", "track=open"} {
+	for _, want := range []string{"expires soon", "role=targets", "role=timestamp", "expired", "role=lab", "track=field"} {
 		if !strings.Contains(logged.String(), want) {
 			t.Fatal(want, logged.String())
 		}
@@ -185,14 +179,11 @@ func TestCatalogReportsRolesExpiringSoon(t *testing.T) {
 			t.Fatal(unwanted, logged.String())
 		}
 	}
-	if v := testutil.ToFloat64(metadataExpiry.WithLabelValues("trusted", "targets")); v != float64(expected["targets"].Unix()) {
+	if v := testutil.ToFloat64(metadataExpiry.WithLabelValues("field", "targets")); v != float64(expected["targets"].Unix()) {
 		t.Fatal(v)
 	}
-	if v := testutil.ToFloat64(metadataExpiry.WithLabelValues("trusted", "root")); v != float64(expected["root"].Unix()) {
+	if v := testutil.ToFloat64(metadataExpiry.WithLabelValues("field", "root")); v != float64(expected["root"].Unix()) {
 		t.Fatal(v)
-	}
-	if v := testutil.ToFloat64(metadataExpiry.WithLabelValues("open", "root")); v != 0 {
-		t.Fatal("unreadable open track still reports", v)
 	}
 	// A root whose version disagrees with its name is refused, not misreported.
 	write("metadata/3.root.json", 5, expected["root"], map[string]any{"keys": map[string]any{}, "roles": map[string]any{}})
@@ -201,35 +192,18 @@ func TestCatalogReportsRolesExpiringSoon(t *testing.T) {
 	}
 }
 
-func TestTracksAreSeparateOptionalRepositories(t *testing.T) {
+func TestFieldCatalogConfiguration(t *testing.T) {
 	_, c := setup(t)
-	for name, change := range map[string]func(*Config){
-		"trusted only": func(c *Config) { c.OpenRepository = "" },
-		"open only":    func(c *Config) { c.Repository = "" },
-	} {
+	for _, repository := range []string{"", "relative"} {
 		candidate := c
-		change(&candidate)
-		if err := candidate.Validate(); err != nil {
-			t.Fatal(name, err)
+		candidate.Repository = repository
+		if candidate.Validate() == nil {
+			t.Fatal("invalid repository accepted", repository)
 		}
 	}
-	for name, change := range map[string]func(*Config){
-		"no repository":  func(c *Config) { c.Repository, c.OpenRepository = "", "" },
-		"relative open":  func(c *Config) { c.OpenRepository = "open-repository" },
-		"shared tree":    func(c *Config) { c.OpenRepository = c.Repository + "/" },
-		"open, no state": func(c *Config) { c.StateFile, c.Repository, c.Principals = "", "", nil },
-	} {
-		candidate := c
-		change(&candidate)
-		if err := candidate.Validate(); err == nil {
-			t.Fatal(name, "accepted")
-		}
-	}
-	unserved := c
-	unserved.OpenRepository = ""
-	m := &Manager{config: unserved}
-	if _, err := m.repository("open"); err == nil {
-		t.Fatal("an unserved track has no catalog")
+	c.StateFile = ""
+	if c.Validate() == nil {
+		t.Fatal("missing state path accepted")
 	}
 }
 

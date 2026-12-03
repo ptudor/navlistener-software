@@ -172,7 +172,7 @@ int main(void)
     // A timed-out attempt on a published origin is repeated once, from byte zero, on the
     // secondary origin, which here stalls the same way.
     configured_mirror="";
-    reset(); stall_reads=8; strcpy(request.url,"https://firmware.intsat.net/firmware/trusted/v1/app.bin");
+    reset(); stall_reads=8; strcpy(request.url,"https://firmware.intsat.net/firmware/v1/app.bin");
     assert(nvf_ota_download(&request) == ESP_ERR_TIMEOUT && aborted == 2 && !selected && attempts == 2);
     // A pause for spool pressure longer than the stall deadline, on every read of a slow
     // link, is not transfer time: the staging completes.
@@ -183,8 +183,8 @@ int main(void)
     reset(); fail_end=1; assert(nvf_ota_download(&request) != ESP_OK && ended && !aborted && !selected);
     reset(); complete=0; assert(nvf_ota_download(&request) == ESP_ERR_INVALID_RESPONSE && aborted && !selected);
     reset(); slot.subtype=0; assert(nvf_ota_download(&request) != ESP_OK && !begun);
-    const char *origins[]={"https://firmware.intsat.net:443/firmware/open/v1/app.bin?build=1",
-                          "https://firmware.intsat.space:443/firmware/open/v1/app.bin?build=1"};
+    const char *origins[]={"https://firmware.intsat.net:443/firmware/v1/app.bin?build=1",
+                          "https://firmware.intsat.space:443/firmware/v1/app.bin?build=1"};
     for (unsigned first=0; first<2; first++) {
         expected_urls[0]=origins[first];expected_urls[1]=origins[1-first];
         for (int failure=1; failure<=4; failure++) {

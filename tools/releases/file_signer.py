@@ -3,7 +3,7 @@
 
 Use a vault/HSM adapter for shared production roles. This implementation is
 useful for an offline operator-owned encrypted key file and adapter testing.
-The trusted and open tracks follow the same rules with separate keys.
+Field metadata and firmware images use distinct signing keys.
 """
 import argparse
 import getpass

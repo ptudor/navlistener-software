@@ -51,8 +51,14 @@ int main(int argc,char **argv) {
     while(argc>3 && !strncmp(argv[argc-1],"--",2)) {
         const char *option=argv[--argc];
         if(!strncmp(option,"--profile=",10)) {
-            for(profile=UP_PROFILE_TRUSTED;profile<=UP_PROFILE_TEST && strcmp(option+10,nvf_update_profile_name(profile));profile++);
-            assert(profile<=UP_PROFILE_TEST);
+            for(profile=UP_PROFILE_TRUSTED;profile<=UP_CATALOG_FIELD && strcmp(option+10,nvf_update_profile_name(profile));profile++);
+            assert(profile<=UP_CATALOG_FIELD);
+        } else if(!strncmp(option,"--hardware=",11)) {
+            unsigned hw;
+            for(hw=UP_PROFILE_TRUSTED;hw<=UP_PROFILE_TEST && strcmp(option+11,nvf_update_profile_name(hw));hw++);
+            profile=nvf_update_catalog(hw);
+            assert(profile && nvf_update_catalog_path(profile));
+            assert(!strcmp(nvf_update_catalog_path(profile), hw==UP_PROFILE_TEST ? "/firmware/test/v1/" : "/firmware/v1/"));
         } else if(!strncmp(option,"--family=",9)) {
             family=option[9]?option+9:NULL;family_given=true;
         } else if (!strncmp(option, "--revision=", 11)) {

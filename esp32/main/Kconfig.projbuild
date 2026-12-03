@@ -406,10 +406,9 @@ menu "navfeeder-esp"
         depends on NVF_OTA
         default NVF_UPDATE_PROFILE_TRUSTED
         help
-            Each build follows exactly one update track. The public TUF root
-            supplied with -D NVF_TUF_ROOT_FILE=... must carry the same profile
-            marker, and every release manifest repeats it, so trusted, open
-            and test roots cannot be interchanged. No key is supplied by default.
+            Field builds use the shared catalog root supplied with
+            -D NVF_TUF_ROOT_FILE=... and manifests marked field. Bench test
+            keys use a separate test catalog.
 
         config NVF_UPDATE_PROFILE_TRUSTED
             bool "Trusted (locked hardware, production security baseline)"
@@ -419,22 +418,22 @@ menu "navfeeder-esp"
                 development board this build stays service-only.
 
         config NVF_UPDATE_PROFILE_OPEN
-            bool "Open (unlocked hardware, open release track)"
+            bool "Open (unlocked hardware)"
             depends on !SECURE_BOOT
             help
-                Follows the separately rooted open release track on a board that
-                is never locked. Signed metadata still protects the network
+                Follows the shared field catalog on an unlocked board.
+                Signed metadata protects the network
                 path; it cannot protect against someone holding the board, who
                 can already reflash it over USB. Refuses to run on a chip with
                 Secure Boot or flash encryption enabled.
 
         config NVF_UPDATE_PROFILE_COMMON
-            bool "Common signed field application (hardware-selected repository)"
+            bool "Common signed field application (shared release catalog)"
             depends on !SECURE_BOOT && !SECURE_FLASH_ENC_ENABLED
             help
                 Use one externally signed application on commissioned Open and
-                Trusted boards. The physical security state selects the
-                repository and storage protection. Bootloaders are provisioned
+                Trusted boards. Both use the same catalog. The physical
+                security state selects storage protection. Bootloaders are provisioned
                 separately and are never included in a field update.
 
         config NVF_UPDATE_TEST_KEYS
@@ -442,8 +441,8 @@ menu "navfeeder-esp"
             depends on !SECURE_BOOT
             help
                 Enables the signed update workflow on an unfused bench board
-                against a test-only public TUF root. Release tooling for the
-                trusted and open tracks rejects this setting.
+                against a test-only public TUF root. Field release tooling rejects
+                this setting.
     endchoice
 
     config NVF_COMMISSION_CONSOLE

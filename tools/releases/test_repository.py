@@ -99,7 +99,7 @@ class RepositoryTests(unittest.TestCase):
                     image=b"fixture", boot_key_id="ab" * 32, provenance=b"{}", licenses=b"[]", notes=b"Notes")
 
     def test_release_tracks_refuse_test_signers(self):
-        for track in ("trusted", "open"):
+        for track in ("field",):
             with self.assertRaisesRegex(ValueError, "separate signer configuration"):
                 Signers(self.keys, profile=track)
         with self.assertRaisesRegex(ValueError, "unknown trust profile"):
@@ -127,7 +127,7 @@ class RepositoryTests(unittest.TestCase):
         value = json.loads(self.repo.files["metadata/1.root.json"])
         del value["signed"]["x_navlisten_profile"]
         self.repo.files["metadata/1.root.json"] = self.signers.sign("root", Metadata.from_dict(value))
-        for profile in ("trusted", "open", "test"):
+        for profile in ("field", "test"):
             self.assertIn("initialize=2001", self.client(2001, profile=profile))
 
     def test_json_exact_integers_and_unicode(self):
@@ -476,22 +476,22 @@ class RepositoryTests(unittest.TestCase):
             self.repo.add_release(board_family="gnss-color-neo", sequence=41,version="0.1.0",revision="a"*40,image=b"other",boot_key_id="ab"*32,provenance=b"{}",licenses=b"[]",notes=b"Notes")
 
 
-class OpenTrackTests(unittest.TestCase):
-    """The open track signs with real encrypted keys through the file adapter."""
+class FieldCatalogTests(unittest.TestCase):
+    """The field catalog signs with real encrypted keys through the file adapter."""
 
     @classmethod
     def setUpClass(cls):
-        cls.workspace = tempfile.TemporaryDirectory(prefix="navlisten-open-")
+        cls.workspace = tempfile.TemporaryDirectory(prefix="navlisten-field-")
         cls.base = Path(cls.workspace.name)
-        cls.keys, passphrase = init_release_keys(cls.base / "open-keys", "open")
+        cls.keys, passphrase = init_release_keys(cls.base / "field-keys", "field")
         cls.environment = patch.dict(os.environ, {PASSPHRASE_ENV: passphrase})
         cls.environment.start()
-        cls.signers = Signers(cls.keys, profile="open")
+        cls.signers = Signers(cls.keys, profile="field")
         cls.directory = cls.base / "repo"
         cls.repo = Repository(cls.directory, cls.signers, now=NOW)
         cls.repo.bootstrap()
         cls.repo.add_release(board_family="gnss-color-neo", sequence=31, version="0.1.0", revision="a" * 40,
-            image=b"firmware fixture" * 50, boot_key_id="ab" * 32, provenance=b"{}", licenses=b"[]", notes=b"Open release\n")
+            image=b"firmware fixture" * 50, boot_key_id="ab" * 32, provenance=b"{}", licenses=b"[]", notes=b"Field release\n")
         cls.repo.publish_local()
 
     @classmethod
@@ -504,20 +504,21 @@ class OpenTrackTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
-    def test_open_repository_is_marked_and_followed_only_by_open_builds(self):
+    def test_both_hardware_profiles_accept_the_field_root_and_manifest(self):
         root = json.loads((self.directory / "metadata/1.root.json").read_bytes())
-        self.assertEqual(root["signed"]["x_navlisten_profile"], "open")
-        self.assertEqual(json.loads(self.repo.target_bytes("releases", "releases/31.json"))["profile"], "open")
-        self.assertIn("sequence=31", self.client(0, "open"))
-        for profile in ("trusted", "test"):
-            self.assertIn("initialize=2001", self.client(2001, profile))
+        self.assertEqual(root["signed"]["x_navlisten_profile"], "field")
+        self.assertEqual(json.loads(self.repo.target_bytes("releases", "releases/31.json"))["profile"], "field")
+        for hardware in ("open", "trusted"):
+            result = subprocess.run([str(CLIENT), str(self.directory), "0", "--hardware=" + hardware], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("sequence=31", result.stdout)
+        self.assertIn("initialize=2001", self.client(2001, "test"))
 
-    def test_open_signers_cannot_extend_another_track(self):
-        for profile in ("trusted", "test"):
-            with self.assertRaisesRegex(ValueError, "separate signer configuration"):
-                Signers(self.keys, profile=profile)
+    def test_field_signers_cannot_extend_the_test_catalog(self):
+        with self.assertRaisesRegex(ValueError, "separate signer configuration"):
+            Signers(self.keys, profile="test")
 
-    def test_stored_open_repository_refuses_a_root_marked_for_another_track(self):
+    def test_stored_field_repository_refuses_a_root_marked_for_another_track(self):
         value = json.loads((self.directory / "metadata/1.root.json").read_bytes())
         value["signed"]["x_navlisten_profile"] = "trusted"
         forged = self.signers.sign("root", Metadata.from_dict(value))

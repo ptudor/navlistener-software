@@ -3,8 +3,7 @@
 
 Run on the static origin through the operator's configured transport. This
 program has no signing keys. Stdin is one JSON header line followed by bytes.
-Each release track has its own root directory and its own invocation; an
-upload for another track, or a root marked for one, is refused before writing.
+The origin accepts field catalog objects. Test roots are refused before writing.
 """
 import argparse
 import fcntl
@@ -16,7 +15,7 @@ import re
 import sys
 import tempfile
 
-TRACKS = ("trusted", "open")
+TRACKS = ("field",)
 
 def write(root, track, header, data):
     path = header["path"]
@@ -76,7 +75,7 @@ def write(root, track, header, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--track", required=True, choices=TRACKS)
+    parser.add_argument("--track", default="field", choices=TRACKS)
     args = parser.parse_args()
     header = sys.stdin.buffer.readline(4097)
     if len(header) > 4096 or not header.endswith(b"\n"):

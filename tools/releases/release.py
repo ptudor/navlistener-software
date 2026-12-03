@@ -19,7 +19,7 @@ import securesystemslib.exceptions
 import tuf.api.exceptions
 from tuf.api.metadata import Metadata, Targets
 from tuf.api.serialization.json import JSONSerializer
-from repository import (Repository, Signers, THRESHOLDS, CHANNELS, RELEASE_PROFILES, OFFLINE_ROLES, RENEWABLE, WARNING_DAYS,
+from repository import (Repository, Signers, THRESHOLDS, CHANNELS, OFFLINE_ROLES, RENEWABLE, WARNING_DAYS,
                         atomic, immutable, encoded, digest, init_test_keys, object_path)
 from firmware_signing import board_family, sign_image, verify_image, key_id, keys as firmware_keys
 from publisher import ORIGINS, OriginReader, publish, verify_public
@@ -28,42 +28,27 @@ SOURCE = Path(__file__).resolve().parents[2]
 # The offline ceremonies: the only transactions that may start from a repository
 # whose offline roles have already expired.
 RENEWALS = ("renew-offline", "rotate-root")
-APPROVALS = {
-    "trusted": "the trusted track is not approved; complete and retain the commissioning and soak checklist first",
-    "open": "the open track is not approved; back up its signing keys and confirm both open origins serve before releasing",
-}
+
 
 def git(*args, cwd=SOURCE):
     return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
 
-def source_tag(tx, track):
-    if "common_application" in tx or track == "trusted":
-        return f"firmware-{tx['sequence']}"
-    return f"firmware-open-{tx['sequence']}"
+def source_tag(tx):
+    return f"firmware-{tx['sequence']}"
 
-def source_publication_started(tx, track):
-    if tx.get("source_tag"):
-        return True
-    # Older transactions had only a track-specific annotated tag as a checkpoint.
-    legacy = source_tag({"sequence": tx["sequence"]}, track)
-    if track == "trusted" and "common_application" in tx:
-        subject = git("tag", "--list", legacy, "--format=%(contents:subject)")
-        return subject == f"Firmware release {tx['sequence']} on the trusted track; initial channel Lab"
-    return bool(git("tag", "--list", legacy))
+def source_publication_started(tx):
+    return bool(tx.get("source_tag") or git("tag", "--list", source_tag(tx)))
 
-def prepare_source_tag(tx, track, remotes, *, source=SOURCE):
-    tag = source_tag(tx, track)
+def prepare_source_tag(tx, remotes, *, source=SOURCE):
+    tag = source_tag(tx)
     ref = f"refs/tags/{tag}"
     revision = tx["revision"]
-    common = "common_application" in tx
-    message = (f"Firmware release {tx['sequence']}\n\nSigned image SHA-256 {tx['image_sha256']}"
-               if common else f"Firmware release {tx['sequence']} on the {track} track; initial channel Lab")
-    legacy = f"Firmware release {tx['sequence']} on the trusted track; initial channel Lab"
+    message = f"Firmware release {tx['sequence']}\n\nSigned image SHA-256 {tx['image_sha256']}"
 
     def annotation(oid):
         body = git("cat-file", "-p", oid, cwd=source).partition("\n\n")[2]
         body = body.partition("\n-----BEGIN ")[0].rstrip()
-        if common and body not in (message, legacy):
+        if body != message:
             raise ValueError(f"{tag} does not identify the authorized common image")
         return body
 
@@ -71,7 +56,7 @@ def prepare_source_tag(tx, track, remotes, *, source=SOURCE):
     if local and (git("cat-file", "-t", local, cwd=source) != "tag" or
                   git("rev-parse", local + "^{commit}", cwd=source) != revision):
         raise ValueError(f"local {tag} is not an annotated tag for the reserved commit")
-    if local and common:
+    if local:
         annotation(local)
 
     # An independent publisher can work from a checkout without tags. Reuse the
@@ -95,7 +80,7 @@ def prepare_source_tag(tx, track, remotes, *, source=SOURCE):
             # Two simultaneous publishers can annotate identical bytes with
             # different tagger dates. Adopt the winning object only in that case.
             published_message = annotation(published)
-            if local and (not common or published_message != message or annotation(local) != message):
+            if local and (published_message != message or annotation(local) != message):
                 raise ValueError(f"local and published annotations differ for {tag}")
             git("update-ref", ref, published, local, cwd=source)
     elif not local:
@@ -119,15 +104,12 @@ def configuration(path, *, prepare_only=False):
     if path.is_relative_to(SOURCE):
         raise ValueError("release configuration and private key locations must stay outside the checkout")
     config = json.loads(path.read_bytes())
-    track = config.get("track")
-    if track not in RELEASE_PROFILES:
-        raise ValueError("release configuration must name its track: trusted or open")
-    # One configuration serves one track. Approval for the other is meaningless
-    # here and usually means a copied file that still points at the wrong keys.
-    if any(config.get(f"{other}_approved") is not None for other in RELEASE_PROFILES if other != track):
-        raise ValueError(f"a {track} release configuration cannot carry another track's approval")
-    if config.get(f"{track}_approved") is not True and not (prepare_only and (track == "open" or "common_application" in config)):
-        raise ValueError(APPROVALS[track])
+    track = config.get("track", "field")
+    if track != "field" or any(k in config for k in ("open_approved", "trusted_approved", "common_peer_config", "common_application")):
+        raise ValueError("production releases use one field catalog")
+    config["track"] = track
+    if not prepare_only and config.get("field_approved") is not True:
+        raise ValueError("the field catalog is not approved for publication")
     external_paths = ["state_dir", "signers", "root"]
     if "build_scratch_dir" in config:
         external_paths.append("build_scratch_dir")
@@ -153,41 +135,15 @@ def configuration(path, *, prepare_only=False):
     root.verify_delegate("root", root)
     return config, signers, bootstrap
 
-def common_application(config):
-    """Pin the two independent roots and the first ESP signature block of a field release."""
-    settings = config.get("common_application")
-    if not isinstance(settings, dict) or set(settings.get("roots", {})) != {"trusted", "open"}:
-        raise ValueError("a 1.x field release requires common_application with both public roots and the Trusted image signer")
-    hashes, role_keys = {}, set()
-    for track, name in settings["roots"].items():
-        path = Path(name)
-        if not path.is_absolute() or path.resolve().is_relative_to(SOURCE):
-            raise ValueError("common roots must be external absolute files")
-        raw = path.read_bytes()
-        meta = Metadata.from_bytes(raw)
-        if len(raw) > 8192 or meta.signed.unrecognized_fields.get("x_navlisten_profile") != track:
-            raise ValueError(f"incorrect common {track} root")
-        meta.verify_delegate("root", meta)
-        if role_keys.intersection(meta.signed.keys):
-            raise ValueError("common application repositories need independent metadata keys")
-        role_keys.update(meta.signed.keys)
-        hashes[track] = digest(raw)
-    if hashes[config["track"]] != digest(Path(config["root"]).read_bytes()):
-        raise ValueError("common application and release configuration disagree on the bootstrap root")
-    signer_path = Path(settings["image_signers"])
-    if not signer_path.is_absolute() or signer_path.resolve().is_relative_to(SOURCE):
-        raise ValueError("common image signer configuration must be external")
-    signer = json.loads(signer_path.read_bytes())
-    if signer.get("profile") != "trusted":
-        raise ValueError("the common first signature block requires a Trusted hardware image key")
-    keys, active = firmware_keys(signer, True)
-    return {"roots_sha256": hashes, "image_key_id": key_id(keys[active])}, signer
+def field_identity(bootstrap, signers):
+    public, active = firmware_keys(signers.config, True)
+    return {"root_sha256": digest(bootstrap), "image_key_id": key_id(public[active])}
 
 def check_common_build(unsigned, provenance, identity, revision):
     if board_family(unsigned) != "gnss-color" or len(unsigned) % 65536:
         raise ValueError("common field image must cover all supported boards and use secure boot page padding")
     if (provenance.get("trust_profile") != "common" or
-            provenance.get("bootstrap_roots_sha256") != identity["roots_sha256"] or
+            provenance.get("catalog_root_sha256") != identity["root_sha256"] or
             provenance.get("source_revision") != revision or
             provenance.get("unsigned_image_sha256") != digest(unsigned)):
         raise ValueError("common build provenance differs from the reserved source, image, or embedded roots")
@@ -314,24 +270,6 @@ def discard_tree(path):
     elif path.exists():
         shutil.rmtree(path)
 
-def peer_material(source, repository, index, sequence, name):
-    # The signed inventory also addresses releases that aged out of the current index.
-    keys = [path for path, sha in index.items()
-            if path == f"targets/artifacts/{sha}.{sequence}.{name}.json"]
-    if len(keys) != 1:
-        raise ValueError(f"peer inventory requires one {name} object for this release")
-    key = keys[0]
-    for base in (source / "candidate", repository, *source.parent.glob("*/candidate")):
-        path = object_path(base, key)
-        try:
-            data = path.read_bytes()
-        except FileNotFoundError:
-            continue
-        if digest(data) != index[key]:
-            raise ValueError(f"peer {name} differs from its signed inventory")
-        return data
-    raise ValueError(f"peer {name} missing from the signed repository")
-
 def prepared_predecessor(directory, signers, base_timestamp):
     tx = load_transaction(directory, signers)
     if (tx.get("phase") != "prepared" or str(tx.get("sequence")) != directory.name or
@@ -356,101 +294,6 @@ def public_timestamp(origins, read):
     if values[0] != values[1]:
         raise ValueError("the primary and secondary firmware origins disagree")
     return values[0]
-
-def require_common_peer(tx, config):
-    peer, peer_keys, _ = configuration(config.get("common_peer_config"), prepare_only=True)
-    if peer["track"] == config["track"] or common_application(peer)[0] != tx["common_application"]:
-        raise ValueError("the peer configuration must authorize the other track of this common release")
-    directory = Path(peer["state_dir"]) / "transactions" / str(tx["sequence"])
-    if not (directory / "transaction.json").is_file():
-        raise ValueError("prepare this common image on both tracks before publication")
-    other = load_transaction(directory, peer_keys)
-    if (other["phase"] not in ("prepared", "source-pushed", "published", "complete") or
-            any(other.get(field) != tx[field] for field in
-                ("sequence", "revision", "version", "image_sha256", "firmware_key_id", "common_application")) or
-            digest((directory / "signed-image.bin").read_bytes()) != tx["image_sha256"]):
-        raise ValueError("the peer track has not independently authorized the identical common image")
-
-def adopt_common(number, peer_config, config, signers, bootstrap, transactions, *, supersede=None):
-    """Authorize the same signed application independently on Trusted."""
-    if config["track"] != "trusted" or number <= 0:
-        raise ValueError("adopt-common prepares the Trusted track of a numbered field release")
-    peer, peer_keys, _ = configuration(peer_config, prepare_only=True)
-    if peer["track"] != "open":
-        raise ValueError("the canonical build must come from the Open release transaction")
-    source = Path(peer["state_dir"]) / "transactions" / str(number)
-    origin = load_transaction(source, peer_keys)
-    identity, signer = common_application(config)
-    if (origin.get("common_application") != identity or origin["sequence"] != number or
-            origin["phase"] not in ("prepared", "source-pushed", "published", "complete") or
-            common_application(peer)[0] != identity):
-        raise ValueError("peer transaction and hardware signing identity must match the common release")
-    revision = origin["revision"]
-    if git("show", revision + ":BUILD_NUMBER") != str(number) or git("show", revision + ":VERSION") != origin["version"]:
-        raise ValueError("peer release differs from its reserved source commit")
-    data = (source / "signed-image.bin").read_bytes()
-    keys, active = firmware_keys(signer, True)
-    verify_image(data, keys[active])
-    if (digest(data) != origin["image_sha256"] or origin["firmware_key_id"] != key_id(keys[active]) or
-            image_identity(data) != (number, revision[:7], False)):
-        raise ValueError("peer application bytes or embedded release identity differ")
-    root = Path(config["state_dir"])
-    directory = root / "transactions" / str(number)
-    if str(number) in transactions:
-        tx = transactions[str(number)]
-        if tx.get("common_application") != identity or tx.get("image_sha256") != digest(data) or tx.get("revision") != revision:
-            raise ValueError("local release number already names a different application")
-        if tx["phase"] == "complete":
-            return
-    else:
-        superseded = {str(t["supersedes"]) for t in transactions.values() if "supersedes" in t}
-        pending = {name for name, t in transactions.items() if t["phase"] != "complete" and name not in superseded}
-        predecessor = origin.get("supersedes")
-        if supersede is not None:
-            if supersede <= 0 or supersede >= number or pending != {str(supersede)} or predecessor not in (None, supersede):
-                raise ValueError("supersede must name the pending Trusted predecessor of this common release")
-            predecessor = supersede
-        base_timestamp = digest((root / "repository/metadata/timestamp.json").read_bytes())
-        if pending:
-            if not predecessor or pending != {str(predecessor)} or source_publication_started(transactions[str(predecessor)], "trusted"):
-                raise ValueError("finish the current Trusted transaction first")
-            # Extend Trusted's own verified graph. The other track can only
-            # supersede the same common application that Trusted authorized.
-            old = transactions[str(predecessor)]
-            peer_old = load_transaction(source.parent / str(predecessor), peer_keys)
-            if origin.get("supersedes") is None and peer_old["phase"] != "complete":
-                raise ValueError("the Open predecessor must be published or superseded on its own track")
-            if any(old.get(k) != peer_old[k] for k in ("sequence", "revision", "image_sha256", "common_application")):
-                raise ValueError("the two prepared predecessors name different common applications")
-            prepared_predecessor(directory.parent / str(predecessor), signers, base_timestamp)
-        directory.mkdir(parents=True, exist_ok=True)
-        notes = (source / "notes.md").read_bytes()
-        if digest(notes) != origin["notes_sha256"]:
-            raise ValueError("peer notes changed")
-        immutable(directory / "notes.md", notes)
-        link_immutable(source / "signed-image.bin", directory / "signed-image.bin")
-        tx = {k: origin[k] for k in ("sequence", "version", "revision", "notes_sha256", "image_sha256",
-                                     "firmware_key_id", "common_application")}
-        tx.update(phase="signed", previous_timestamp=None, prepared_from_timestamp=base_timestamp, build={})
-        if pending:
-            tx["supersedes"] = predecessor
-        unsigned = data[:-4096]
-        if digest(unsigned) != origin["build"]["image"]["sha256"]:
-            raise ValueError("shared signed application differs from the canonical build")
-        index_bytes = (source / "inventory.json").read_bytes()
-        if digest(index_bytes) != origin["inventory_sha256"]:
-            raise ValueError("peer inventory differs from its signed transaction")
-        index = json.loads(index_bytes)
-        for name in ("elf", "image"):
-            tx["build"][name] = {"sha256": origin["build"][name]["sha256"]}
-        for name in ("licenses", "provenance"):
-            contents = peer_material(source, Path(peer["state_dir"]) / "repository", index, number, name)
-            path = directory / "build-inputs" / name
-            immutable(path, contents)
-            tx["build"][name] = {"path": str(path), "sha256": digest(contents)}
-        check_common_build(unsigned, json.loads((directory / "build-inputs/provenance").read_bytes()), identity, revision)
-        save_transaction(directory, tx, signers)
-    finish(directory, tx, config, signers, bootstrap, prepare_only=True)
 
 def validate_repository(repository, bootstrap, *, renewing=False):
     checked = Repository(repository.directory, repository.signers, now=repository.now)
@@ -511,9 +354,7 @@ def build_pass(directory, tx, config, index):
             if git("rev-parse", "HEAD", cwd=clone) != tx["revision"]:
                 raise ValueError("isolated build checkout changed")
             request = {"source": str(clone), "build": str(scratch / "build"), "revision": tx["revision"],
-                       "root": config["root"], "profile": config["track"]}
-            if "common_application" in tx:
-                request.update(profile="common", roots=config["common_application"]["roots"])
+                       "root": config["root"], "profile": "common"}
             result = subprocess.run(config["build_command"], cwd=clone, input=encoded(request), stdout=subprocess.PIPE, check=True)
             if index == 1:
                 # The host tests use the pinned hardware catalogue fetched by IDF.
@@ -538,10 +379,8 @@ def build_pass(directory, tx, config, index):
 
 def release_build(directory, tx, config, signers):
     image_signers = signers.config
-    if "common_application" in tx:
-        identity, image_signers = common_application(config)
-        if tx["common_application"] != identity:
-            raise ValueError("common application roots or active image key changed after reservation")
+    if tx.get("field_identity") != field_identity(Path(config["root"]).read_bytes(), signers):
+        raise ValueError("catalog root or active image key changed after reservation")
     if tx["phase"] == "reserved":
         outputs = [build_pass(directory, tx, config, index) for index in (1, 2)]
         if any(outputs[0][name]["sha256"] != outputs[1][name]["sha256"] for name in ("elf", "image")):
@@ -552,9 +391,8 @@ def release_build(directory, tx, config, signers):
         unsigned = Path(tx["build"]["image"]["path"]).read_bytes()
         if image_identity(unsigned)!=(tx["sequence"],tx["revision"][:7],False):
             raise ValueError("compiled image identity differs from the reserved release commit")
-        if "common_application" in tx:
-            check_common_build(unsigned, json.loads(Path(tx["build"]["provenance"]["path"]).read_bytes()),
-                               tx["common_application"], tx["revision"])
+        check_common_build(unsigned, json.loads(read_build_output(tx["build"]["provenance"])),
+                           tx["field_identity"], tx["revision"])
         if (directory / "signed-image.bin").is_file():
             image = (directory / "signed-image.bin").read_bytes()
             public, active = firmware_keys(image_signers, True)
@@ -628,21 +466,17 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             held = Repository(candidate, signers); held.load(bootstrap)
             report_lifetimes(held)
             require_current(held, f"Prepare its successor: release --prepare-only --supersede-prepared {tx['sequence']}")
-            if "common_application" in tx:
-                require_common_peer(tx, config)
             if "prepared_from_timestamp" in tx:
                 previous = public_timestamp(config["origins"], config["read_origin"])
                 if previous is not None and previous != tx["prepared_from_timestamp"]:
                     raise ValueError("public timestamp differs from the base of the prepared release")
                 tx["previous_timestamp"] = previous
-            tag = source_tag(tx, config["track"])
+            tag = source_tag(tx)
             # Settle every remote's push before the tag exists. A push refused after
             # that leaves a published tag and a candidate that cannot be superseded.
-            # Both tracks establish the tag on the same first remote even when
-            # their configured remote order differs.
-            remotes = ("origin", "github") if "common_application" in tx else config["remotes"]
+            remotes = config["remotes"]
             pushes = [(remote, source_refs(remote, tx["revision"], config["branch"], tag)) for remote in remotes]
-            prepare_source_tag(tx, config["track"], remotes)
+            prepare_source_tag(tx, remotes)
             tx["source_tag"] = tag
             save_transaction(directory, tx, signers)
             for remote, refs in pushes:
@@ -736,12 +570,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=os.environ.get("NAVLISTEN_RELEASE_CONFIG"))
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("adopt-common", help="prepare Trusted with the same signed field application")
-    p.add_argument("--from-config", required=True, type=Path)
-    p.add_argument("--release", required=True, type=int)
-    p.add_argument("--supersede-prepared", type=int, metavar="BUILD",
-                   help="extend a pending Trusted build whose same Open image has already been published")
-    for name in ("init-test", "init-trusted", "init-open"):
+    for name in ("init-test", "init-field"):
         p = sub.add_parser(name); p.add_argument("--keys", required=True, type=Path); p.add_argument("--state", required=True, type=Path)
     p = sub.add_parser("test-release"); p.add_argument("--keys", required=True, type=Path); p.add_argument("--state", required=True, type=Path)
     p.add_argument("--image", required=True, type=Path); p.add_argument("--release", type=int, required=True)
@@ -800,16 +629,13 @@ def main():
         repository.publish_local(); validate_repository(repository, root)
         print(f"Signed TEST-ONLY release {args.release} locally. No source push, remote publication or chip lock was performed.")
         return
-    prepare_only = args.command == "adopt-common" or getattr(args, "prepare_only", False)
+    prepare_only = getattr(args, "prepare_only", False)
     config, signers, bootstrap = configuration(args.config, prepare_only=prepare_only)
     state = Path(config["state_dir"]); state.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (state / "release.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         transactions = {path.parent.name: load_transaction(path.parent, signers)
                         for path in (state / "transactions").glob("*/transaction.json")}
-        if args.command == "adopt-common":
-            adopt_common(args.release,args.from_config,config,signers,bootstrap,transactions,supersede=args.supersede_prepared)
-            return
         superseded = {str(tx["supersedes"]) for tx in transactions.values() if "supersedes" in tx}
         predecessor = getattr(args, "supersede_prepared", None)
         if predecessor is not None and not prepare_only:
@@ -833,14 +659,12 @@ def main():
             finish(directory, tx, config, signers, bootstrap, prepare_only=prepare_only); return
         if args.command == "check":
             firmware = dict(signers.config)
-            if "common_application" in config:
-                firmware["common_image_signers"] = common_application(config)[1]
             verify_public(config["origins"], bootstrap, [f"releases/{args.release}.json"], firmware, read=config["read_origin"]); print("Both public origins passed TUF, image signature, provenance, license and release-note verification."); return
         pending = [name for name, tx in transactions.items() if tx["phase"] != "complete" and name not in superseded]
         if predecessor is not None:
             if pending != [str(predecessor)] or int((SOURCE / "BUILD_NUMBER").read_text()) != predecessor:
                 raise ValueError("supersede must name the current pending firmware build")
-            if source_publication_started(transactions[str(predecessor)], config["track"]):
+            if source_publication_started(transactions[str(predecessor)]):
                 raise ValueError("publication has already started for this build")
             prepared_predecessor(state / "transactions" / str(predecessor), signers,
                                  digest((state / "repository/metadata/timestamp.json").read_bytes()))
@@ -875,20 +699,13 @@ def main():
         if previous is not None and digest(cached.read_bytes()) != previous:
             raise ValueError("local repository cache differs from public timestamp; reconcile it before reserving a version")
         if args.command == "release":
-            version = (SOURCE / "VERSION").read_text().strip()
-            common = None
-            if int(version.split(".")[0]) >= 1:
-                if config["track"] != "open":
-                    raise ValueError("reserve the common build once on Open and use adopt-common on Trusted")
-                common, _ = common_application(config)
             sequence = int((SOURCE / "BUILD_NUMBER").read_text()) + 1
             if not 0 < sequence < 2**64: raise ValueError("release number exhausted")
             directory = state / "transactions" / str(sequence); directory.mkdir(parents=True, exist_ok=False)
             notes = args.notes.read_bytes(); immutable(directory / "notes.md", notes)
             tx = {"phase": "reserving", "sequence": sequence, "version": (SOURCE / "VERSION").read_text().strip(),
                 "parent": git("rev-parse", "HEAD"), "notes_sha256": digest(notes), "previous_timestamp": previous}
-            if common:
-                tx["common_application"] = common
+            tx["field_identity"] = field_identity(bootstrap, signers)
             if prepare_only:
                 tx["prepared_from_timestamp"] = digest(cached.read_bytes())
                 if predecessor is not None:

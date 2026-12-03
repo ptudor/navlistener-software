@@ -3,9 +3,8 @@
 Private signing material is supplied by adapters. Only init_test_keys creates
 keys, in an explicit private directory with an unambiguous test-only marker.
 
-Every signer configuration, root and release manifest names one trust profile.
-Trusted and open are release tracks with separate roots and real keys; test is
-the throwaway bench profile. None can authorize firmware for another.
+The field catalog uses production signing roles. The test catalog has separate
+throwaway keys. Each root and release manifest names its catalog.
 """
 from __future__ import annotations
 
@@ -38,8 +37,8 @@ BOARD_FAMILIES = {0: "gnss-color", 1: "gnss-color-neo", 2: "gnss-color-zed-x20",
                   5: "gnss-color-mosaic-p3"}
 
 CHANNELS = ("stable", "canary", "lab")
-PROFILES = ("trusted", "open", "test")
-RELEASE_PROFILES = ("trusted", "open")
+RELEASE_PROFILES = ("field",)
+PROFILES = (*RELEASE_PROFILES, "test")
 COUNTS = {"root": 3, "targets": 3, "releases": 3, **{c: 1 for c in CHANNELS}, "snapshot": 1, "timestamp": 1}
 THRESHOLDS = {r: 2 if n == 3 else 1 for r, n in COUNTS.items()}
 LIMITS = {"root": 8192, "timestamp": 4096, "snapshot": 8192, **{r: 12288 for r in ("targets", "releases", *CHANNELS)}}

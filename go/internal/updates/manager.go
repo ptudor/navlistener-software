@@ -40,13 +40,11 @@ type Principal struct {
 	Devices     []Device `toml:"device"`
 }
 
-// Each release track is a separate published tree. repository_path is the
-// trusted track's; a collector may serve either track or both.
+// A single published repository supplies rollout decisions for all field devices.
 type Config struct {
-	StateFile      string      `toml:"state_file"`
-	Repository     string      `toml:"repository_path"`
-	OpenRepository string      `toml:"open_repository_path"`
-	Principals     []Principal `toml:"principal"`
+	StateFile  string      `toml:"state_file"`
+	Repository string      `toml:"repository_path"`
+	Principals []Principal `toml:"principal"`
 }
 type Transition struct {
 	At     time.Time         `json:"at"`
@@ -144,21 +142,13 @@ func (m *Manager) SetHardwareVerification(enabled bool) {
 
 func (c Config) Validate() error {
 	if c.StateFile == "" {
-		if len(c.Principals) > 0 || c.Repository != "" || c.OpenRepository != "" {
+		if len(c.Principals) > 0 || c.Repository != "" {
 			return errors.New("update controls require an explicit durable state_file")
 		}
 		return nil
 	}
-	if !filepath.IsAbs(c.StateFile) || (c.Repository == "" && c.OpenRepository == "") || len(c.Principals) == 0 || len(c.Principals) > 128 {
+	if !filepath.IsAbs(c.StateFile) || !filepath.IsAbs(c.Repository) || len(c.Principals) == 0 || len(c.Principals) > 128 {
 		return errors.New("update controls require absolute state/repository paths and bounded explicit principals")
-	}
-	for _, repository := range []string{c.Repository, c.OpenRepository} {
-		if repository != "" && !filepath.IsAbs(repository) {
-			return errors.New("update controls require absolute state/repository paths and bounded explicit principals")
-		}
-	}
-	if c.Repository != "" && filepath.Clean(c.Repository) == filepath.Clean(c.OpenRepository) {
-		return errors.New("the trusted and open tracks are separate repositories")
 	}
 	ids, tokens := map[string]bool{}, map[string]bool{}
 	devices := map[string]bool{}

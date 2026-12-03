@@ -45,16 +45,13 @@
 #define NVF_BUILD_NUMBER 1
 #endif
 static const char *TAG="update";
+extern const char nvf_update_root[];
+extern const size_t nvf_update_root_length;
 #if CONFIG_NVF_UPDATE_PROFILE_COMMON
-extern const char nvf_update_root_open[], nvf_update_root_trusted[];
-extern const size_t nvf_update_root_open_length, nvf_update_root_trusted_length;
 static unsigned chip_profile(void) {
     return nvf_update_chip_profile(esp_secure_boot_enabled(),esp_flash_encryption_enabled(),
                                    esp_get_flash_encryption_mode()==ESP_FLASH_ENC_MODE_RELEASE);
 }
-#else
-extern const char nvf_update_root[];
-extern const size_t nvf_update_root_length;
 #endif
 unsigned nvf_update_profile(void) {
 #if CONFIG_NVF_UPDATE_PROFILE_COMMON
@@ -80,7 +77,12 @@ static esp_err_t init_encrypted_store(const char *label) {
 }
 #endif
 
-#define REPO_URL "https://%s/firmware/%s/v1/"
+#define REPO_URL "https://%s%s"
+#if CONFIG_NVF_UPDATE_TEST_KEYS
+#define UPDATE_STATE_KEY "state_v1"
+#else
+#define UPDATE_STATE_KEY "state_field_v1"
+#endif
 typedef struct {
     uint32_t magic,version;
     nvf_update_status_t status;
@@ -94,6 +96,7 @@ typedef struct {unsigned action,mode,channel,epoch;uint64_t release;bool discard
 static update_record record;
 static nvf_update_status_t view;
 static nvf_update_hooks_t hooks;
+static unsigned hardware_profile;
 static SemaphoreHandle_t view_lock;
 static QueueHandle_t jobs;
 static atomic_bool confirmed,busy;
@@ -133,7 +136,7 @@ static void publish(void) {
 }
 static bool persist(void) {
     record.crc=esp_rom_crc32_le(0,(const uint8_t*)&record,offsetof(update_record,crc));
-    bool ok=storage_ready && nvs_set_blob(storage,"state_v1",&record,sizeof record)==ESP_OK && nvs_commit(storage)==ESP_OK;
+    bool ok=storage_ready && nvs_set_blob(storage,UPDATE_STATE_KEY,&record,sizeof record)==ESP_OK && nvs_commit(storage)==ESP_OK;
     if(!ok){record.status.error=UP_STORAGE;record.status.state=UP_FAILED;record.status.mode=UP_MANUAL;}
     publish();return ok;
 }
@@ -175,7 +178,7 @@ static bool verify(const char *pem,const uint8_t *sig,size_t n,const void *data,
 }
 static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t *length) {
     (void)context;
-    char url[384];if(snprintf(url,sizeof url,REPO_URL "%s",checked_host,nvf_update_profile_name(hooks.device.profile),path)>=(int)sizeof url)return UP_META_INVALID;
+    char url[384];if(snprintf(url,sizeof url,REPO_URL "%s",checked_host,nvf_update_catalog_path(hooks.device.profile),path)>=(int)sizeof url)return UP_META_INVALID;
     nvf_ota_https_t connection={0};
     esp_err_t opened=nvf_ota_https_open(&connection,url,2048);
     if(opened!=ESP_OK)return opened==ESP_ERR_NO_MEM ? UP_STORAGE : UP_NETWORK;
@@ -331,7 +334,7 @@ static bool stage(uint64_t sequence) {
     nvf_ota_request_t request = {.expected_length = release->length};
     char hex[65];nvf_ota_hex(release->hash,32,hex);
     const char *name=strrchr(release->artifact,'/');if(!name){failure(UP_META_INVALID,false);return false;}
-    int n=snprintf(request.url,sizeof request.url,REPO_URL "targets/%.*s/%s.%s",checked_host,nvf_update_profile_name(hooks.device.profile),(int)(name-release->artifact),release->artifact,hex,name+1);
+    int n=snprintf(request.url,sizeof request.url,REPO_URL "targets/%.*s/%s.%s",checked_host,nvf_update_catalog_path(hooks.device.profile),(int)(name-release->artifact),release->artifact,hex,name+1);
     if(n<0 || n>=(int)sizeof request.url){failure(UP_META_INVALID,false);return false;}
     memcpy(request.hash,release->hash,32);record.status.state=UP_DOWNLOADING;record.status.received=0;
     if(!persist())return false;
@@ -482,7 +485,8 @@ static void worker(void *unused) {
     }
 }
 esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
-    hooks=*config;hooks.device.profile=nvf_update_profile();hooks.device.board_family=nvf_board_device_family();
+    hardware_profile=nvf_update_profile();
+    hooks=*config;hooks.device.profile=nvf_update_catalog(hardware_profile);hooks.device.board_family=nvf_board_device_family();
     view_lock=xSemaphoreCreateMutex();if(!view_lock)return ESP_ERR_NO_MEM;
     record.magic=0x3150554e;record.version=1;record.status.mode=UP_MANUAL;record.status.running=NVF_BUILD_NUMBER;
     const esp_partition_t *partition=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_NVS,"update_meta");
@@ -494,9 +498,9 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     esp_err_t err=ESP_ERR_NOT_FOUND;
     if(layout) {
 #if CONFIG_NVF_UPDATE_PROFILE_COMMON
-        if(hooks.device.profile==UP_PROFILE_TRUSTED) {
+        if(hardware_profile==UP_PROFILE_TRUSTED) {
             err=init_encrypted_store("update_meta");if(err==ESP_OK)security|=12;
-        } else if(hooks.device.profile==UP_PROFILE_OPEN)err=nvs_flash_init_partition("update_meta");
+        } else if(hardware_profile==UP_PROFILE_OPEN)err=nvs_flash_init_partition("update_meta");
 #elif CONFIG_NVS_ENCRYPTION
         err=init_encrypted_store("update_meta");if(err==ESP_OK)security|=12;
 #else
@@ -507,11 +511,11 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     if(err!=ESP_OK){record.status.error=UP_STORAGE;publish();return err;}
     storage_ready=true;size_t size=sizeof record;update_record *saved=nvf_update_alloc(sizeof record);
     if(!saved)return ESP_ERR_NO_MEM;
-    err=nvs_get_blob(storage,"state_v1",saved,&size);
+    err=nvs_get_blob(storage,UPDATE_STATE_KEY,saved,&size);
     if(err==ESP_OK && size==sizeof record && saved->magic==record.magic && saved->version==1 &&
        saved->crc==esp_rom_crc32_le(0,(uint8_t*)saved,offsetof(update_record,crc)) && saved->status.mode>=UP_MANUAL && saved->status.mode<=UP_INSTALL && saved->status.channel<3 && saved->status.state<=UP_FAILED && saved->trust.root_length<=NVF_TUF_ROOT_CAP &&
        saved->status.available.length<=0x400000 && saved->status.staged.length<=0x400000)record=*saved;
-    else if(err==ESP_ERR_NVS_NOT_FOUND)record.status.mode=nvf_update_initial_mode(hooks.device.profile,hooks.device.hardware_known);
+    else if(err==ESP_ERR_NVS_NOT_FOUND)record.status.mode=nvf_update_initial_mode(hardware_profile,hooks.device.hardware_known);
     else {free(saved);storage_ready=false;record.status.error=UP_STORAGE;publish();return ESP_ERR_INVALID_STATE;}
     free(saved);record.status.security=security;record.status.layout=hooks.device.layout;record.status.running=NVF_BUILD_NUMBER;
     size=sizeof notice;
@@ -519,19 +523,11 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     if(err!=ESP_ERR_NVS_NOT_FOUND && (err!=ESP_OK || size!=sizeof notice)){
         storage_ready=false;record.status.mode=UP_MANUAL;record.status.error=UP_STORAGE;publish();return ESP_ERR_INVALID_STATE;
     }
-    // The trusted track requires the complete security profile. Open and test
-    // builds run only on an unfused chip, so neither can follow its track from
-    // locked hardware. A trusted build on an unfused board stays service-only.
-    bool unlocked_profile=hooks.device.profile!=UP_PROFILE_TRUSTED;
+    // Enforce the commissioned hardware state before reading the shared catalog.
+    bool unlocked_profile=hardware_profile!=UP_PROFILE_TRUSTED;
     if((!unlocked_profile && security!=31) || (unlocked_profile && (security&3))){record.status.error=UP_TRUST_UNCONFIGURED;record.status.mode=UP_MANUAL;publish();return ESP_ERR_NOT_SUPPORTED;}
     if(!record.trust.root_length) {
-        #if CONFIG_NVF_UPDATE_PROFILE_COMMON
-        const char *root=unlocked_profile?nvf_update_root_open:nvf_update_root_trusted;
-        size_t length=unlocked_profile?nvf_update_root_open_length:nvf_update_root_trusted_length;
-#else
-        const char *root=nvf_update_root;size_t length=nvf_update_root_length;
-#endif
-        int result=nvf_tuf_initialize(&record.trust,root,length,hooks.device.profile,&io);
+        int result=nvf_tuf_initialize(&record.trust,nvf_update_root,nvf_update_root_length,hooks.device.profile,&io);
         if(result){record.status.error=result;publish();return ESP_ERR_INVALID_STATE;}
     }
     const esp_partition_t *running=esp_ota_get_running_partition();
@@ -559,7 +555,7 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
 }
 bool nvf_update_boot_ready(void) {
     // A trusted update must not confirm when its transactional state is unreadable.
-    if(hooks.device.profile!=UP_PROFILE_TRUSTED || esp_secure_boot_enabled())return storage_ready && jobs && record.status.error!=UP_STORAGE;
+    if(hardware_profile!=UP_PROFILE_TRUSTED || esp_secure_boot_enabled())return storage_ready && jobs && record.status.error!=UP_STORAGE;
     return true;
 }
 void nvf_update_confirmed(void){atomic_store(&confirmed,true);}
@@ -608,7 +604,7 @@ void nvf_update_control(const uint8_t *bytes,size_t length) {
     }
     xSemaphoreGive(view_lock);
 }
-bool nvf_update_wire(uint8_t out[140]){if(!view_lock)return false;nvf_update_status_t s;nvf_update_status(&s);nvf_update_encode_status(&s,hooks.device.profile,out);return true;}
+bool nvf_update_wire(uint8_t out[140]){if(!view_lock)return false;nvf_update_status_t s;nvf_update_status(&s);nvf_update_encode_status(&s,hardware_profile,out);return true;}
 bool nvf_update_busy(void){return atomic_load(&busy) || (jobs && uxQueueMessagesWaiting(jobs)>0);}
 bool nvf_update_claim(void){bool expected=false;return atomic_compare_exchange_strong(&busy,&expected,true);}
 void nvf_update_release(void){atomic_store(&busy,false);}

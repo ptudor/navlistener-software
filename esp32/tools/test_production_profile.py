@@ -114,15 +114,15 @@ class EmbeddedRootTests(unittest.TestCase):
 
     def test_root_marker_must_name_the_build_profile(self):
         with tempfile.TemporaryDirectory() as temporary:
-            signed = {"_type": "root", "keys": {}, "x_navlisten_profile": "open"}
-            self.assertEqual(self.embed(temporary, signed, "open").returncode, 0)
+            signed = {"_type": "root", "keys": {}, "x_navlisten_profile": "field"}
+            self.assertEqual(self.embed(temporary, signed, "field").returncode, 0)
             self.assertIn("nvf_update_root_length", (Path(temporary) / "update_root.c").read_text())
-            for profile in ("trusted", "test"):
+            for profile in ("test",):
                 result = self.embed(temporary, signed, profile)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{profile} build profile marker", result.stderr)
             unmarked = {"_type": "root", "keys": {}}
-            for profile in ("trusted", "open", "test"):
+            for profile in ("field", "test"):
                 self.assertNotEqual(self.embed(temporary, unmarked, profile).returncode, 0)
 
 

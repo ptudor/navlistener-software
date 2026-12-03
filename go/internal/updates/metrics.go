@@ -18,8 +18,8 @@ var (
 	capacityRefusals = promauto.NewCounterVec(prometheus.CounterOpts{Name: "navlistener_update_capacity_refusals_total", Help: "Update state refusals by its own capacity, by reason (sessions, records, bytes); a refused device reports into nothing and cannot be commanded."}, []string{"reason"})
 	failures         = promauto.NewCounterVec(prometheus.CounterOpts{Name: "navlistener_update_failures_total", Help: "Transitions into reported updater errors, by stable error name."}, []string{"error"})
 	rollbacks        = promauto.NewCounter(prometheus.CounterOpts{Name: "navlistener_update_rollbacks_total", Help: "Reported trial boot rollbacks."})
-	securityDrift    = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_security_drift", Help: "1 when an enrolled update device's reports contradict each other or what the collector verified: a trusted build that is not fully locked, an open or test build on a locked chip, or, on a collector that verifies hardware evidence, a device reporting the trusted track whose session did not verify as trusted hardware."}, []string{"observer"})
-	trustProfile     = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_trust_profile_info", Help: "Device-reported update track per enrolled device; value is 1, superseded labels are removed. A report is a label, not evidence of the running firmware."}, []string{"observer", "profile"})
+	securityDrift    = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_security_drift", Help: "1 when an enrolled update device's reports contradict each other or what the collector verified: a trusted build that is not fully locked, an open or test build on a locked chip, or, on a collector that verifies hardware evidence, a device reporting the trusted hardware profile whose session did not verify as trusted hardware."}, []string{"observer"})
+	trustProfile     = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_trust_profile_info", Help: "Device-reported hardware profile per enrolled device; value is 1, superseded labels are removed. A report is a label, not evidence of the running firmware."}, []string{"observer", "profile"})
 	hardwareTrust    = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_hardware_trust_info", Help: "Hardware trust the collector verified for the reporting session of each enrolled update device (none, open, test, trusted); value is 1, superseded labels are removed."}, []string{"observer", "trust"})
 	lastReport       = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_report_timestamp_seconds", Help: "Collector receipt time for the latest authenticated updater report."}, []string{"observer"})
 	stagedAt         = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_staged_timestamp_seconds", Help: "First reported staging time; zero when no image is staged."}, []string{"observer"})
@@ -30,7 +30,7 @@ var (
 	// wrong; the first report of a device counts nothing.
 	keyChanges = promauto.NewCounterVec(prometheus.CounterOpts{Name: "navlistener_update_key_id_changes_total", Help: "Reports in which an enrolled device's Secure Boot key id (secure_boot) or TUF release key id (tuf_release) differs from its previous report."}, []string{"observer", "key"})
 	// Served from the published catalog on this collector; not a device report.
-	metadataExpiry = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_metadata_expiry_timestamp_seconds", Help: "When each TUF role the collector's published update catalog serves expires, per release track; zero while the catalog cannot be read. Root, targets and releases are offline roles renewed by a signing ceremony (release-rotate-root, release-renew-offline) and are logged 90 days ahead; the others renew with release-refresh-online and are logged a week ahead."}, []string{"track", "role"})
+	metadataExpiry = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "navlistener_update_metadata_expiry_timestamp_seconds", Help: "When each TUF role the collector's published update catalog serves expires, in the field catalog; zero while it cannot be read. Root, targets and releases are offline roles renewed by a signing ceremony (release-rotate-root, release-renew-offline) and are logged 90 days ahead; the others renew with release-refresh-online and are logged a week ahead."}, []string{"track", "role"})
 )
 
 // drifted reports security flags that contradict the reported track. Open and
@@ -43,7 +43,7 @@ func drifted(s wire.UpdateStatus) bool {
 	return s.Security != 31
 }
 
-// unverifiedTrusted reports a device that says it follows the trusted track on
+// unverifiedTrusted reports a device that reports the trusted hardware profile on
 // a session whose hardware evidence the collector did not verify as trusted:
 // the case a report alone can never rule out, since firmware on unlocked
 // hardware can report anything. It applies only where the collector verifies

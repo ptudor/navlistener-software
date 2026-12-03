@@ -20,9 +20,11 @@ typedef enum {
 #undef NVF_UPDATE_ERROR
 } nvf_update_error_t;
 enum { UP_ROOT, UP_TIMESTAMP, UP_SNAPSHOT, UP_TARGETS, UP_RELEASES, UP_STABLE, UP_CANARY, UP_LAB, UP_ROLES };
-// One trust profile is compiled into each build. A root and every release
-// manifest name exactly one, and none can authorize firmware for another.
-enum { UP_PROFILE_TRUSTED=1, UP_PROFILE_OPEN=2, UP_PROFILE_TEST=3 };
+// The first three values are hardware profile labels on the wire. FIELD is
+// only a signed catalog marker. Open and Trusted devices use the same catalog.
+enum { UP_PROFILE_TRUSTED=1, UP_PROFILE_OPEN=2, UP_PROFILE_TEST=3, UP_CATALOG_FIELD=4 };
+unsigned nvf_update_catalog(unsigned hardware_profile);
+const char *nvf_update_catalog_path(unsigned catalog);
 typedef struct {
     uint32_t root_length;
     char root[NVF_TUF_ROOT_CAP+1];

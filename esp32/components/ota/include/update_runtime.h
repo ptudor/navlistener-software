@@ -30,7 +30,7 @@ uint64_t nvf_update_install_after(void);
 bool nvf_update_postpone(void);
 void nvf_update_control(const uint8_t *bytes,size_t length);
 bool nvf_update_wire(uint8_t out[140]);
-// The build's fixed trust profile (UP_PROFILE_*). It is a claim in telemetry,
+// The device's local hardware profile (UP_PROFILE_*). It is a claim in telemetry,
 // never evidence: only locked hardware can prove which firmware is running.
 unsigned nvf_update_profile(void);
 bool nvf_update_busy(void);

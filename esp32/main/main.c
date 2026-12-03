@@ -519,7 +519,7 @@ void app_main(void)
     // The status display, on a board with a display header: fitted or not, the board runs.
     (void)observer_oled_start(config_reset_armed);
 #if CONFIG_NVF_ETHERNET_W5500
-    // The port's identity at every boot, setup mode included; the uplink starts once provisioned.
+    // Report the port identity at boot before starting its DHCP client.
     if (observer_board_wired_uplink()) (void)ethernet_identify(observer_board_current());
 #endif
 
@@ -569,6 +569,14 @@ void app_main(void)
         // provisioning. A BLE build runs the app's provisioning over BLE instead.
         netcfg_provisioning_info_t setup;
         if (netcfg_start_provisioning(&setup) == ESP_OK) {
+#if CONFIG_NVF_ETHERNET_W5500
+            // The setup portal has created the event loop. A manifest-listed
+            // Ethernet port can obtain its lease before collector enrollment.
+            if (observer_board_wired_uplink()) {
+                network_health_configure(false, true);
+                ethernet_uplink_start();
+            }
+#endif
             // The status display names the setup network and the reason. The password stays
             // on the device label and in the paired app.
             observer_oled_setup(setup.name, cfg_err);
