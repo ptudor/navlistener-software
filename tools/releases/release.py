@@ -24,8 +24,6 @@ from firmware_signing import board_family, sign_image, verify_image, key_id, key
 from publisher import ORIGINS, fetch, publish, verify_public
 
 SOURCE = Path(__file__).resolve().parents[2]
-# Both tracks refer to the same source reservation for a common field image.
-TAGS = {"trusted": "firmware-{}", "open": "firmware-open-{}"}
 # The offline ceremonies: the only transactions that may start from a repository
 # whose offline roles have already expired.
 RENEWALS = ("renew-offline", "rotate-root")
@@ -36,6 +34,71 @@ APPROVALS = {
 
 def git(*args, cwd=SOURCE):
     return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+def source_tag(tx, track):
+    if "common_application" in tx or track == "trusted":
+        return f"firmware-{tx['sequence']}"
+    return f"firmware-open-{tx['sequence']}"
+
+def source_publication_started(tx, track):
+    if tx.get("source_tag"):
+        return True
+    # Older transactions had only a track-specific annotated tag as a checkpoint.
+    legacy = source_tag({"sequence": tx["sequence"]}, track)
+    if track == "trusted" and "common_application" in tx:
+        subject = git("tag", "--list", legacy, "--format=%(contents:subject)")
+        return subject == f"Firmware release {tx['sequence']} on the trusted track; initial channel Lab"
+    return bool(git("tag", "--list", legacy))
+
+def prepare_source_tag(tx, track, remotes, *, source=SOURCE):
+    tag = source_tag(tx, track)
+    ref = f"refs/tags/{tag}"
+    revision = tx["revision"]
+    common = "common_application" in tx
+    message = (f"Firmware release {tx['sequence']}\n\nSigned image SHA-256 {tx['image_sha256']}"
+               if common else f"Firmware release {tx['sequence']} on the {track} track; initial channel Lab")
+    legacy = f"Firmware release {tx['sequence']} on the trusted track; initial channel Lab"
+
+    def annotation(oid):
+        body = git("cat-file", "-p", oid, cwd=source).partition("\n\n")[2]
+        body = body.partition("\n-----BEGIN ")[0].rstrip()
+        if common and body not in (message, legacy):
+            raise ValueError(f"{tag} does not identify the authorized common image")
+        return body
+
+    local = git("tag", "--list", tag, "--format=%(objectname)", cwd=source)
+    if local and (git("cat-file", "-t", local, cwd=source) != "tag" or
+                  git("rev-parse", local + "^{commit}", cwd=source) != revision):
+        raise ValueError(f"local {tag} is not an annotated tag for the reserved commit")
+    if local and common:
+        annotation(local)
+
+    # An independent publisher can work from a checkout without tags. Reuse the
+    # exact tag object that the first publisher put on either software remote.
+    existing = {}
+    for remote in remotes:
+        lines = git("ls-remote", "--tags", remote, ref, ref + "^{}", cwd=source).splitlines()
+        refs = {name: oid for oid, name in (line.split() for line in lines)}
+        if refs:
+            if refs.get(ref + "^{}") != revision or ref not in refs:
+                raise ValueError(f"{remote} has a different or unannotated {tag}")
+            existing[refs[ref]] = remote
+    if len(existing) > 1:
+        raise ValueError(f"software remotes disagree on the annotated {tag}")
+    if existing:
+        published, remote = next(iter(existing.items()))
+        if published != local:
+            git("fetch", "--no-tags", remote, ref, cwd=source)
+            if git("rev-parse", "FETCH_HEAD", cwd=source) != published:
+                raise ValueError(f"{remote} changed {tag} during publication")
+            # Two simultaneous publishers can annotate identical bytes with
+            # different tagger dates. Adopt the winning object only in that case.
+            published_message = annotation(published)
+            if local and (not common or published_message != message or annotation(local) != message):
+                raise ValueError(f"local and published annotations differ for {tag}")
+            git("update-ref", ref, published, local, cwd=source)
+    elif not local:
+        git("tag", "-a", tag, revision, "-m", message, cwd=source)
 
 def command_available(command):
     return isinstance(command, list) and command and all(isinstance(x, str) and x for x in command) and shutil.which(command[0]) is not None
@@ -295,7 +358,7 @@ def adopt_common(number, peer_config, config, signers, bootstrap, transactions, 
             predecessor = supersede
         base_timestamp = digest((root / "repository/metadata/timestamp.json").read_bytes())
         if pending:
-            if not predecessor or pending != {str(predecessor)} or git("tag", "--list", TAGS["trusted"].format(predecessor)):
+            if not predecessor or pending != {str(predecessor)} or source_publication_started(transactions[str(predecessor)], "trusted"):
                 raise ValueError("finish the current Trusted transaction first")
             # Extend Trusted's own verified graph. The other track can only
             # supersede the same common application that Trusted authorized.
@@ -478,19 +541,18 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
                 if previous is not None and previous != tx["prepared_from_timestamp"]:
                     raise ValueError("public timestamp differs from the base of the prepared release")
                 tx["previous_timestamp"] = previous
-            tag = TAGS[config["track"]].format(tx["sequence"])
+            tag = source_tag(tx, config["track"])
             # Settle every remote's push before the tag exists. A push refused after
             # that leaves a published tag and a candidate that cannot be superseded.
-            pushes = [(remote, source_refs(remote, tx["revision"], config["branch"], tag)) for remote in config["remotes"]]
-            try:
-                revision = git("rev-parse", f"{tag}^{{commit}}")
-            except subprocess.CalledProcessError:
-                subprocess.run(["git", "tag", "-a", tag, tx["revision"], "-m", f"Firmware release {tx['sequence']} on the {config['track']} track; initial channel Lab"], cwd=SOURCE, check=True)
-                revision = tx["revision"]
-            if revision != tx["revision"]:
-                raise ValueError("release tag already names a different source commit")
+            # Both tracks establish the tag on the same first remote even when
+            # their configured remote order differs.
+            remotes = ("origin", "github") if "common_application" in tx else config["remotes"]
+            pushes = [(remote, source_refs(remote, tx["revision"], config["branch"], tag)) for remote in remotes]
+            prepare_source_tag(tx, config["track"], remotes)
+            tx["source_tag"] = tag
+            save_transaction(directory, tx, signers)
             for remote, refs in pushes:
-                subprocess.run(["git", "push", remote, *refs], cwd=SOURCE, check=True)
+                subprocess.run(["git", "push", "--atomic", remote, *refs], cwd=SOURCE, check=True)
             tx["phase"] = "source-pushed"; save_transaction(directory, tx, signers)
         files = {name: (candidate / name).read_bytes() for name in index}
         repository = Repository(candidate, signers); repository.load(bootstrap, renewing=tx.get("action") in RENEWALS)
@@ -672,7 +734,7 @@ def main():
         if predecessor is not None:
             if pending != [str(predecessor)] or int((SOURCE / "BUILD_NUMBER").read_text()) != predecessor:
                 raise ValueError("supersede must name the current pending firmware build")
-            if git("tag", "--list", TAGS[config["track"]].format(predecessor)):
+            if source_publication_started(transactions[str(predecessor)], config["track"]):
                 raise ValueError("publication has already started for this build")
             prepared_predecessor(state / "transactions" / str(predecessor), signers,
                                  digest((state / "repository/metadata/timestamp.json").read_bytes()))

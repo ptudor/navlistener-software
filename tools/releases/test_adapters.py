@@ -510,7 +510,7 @@ class AdapterTests(unittest.TestCase):
         run("init", "--quiet", "--bare", str(remote), cwd=self.base)
         run("init", "--quiet", "-b", "main")
         reserved = commit("BUILD_NUMBER")
-        tag = "firmware-open-5"
+        tag = "firmware-5"
         branch, tagged = f"{reserved}:refs/heads/main", f"refs/tags/{tag}"
         refs = lambda revision=reserved: release.source_refs(str(remote), revision, "main", tag, source=work)
         # A new remote, and one whose branch is behind the release commit, take the branch too.
@@ -541,6 +541,48 @@ class AdapterTests(unittest.TestCase):
         run("push", "--quiet", str(remote), "HEAD:refs/heads/main", cwd=other)
         with self.assertRaisesRegex(ValueError, "does not have; fetch it"):
             refs()
+
+    def test_common_tag_is_shared_across_checkouts_and_tracks(self):
+        work = Path(tempfile.mkdtemp(dir=self.base))
+        origin, mirror, opened, trusted = [work / name for name in ("origin", "mirror", "open", "trusted")]
+        run = release.git
+        for remote in (origin, mirror):
+            run("init", "--quiet", "--bare", str(remote), cwd=work)
+        run("init", "--quiet", "-b", "main", str(opened), cwd=work)
+        run("config", "user.name", "Release test", cwd=opened)
+        run("config", "user.email", "release@example.invalid", cwd=opened)
+        run("commit", "--allow-empty", "-qm", "Reserve firmware release 13", cwd=opened)
+        revision = run("rev-parse", "HEAD", cwd=opened)
+        tx = dict(sequence=13, revision=revision, common_application={}, image_sha256="a" * 64)
+        tag = "firmware-13"
+        remotes = [str(origin), str(mirror)]
+        self.assertEqual(release.source_tag(tx, "open"), tag)
+        self.assertEqual(release.source_tag(tx, "trusted"), tag)
+        self.assertEqual(release.source_tag({"sequence": 5}, "open"), "firmware-open-5")
+        run("clone", "--quiet", "--no-tags", str(opened), str(trusted), cwd=work)
+        release.prepare_source_tag(tx, "open", remotes, source=opened)
+        annotation = f"Firmware release 13\n\nSigned image SHA-256 {tx['image_sha256']}"
+        self.assertEqual(run("tag", "--list", tag, "--format=%(contents)", cwd=opened), annotation)
+        run("push", "--quiet", str(origin), "refs/tags/" + tag, cwd=opened)
+        release.prepare_source_tag(tx, "trusted", remotes, source=trusted)
+        winner = run("rev-parse", tag, cwd=opened)
+        self.assertEqual(run("rev-parse", tag, cwd=trusted), winner)
+        # A concurrent publisher made an equivalent local annotation before
+        # seeing the first remote. A retry converges on its existing object.
+        run("-c", "user.name=Second", "-c", "user.email=second@example.invalid",
+            "tag", "-fa", tag, revision, "-m", annotation, cwd=trusted)
+        self.assertNotEqual(run("rev-parse", tag, cwd=trusted), winner)
+        release.prepare_source_tag(tx, "trusted", list(reversed(remotes)), source=trusted)
+        self.assertEqual(run("rev-parse", tag, cwd=trusted), winner)
+        with patch.object(release, "git", side_effect=lambda *args: run(*args, cwd=trusted)):
+            self.assertFalse(release.source_publication_started(tx, "trusted"))
+            self.assertTrue(release.source_publication_started(dict(tx, source_tag=tag), "trusted"))
+        run("push", "--quiet", str(mirror), "refs/tags/" + tag, cwd=trusted)
+        with self.assertRaisesRegex(ValueError, "authorized common image"):
+            release.prepare_source_tag(dict(tx, image_sha256="b" * 64), "open", remotes, source=opened)
+        run("update-ref", "refs/tags/" + tag, revision, cwd=mirror)
+        with self.assertRaisesRegex(ValueError, "unannotated"):
+            release.prepare_source_tag(tx, "trusted", remotes, source=trusted)
 
     def test_a_superseded_release_stays_authorized_and_cannot_be_promoted(self):
         config_path = self.release_config()

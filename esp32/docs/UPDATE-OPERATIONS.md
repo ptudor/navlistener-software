@@ -308,14 +308,14 @@ make release-dry-run
 make release NOTES=RELEASE-NOTES.md
 ```
 
-`make release` reserves and commits `BUILD_NUMBER`, builds the exact commit in
-two isolated directories with the track's build profile, requires matching
-ELF/image bytes, signs the image and TUF metadata, and pushes the source/tag to
-both software remotes. Trusted releases are tagged `firmware-N` and open
-releases `firmware-open-N`; the tracks share one number sequence, so a number
-names one commit and one signed application across the field tracks. The initial selection is Lab at 100%. A signed
-transaction records progress. Every command below acts on the track named by
-`RELEASE_CONFIG`.
+`make release` reserves and commits `BUILD_NUMBER` and requires matching ELF
+and application bytes from two isolated builds of that commit. For a common
+field release, both software remotes use one annotated tag, `firmware-N`.
+It points to the reserved commit and records the SHA-256 of the signed image.
+Open and Trusted use those same bytes. Each track separately signs its
+metadata and selects its own rollout channel. Publishing a track starts its
+release at 100% of Lab. A signed transaction records its progress. Every
+command below acts on the track named by `RELEASE_CONFIG`.
 
 ```sh
 make release-resume RELEASE=42
