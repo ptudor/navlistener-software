@@ -55,7 +55,13 @@ def descriptor(data):
     return data[48:80].split(b"\0", 1)[0].decode("ascii")
 
 
-def program(chip, address, data):
+def read_back(chip, address, length):
+    chunk = 64 * 1024
+    return b"".join(chip.read_flash(address + offset, min(chunk, length - offset))
+                    for offset in range(0, length, chunk))
+
+
+def program(chip, address, data, *, existing=None):
     if address % SECTOR or not data or len(data) % SECTOR:
         raise ValueError("USB writes must consist of whole flash sectors")
 
@@ -67,8 +73,11 @@ def program(chip, address, data):
             chip.flash_defl_block(packed[offset:offset + block], offset // block, timeout=30)
         chip.flash_defl_finish(reboot=False, timeout=30)
 
-    write(address, data)
-    actual = chip.read_flash(address, len(data))
+    if existing is None:
+        write(address, data)
+        actual = read_back(chip, address, len(data))
+    else:
+        actual = existing
     if actual == data:
         return
     if len(actual) == len(data):
@@ -79,7 +88,7 @@ def program(chip, address, data):
             if actual[offset:offset + SECTOR] != expected:
                 chip.erase_region(address + offset, SECTOR)
                 write(address + offset, expected)
-        if chip.read_flash(address, len(data)) == data:
+        if read_back(chip, address, len(data)) == data:
             return
     raise ValueError(f"USB flash readback failed at {address:#x}")
 
@@ -141,7 +150,12 @@ def main():
         if len(image) > dest.size or dest.name == active:
             raise ValueError("the signed image does not fit an inactive slot")
         print(f"Installing {version} in {dest.name}. Current application {running} in {active}.", flush=True)
-        program(chip, dest.offset, image)
+        existing = None
+        if chip.read_flash(dest.offset, 320) == image[:320]:
+            # Resume an interrupted installation of this exact build. Each
+            # byte is still checked before writing the trial selector.
+            existing = read_back(chip, dest.offset, len(image))
+        program(chip, dest.offset, image, existing=existing)
         sector = trial_entry(seq)
         program(chip, otadata.offset + selector * SECTOR, sector)
         print("Application verified and selected for a trial boot. Check the reported version and confirmation after reboot.")

@@ -58,6 +58,15 @@ class USBUpdateTests(unittest.TestCase):
         for call in chip.read_flash.call_args_list:
             self.assertEqual(call.args, (0x820000, len(expected)))
 
+    def test_interrupted_install_resumes_without_rewriting_matching_sectors(self):
+        chip = Mock(FLASH_WRITE_SIZE=128)
+        expected = b"A" * SECTOR + b"B" * SECTOR
+        chip.read_flash.return_value = expected
+        program(chip, 0x820000, expected, existing=expected[:SECTOR] + bytes(SECTOR))
+        chip.erase_region.assert_called_once_with(0x821000, SECTOR)
+        self.assertEqual(chip.flash_defl_begin.call_count, 1)
+        chip.read_flash.assert_called_once_with(0x820000, len(expected))
+
 
 if __name__ == "__main__":
     unittest.main()
