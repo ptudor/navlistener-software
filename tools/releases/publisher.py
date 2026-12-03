@@ -87,7 +87,10 @@ def verify_public(origins, bootstrap, paths, firmware=None):
                             raise ValueError("public companion target differs from its manifest")
                     if firmware:
                         from firmware_signing import keys, key_id, verify_image
-                        public, _ = keys(firmware, release=firmware["profile"] != "test")
+                        signer = firmware
+                        if "common_image_signers" in firmware and int(manifest["version"].split(".")[0]) >= 1:
+                            signer = firmware["common_image_signers"]
+                        public, _ = keys(signer, release=signer["profile"] != "test")
                         key = next((key for key in public if key_id(key) == manifest["secure_boot_key_id"]), None)
                         if key is None:
                             raise ValueError("public image uses an unconfigured firmware signing key")

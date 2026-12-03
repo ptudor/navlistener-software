@@ -1,24 +1,16 @@
 # Operating software updates
 
-The updater, signing adapters, local test repository, release publisher,
-collector controls and app status are implemented. Development remains
-unlocked and starts in **Manual** mode. Releases travel on two separately
-rooted tracks: **trusted** for locked hardware and **open** for boards that are
-never locked. Either requires real keys of its own and an explicit external
-release configuration; there is no built-in private key or default signing-key
-pathname. The open track does not depend on the trusted track's keys or on
-locking any board, so it can publish while trusted commissioning is pending.
+Firmware 1.0.0 uses one signed ESP32-S3 application on Open and Trusted
+hardware. Both firmware hostnames serve each repository at its own path.
+Each repository independently approves the exact same signed application
+bytes. Bootloaders and factory commissioning remain specific to the board's
+security state. An Open board retains attended USB flashing.
 
-| Track | Build profile | Runs on | Origin path |
-| --- | --- | --- | --- |
-| `trusted` | `sdkconfig.defaults.production` | Locked hardware only | `/firmware/trusted/v1/` |
-| `open` | `sdkconfig.defaults.open` | Unlocked hardware only | `/firmware/open/v1/` |
-| `test` (bench, never published) | `sdkconfig.defaults.update-test` | Unlocked bench boards | `/firmware/test/v1/` |
-
-A build, its embedded root, its signer configuration and every release manifest
-name one profile, and none is accepted in place of another. The
-[design contract](SOFTWARE-UPDATES.md#release-tracks) states what each track
-does and does not protect.
+| Repository | Device state | Path |
+| --- | --- | --- |
+| Trusted | Secure Boot, release flash encryption and encrypted update storage | `/firmware/trusted/v1/` |
+| Open | Secure Boot and flash encryption both off | `/firmware/open/v1/` |
+| Test | Explicit bench build with throwaway keys | `/firmware/test/v1/` |
 
 ## During development
 
@@ -301,7 +293,7 @@ two isolated directories with the track's build profile, requires matching
 ELF/image bytes, signs the image and TUF metadata, and pushes the source/tag to
 both software remotes. Trusted releases are tagged `firmware-N` and open
 releases `firmware-open-N`; the tracks share one number sequence, so a number
-names one commit on one track. The initial selection is Lab at 100%. A signed
+names one commit and one signed application across the field tracks. The initial selection is Lab at 100%. A signed
 transaction records progress. Every command below acts on the track named by
 `RELEASE_CONFIG`.
 
@@ -385,11 +377,40 @@ renew the targets or releases role, and include every expired role in the same
 `ROLES`. Everything else refuses until the renewal is published. An expired
 role only stops updates; renewing late harms no device.
 
+### Preparing a common field application
+
+Both external release configurations need a `common_application` object.
+Its `roots` map names the absolute public bootstrap root paths under `open`
+and `trusted`. Its `image_signers` entry names the Trusted firmware signer
+configuration. Set `common_peer_config` in each release configuration to the
+absolute path of the other configuration. The publisher verifies that both
+metadata authorities signed transactions for the same source and image before
+pushing a release tag. The release transaction pins both root hashes and the
+first Secure Boot image key ID.
+
+Reserve the build once with the Open configuration. After two reproducible
+builds, the release tool signs the application once. Prepare the Trusted
+repository from that immutable transaction with the same software checkout:
+
+```sh
+"$RELEASE_PYTHON" tools/releases/release.py --config "$OPEN_CONFIG" release --prepare-only --notes "$NOTES"
+"$RELEASE_PYTHON" tools/releases/release.py --config "$TRUSTED_CONFIG" adopt-common --from-config "$OPEN_CONFIG" --release "$BUILD"
+```
+
+The two signed release manifests must have the same application SHA-256. Each
+track still has its own release approvals, rollout channel and publication
+transaction. Before publishing 1.0.0, trial the shared bytes on an unlocked
+board and on a separately commissioned locked board. Check the running build,
+collector-verified hardware evidence, confirmation and recovery on both.
+For an offline USB upgrade of an Open board, use the signed application from
+the transaction and its existing layout. A common application requires its
+signature block even when it boots on unlocked hardware.
+
 ### Preparing firmware signing keys on removable media
 
 The open and trusted tracks both verify signed firmware and signed update metadata. An open GPS board permits an attended USB reflash. A trusted board also enforces the approved firmware keys in hardware at boot. Track selection is independent of access to downloads and the visibility of observations.
 
-Generate three independent RSA-3072 key pairs for each track. Record their roles as **active**, **rotation**, and **recovery**. Use a distinct set for the other track. The Factory CA appliance has its own firmware key, and its onboard CA keys issue device certificates. Keep those keys separate from both GPS firmware sets.
+The legacy track-specific image signers each have three independent RSA-3072 keys. Common applications use the Trusted image signer on both tracks. Record their roles as **active**, **rotation**, and **recovery**. Use a distinct set for the other track. The Factory CA appliance has its own firmware key, and its onboard CA keys issue device certificates. Keep those keys separate from both GPS firmware sets.
 
 1. Mount an encrypted volume for the private keys. On a FAT-formatted removable drive, an AES-256 disk image with a filesystem that supports Unix permissions works. Set `umask 077`. Generate each private key as an encrypted PKCS#8 PEM using the OpenSSL commands below, with a unique filename for each track and slot. The file adapter also checks the PEM encryption and file permissions when the volume is unlocked.
 2. Export each public PEM and record its track, slot, and Secure Boot key ID. From the software checkout, run `"$RELEASE_PYTHON" tools/releases/release.py signer-entry --firmware --public-key "$PUBLIC_PEM"`. The identifier hashes the ESP Secure Boot public-key representation. A SHA-256 checksum of the PEM file serves a different purpose. Compare all six IDs for uniqueness and keep the public record apart from the private vault.

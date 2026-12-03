@@ -376,39 +376,27 @@ next status report records both the failed and restored versions.
 
 ## Release tracks
 
-A build follows exactly one trust profile, fixed at compile time together with
-its origin path and its embedded root:
+Starting at 1.0.0 the field application embeds both public TUF roots. On an
+unlocked chip it selects Open. On a chip with Secure Boot and release flash
+encryption it selects Trusted and opens the commissioned encrypted NVS stores.
+The application refuses an incomplete hardware security state. Test builds
+keep a separate throwaway root. The two field tracks previously used distinct
+application builds.
 
-| Profile | Hardware | Keys | Origin path |
-| --- | --- | --- | --- |
-| `trusted` | Secure Boot, Release flash encryption and encrypted update state all active | Offline/HSM release keys | `/firmware/trusted/v1/` |
-| `open` | Never locked; refuses to run on a chip with Secure Boot or flash encryption | A second, independent set of offline release keys | `/firmware/open/v1/` |
-| `test` | Unfused bench board | Throwaway `TEST-ONLY` keys | `/firmware/test/v1/`, which no shipped tool publishes |
+| Device | Metadata path | ESP32 image verification |
+| --- | --- | --- |
+| Open | `/firmware/open/v1/` | Running signed application supplies the update key. Physical USB reflash is available. |
+| Trusted | `/firmware/trusted/v1/` | Secure Boot uses a non-revoked eFuse digest. The locked bootloader enforces the signature at boot. |
 
-Each track is a complete TUF repository with its own root, its own signer
-configuration and its own static directory. The root carries the mandatory
-`x_navlisten_profile` marker and every release manifest repeats it in
-`profile`; a device accepts only its compiled profile, and an unmarked root
-belongs to none. The build embeds a root only when its marker matches, the
-publisher refuses a signer configuration or bootstrap root marked for another
-track, and the origin adapter refuses another track's upload or root before
-writing. Because a trusted device trusts only its embedded root, no open-track
-key can authorize firmware for locked hardware, and the reverse also holds.
-
-The tracks share the release transaction, the channel model and the
-`BUILD_NUMBER` sequence, so one number names one source commit on one track.
-Lab, Canary and Stable exist on both; the open track's Lab channel is where
-unlocked development boards take pre-release builds.
-
-On the open track the signed metadata is the root of trust. It protects the
-network path against a compromised origin, an intercepted connection, rollback,
-freeze and mix-and-match attacks, and it honors withdrawal. The updater still
-verifies the image's RSA-PSS signature block against the key named by the
-signed manifest, but no eFuse anchors that key, the bootloader verifies
-nothing, and flash contents, stored credentials and update state are readable
-and writable by anyone holding the board. That is the intended property of
-open hardware: its owner can already reflash it over USB. An open build changes
-no security eFuse and its release profile check rejects any setting that could.
+Both tracks independently authorize the same image hash with their own TUF
+roles, expiry, rollout and withdrawal. The common application carries the
+Trusted firmware signer's first RSA-3072 Secure Boot v2 signature block.
+ESP-IDF's signed-update verifier reads a running image key on unlocked chips
+and an eFuse digest on locked chips. The updater also verifies the artifact
+hash and the image key named in the hardware-selected repository's manifest.
+The common application never enables Secure Boot or flash encryption. Trusted
+commissioning installs a separate bootloader and initializes the encryption
+keys during an attended operation.
 
 A device reports its profile in the update status. That report is a label for
 sorting a fleet, not evidence: firmware on unlocked hardware can report

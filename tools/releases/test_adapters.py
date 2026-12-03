@@ -336,6 +336,78 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "marked for another profile"):
             release.configuration(self.release_config(root=str(test_state / "trust-root.json")))
 
+    def test_common_release_signs_once_and_both_tracks_must_authorize_the_identical_image(self):
+        opened, open_signers, open_root = release.configuration(self.release_config())
+        work = Path(tempfile.mkdtemp(dir=self.base))
+        trusted_keys, secret = init_release_keys(work / "keys", "trusted")
+        # Keep the independent fixture vaults unlocked at the same time.
+        trusted_keys.write_text(trusted_keys.read_text().replace(PASSPHRASE_ENV, "NAVLISTEN_FIXTURE_TRUSTED"))
+        with patch.dict(os.environ, {"NAVLISTEN_FIXTURE_TRUSTED": secret}):
+            trusted_state = work / "trusted"
+            repo = Repository(trusted_state / "repository", Signers(trusted_keys, profile="trusted"))
+            repo.bootstrap()
+            repo.publish_local()
+            trusted_root = trusted_state / "trust-root.json"
+            trusted_root.write_bytes(repo.files["metadata/1.root.json"])
+            common = {"roots": {"open": opened["root"], "trusted": str(trusted_root)}, "image_signers": str(trusted_keys)}
+            trusted_path = self.release_config(track="trusted", open_approved=None, trusted_approved=False,
+                state_dir=str(trusted_state), signers=str(trusted_keys), root=str(trusted_root), common_application=common)
+            open_path = self.release_config(state_dir=opened["state_dir"], common_application=common,
+                                            common_peer_config=str(trusted_path))
+            opened, open_signers, open_root = release.configuration(open_path, prepare_only=True)
+            trusted, trusted_signers, bootstrap = release.configuration(trusted_path, prepare_only=True)
+            identity, _ = release.common_application(opened)
+            self.assertEqual(identity, release.common_application(trusted)[0])
+            with self.assertRaisesRegex(ValueError, "incorrect common trusted root"):
+                release.common_application(dict(opened, common_application=dict(common, roots=dict.fromkeys(common["roots"], opened["root"]))))
+            with self.assertRaisesRegex(ValueError, "Trusted hardware image key"):
+                release.common_application(dict(opened, common_application=dict(common, image_signers=str(self.open_keys))))
+
+            state = Path(opened["state_dir"])
+            shutil.copytree(self.base / "open-state/repository", state / "repository")
+            directory = state / "transactions/7"
+            directory.mkdir(parents=True)
+            image = bytearray(self.image(65536))
+            revision = "abc1234" + "0" * 33
+            image[32:36] = bytes.fromhex("3254cdab")
+            image[48:63] = b"1.0.0+7.abc1234"
+            image[80:93] = b"navfeeder-esp"
+            image[297] = 0
+            provenance = {"trust_profile": "common", "source_revision": revision, "unsigned_image_sha256": digest(image),
+                          "bootstrap_roots_sha256": identity["roots_sha256"]}
+            with self.assertRaisesRegex(ValueError, "secure boot page padding"):
+                release.check_common_build(image[:-1], provenance, identity, revision)
+            with self.assertRaisesRegex(ValueError, "provenance differs"):
+                release.check_common_build(image, dict(provenance, bootstrap_roots_sha256={}), identity, revision)
+            notes = b"Common release"
+            (directory / "notes.md").write_bytes(notes)
+            tx = dict(sequence=7, version="1.0.0", revision=revision, phase="built", common_application=identity,
+                      notes_sha256=digest(notes), prepared_from_timestamp=digest((state / "repository/metadata/timestamp.json").read_bytes()),
+                      previous_timestamp=None, build={})
+            for name, data in {"image": image, "elf": b"test ELF", "provenance": encoded(provenance), "licenses": b"[]"}.items():
+                artifact = directory / name
+                artifact.write_bytes(data)
+                tx["build"][name] = {"path": str(artifact), "sha256": digest(data)}
+            with contextlib.redirect_stdout(io.StringIO()), patch.object(release, "publish") as publish:
+                release.finish(directory, tx, opened, open_signers, open_root, prepare_only=True)
+                with self.assertRaisesRegex(ValueError, "both tracks"):
+                    release.require_common_peer(tx, opened)
+                with patch.object(release, "git", side_effect=["7", "1.0.0"]), patch.object(release, "sign_image") as signing:
+                    release.adopt_common(7, open_path, trusted, trusted_signers, bootstrap, {})
+                    signing.assert_not_called()
+                release.require_common_peer(tx, opened)
+                publish.assert_not_called()
+            image = (directory / "signed-image.bin").read_bytes()
+            self.assertEqual(image, (trusted_state / "transactions/7/signed-image.bin").read_bytes())
+            for track, path, signers, root in (("open", directory, open_signers, open_root),
+                    ("trusted", trusted_state / "transactions/7", trusted_signers, bootstrap)):
+                candidate = Repository(path / "candidate", signers)
+                candidate.load(root)
+                manifest = json.loads(candidate.target_bytes("releases", "releases/7.json"))
+                self.assertEqual((manifest["profile"], manifest["sha256"]), (track, digest(image)))
+                self.assertEqual(candidate.channel_value("lab")["release_sequence"], 7)
+                self.assertEqual(candidate.channel_value("stable")["release_sequence"], 0)
+
     def test_prepare_release_checks_the_local_inventory_before_publication(self):
         config_path = self.release_config(open_approved=False, publish_command=None)
         config, signers, root = release.configuration(config_path, prepare_only=True)
@@ -536,11 +608,12 @@ class AdapterTests(unittest.TestCase):
             release.signer_entry(public, firmware=True)
 
     def test_build_adapter_selects_the_track_profile_and_refuses_others(self):
-        self.assertEqual(build_idf.DEFAULTS, {"trusted": "sdkconfig.defaults.production", "open": "sdkconfig.defaults.open"})
+        self.assertEqual(build_idf.DEFAULTS, {"trusted": "sdkconfig.defaults.production", "open": "sdkconfig.defaults.open",
+                                              "common": "sdkconfig.defaults.common"})
         for name in build_idf.DEFAULTS.values():
             self.assertTrue((Path(release.SOURCE) / "esp32" / name).is_file())
         with patch.object(sys, "stdin", __import__("io").StringIO(json.dumps({"profile": "test"}))):
-            with self.assertRaisesRegex(ValueError, "trusted or open"):
+            with self.assertRaisesRegex(ValueError, "unrecognized release build profile"):
                 build_idf.main()
 
 if __name__ == "__main__": unittest.main()
