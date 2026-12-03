@@ -453,7 +453,7 @@ void app_main(void)
     ESP_ERROR_CHECK(mbedtls_platform_set_calloc_free(tls_calloc, heap_caps_free));
 #endif
     journal_start();
-    esp_err_t err = nvs_flash_init();
+    esp_err_t err = nvf_update_init_default_nvs();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
 #if CONFIG_NVF_BOARD_GNSS_COLOR
         // The default NVS partition also holds the last adopted board

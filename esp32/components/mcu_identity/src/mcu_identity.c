@@ -300,7 +300,7 @@ esp_err_t nvf_mcu_identity_start(void)
 {
     if (!lock && !(lock = xSemaphoreCreateMutex())) return ESP_ERR_NO_MEM;
     esp_err_t err = nvs_open_from_partition(PARTITION, NAMESPACE, NVS_READWRITE, &storage);
-#if !CONFIG_NVS_ENCRYPTION
+#if !CONFIG_NVS_ENCRYPTION && !CONFIG_NVF_UPDATE_PROFILE_COMMON
     // Without the updater nothing else initialises this partition. An encrypted partition
     // is only ever opened by the updater's secure initialisation, never as plaintext here.
     if (err == ESP_ERR_NVS_PART_NOT_FOUND && nvs_flash_init_partition(PARTITION) == ESP_OK)
@@ -544,6 +544,11 @@ static const char *keygen_commit(void *context)
 esp_err_t nvf_mcu_identity_provision(const char **reason)
 {
     *reason = NULL;
+#if CONFIG_NVF_UPDATE_PROFILE_COMMON
+    if(!esp_secure_boot_enabled() || esp_get_flash_encryption_mode()!=ESP_FLASH_ENC_MODE_RELEASE) {
+        *reason="commission the locked bootloader before generating a hardware key"; return ESP_ERR_NOT_SUPPORTED;
+    }
+#endif
     if (!lock || !storage_ready) { *reason = "hardware trust storage is unavailable"; return ESP_ERR_INVALID_STATE; }
     keygen_job_t job = { .data = context_alloc(), .der = malloc(NVF_MCU_KEY_DER_MAX), .burned = -1, .result = ESP_FAIL };
     const char *why;
@@ -576,6 +581,11 @@ esp_err_t nvf_mcu_identity_provision(const char **reason)
 // signature verifies now, or nothing is sealed.
 esp_err_t nvf_mcu_identity_seal(const char **reason)
 {
+#if CONFIG_NVF_UPDATE_PROFILE_COMMON
+    if(!esp_secure_boot_enabled() || esp_get_flash_encryption_mode()!=ESP_FLASH_ENC_MODE_RELEASE) {
+        *reason="commission the locked bootloader before sealing a hardware key"; return ESP_ERR_NOT_SUPPORTED;
+    }
+#endif
     *reason = NULL;
     if (!lock || !storage_ready) { *reason = "hardware trust storage is unavailable"; return ESP_ERR_INVALID_STATE; }
     xSemaphoreTake(lock, portMAX_DELAY);

@@ -19,6 +19,7 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--profile", required=True, choices=("trusted", "open", "test"))
+    parser.add_argument("--named", action="store_true", help="use this profile's own C symbol")
     args = parser.parse_args()
     data = args.root.read_bytes()
     if not 0 < len(data) <= 8192:
@@ -29,8 +30,9 @@ def main():
     if b"PRIVATE KEY" in data or any("private" in key.get("keyval", {}) for key in root["signed"]["keys"].values()):
         raise ValueError("private material must never be embedded")
     # Byte literals avoid interpreting JSON escapes as C escapes.
-    args.output.write_text("#include <stddef.h>\nconst char nvf_update_root[] = {" +
-        ",".join(str(byte) for byte in data) + ",0};\nconst size_t nvf_update_root_length = sizeof nvf_update_root - 1;\n")
+    symbol = "nvf_update_root" + ("_" + args.profile if args.named else "")
+    args.output.write_text(f"#include <stddef.h>\nconst char {symbol}[] = {{" +
+        ",".join(str(byte) for byte in data) + f",0}};\nconst size_t {symbol}_length = sizeof {symbol} - 1;\n")
 
 
 if __name__ == "__main__":

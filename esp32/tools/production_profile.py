@@ -47,9 +47,19 @@ OPEN_FORBIDDEN = ("CONFIG_NVF_MCU_KEY_UNLOCKED_TEST", "CONFIG_NVF_UPDATE_TEST_KE
     "CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES", "CONFIG_NVS_ENCRYPTION", "CONFIG_EFUSE_VIRTUAL")
 # The trusted track ships only the locked production security baseline above.
 PROFILES = {"trusted": (REQUIRED, FORBIDDEN), "open": (OPEN_REQUIRED, OPEN_FORBIDDEN)}
+COMMON_REQUIRED = {k: v for k, v in OPEN_REQUIRED.items() if k != "CONFIG_NVF_UPDATE_PROFILE_OPEN"}
+COMMON_REQUIRED.update({k: "y" for k in (
+    "CONFIG_NVF_UPDATE_PROFILE_COMMON", "CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT",
+    "CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT", "CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME",
+    "CONFIG_MBEDTLS_SSL_KEYING_MATERIAL_EXPORT", "CONFIG_NVF_BOARD_GNSS_COLOR_UNIVERSAL")})
+COMMON_FORBIDDEN = tuple(k for k in OPEN_FORBIDDEN if k != "CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT") + (
+    "CONFIG_NVF_UPDATE_PROFILE_OPEN", "CONFIG_SECURE_BOOT_ALLOW_SHORT_APP_PARTITION",
+    "CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK", "CONFIG_SECURE_SIGNED_ON_BOOT_NO_SECURE_BOOT")
+PROFILES["common"] = (COMMON_REQUIRED, COMMON_FORBIDDEN)
 # The defaults file each profile is built from (esp32/), checked against the generated
 # configuration by check_defaults.
 PROFILE_DEFAULTS = {"trusted": "sdkconfig.defaults.production", "open": "sdkconfig.defaults.open"}
+PROFILE_DEFAULTS["common"] = "sdkconfig.defaults.common"
 SYMBOL_TYPES = ("bool", "int", "hex", "string")
 
 def settings(path):

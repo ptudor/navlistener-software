@@ -428,6 +428,15 @@ menu "navfeeder-esp"
                 can already reflash it over USB. Refuses to run on a chip with
                 Secure Boot or flash encryption enabled.
 
+        config NVF_UPDATE_PROFILE_COMMON
+            bool "Common signed field application (hardware-selected repository)"
+            depends on !SECURE_BOOT && !SECURE_FLASH_ENC_ENABLED
+            help
+                Use one externally signed application on commissioned Open and
+                Trusted boards. The physical security state selects the
+                repository and storage protection. Bootloaders are provisioned
+                separately and are never included in a field update.
+
         config NVF_UPDATE_TEST_KEYS
             bool "Test (explicitly supplied throwaway trust, bench only)"
             depends on !SECURE_BOOT

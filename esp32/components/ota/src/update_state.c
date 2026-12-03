@@ -71,6 +71,11 @@ const char *nvf_update_error_name(unsigned error) {
 unsigned nvf_update_initial_mode(unsigned profile,bool hardware_known) {
     return hardware_known && (profile==UP_PROFILE_OPEN || profile==UP_PROFILE_TRUSTED) ? UP_INSTALL : UP_MANUAL;
 }
+unsigned nvf_update_chip_profile(bool secure_boot,bool flash_encrypted,bool release_encryption) {
+    if(secure_boot && flash_encrypted && release_encryption)return UP_PROFILE_TRUSTED;
+    if(!secure_boot && !flash_encrypted && !release_encryption)return UP_PROFILE_OPEN;
+    return 0;
+}
 nvf_update_notice_t nvf_update_notice_for(nvf_update_notice_t old,uint64_t release,unsigned channel,uint64_t now) {
     if(release && old.release!=release) {
         uint64_t due=now+(channel==2?300:3600);

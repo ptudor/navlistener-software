@@ -44,25 +44,44 @@
 #ifndef NVF_BUILD_NUMBER
 #define NVF_BUILD_NUMBER 1
 #endif
+static const char *TAG="update";
+#if CONFIG_NVF_UPDATE_PROFILE_COMMON
+extern const char nvf_update_root_open[], nvf_update_root_trusted[];
+extern const size_t nvf_update_root_open_length, nvf_update_root_trusted_length;
+static unsigned chip_profile(void) {
+    return nvf_update_chip_profile(esp_secure_boot_enabled(),esp_flash_encryption_enabled(),
+                                   esp_get_flash_encryption_mode()==ESP_FLASH_ENC_MODE_RELEASE);
+}
+#else
 extern const char nvf_update_root[];
 extern const size_t nvf_update_root_length;
-static const char *TAG="update";
-// The profile and its origin path are fixed together at build time. Each track
-// is a separate repository with its own root, and neither path is a runtime
-// setting, so a build only ever asks for metadata its root can authorize. No
-// shipped tool publishes below the test path; a bench build polls no track.
-#if CONFIG_NVF_UPDATE_TEST_KEYS
-#define NVF_UPDATE_PROFILE UP_PROFILE_TEST
-#define NVF_UPDATE_TRACK "test"
-#elif CONFIG_NVF_UPDATE_PROFILE_OPEN
-#define NVF_UPDATE_PROFILE UP_PROFILE_OPEN
-#define NVF_UPDATE_TRACK "open"
-#else
-#define NVF_UPDATE_PROFILE UP_PROFILE_TRUSTED
-#define NVF_UPDATE_TRACK "trusted"
 #endif
+unsigned nvf_update_profile(void) {
+#if CONFIG_NVF_UPDATE_PROFILE_COMMON
+    return chip_profile();
+#elif CONFIG_NVF_UPDATE_TEST_KEYS
+    return UP_PROFILE_TEST;
+#elif CONFIG_NVF_UPDATE_PROFILE_OPEN
+    return UP_PROFILE_OPEN;
+#else
+    return UP_PROFILE_TRUSTED;
+#endif
+}
+
+#if CONFIG_NVF_UPDATE_PROFILE_COMMON || CONFIG_NVS_ENCRYPTION
+static esp_err_t init_encrypted_store(const char *label) {
+    const esp_partition_t *keys=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS,NULL);
+    if(!keys || !keys->encrypted)return ESP_ERR_INVALID_STATE;
+    nvs_sec_cfg_t cfg;
+    esp_err_t err=nvs_flash_read_security_cfg(keys,&cfg);
+    if(err==ESP_OK)err=nvs_flash_secure_init_partition(label,&cfg);
+    memset(&cfg,0,sizeof cfg);
+    return err;
+}
+#endif
+
 static const char *const public_hosts[]={"firmware.intsat.net","firmware.intsat.space"};
-#define REPO_URL "https://%s/firmware/" NVF_UPDATE_TRACK "/v1/"
+#define REPO_URL "https://%s/firmware/%s/v1/"
 typedef struct {
     uint32_t magic,version;
     nvf_update_status_t status;
@@ -162,7 +181,7 @@ static esp_err_t response_header(esp_http_client_event_t *event) {
 }
 static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t *length) {
     (void)context;
-    char url[384];if(snprintf(url,sizeof url,REPO_URL "%s",checked_host,path)>=(int)sizeof url)return UP_META_INVALID;
+    char url[384];if(snprintf(url,sizeof url,REPO_URL "%s",checked_host,nvf_update_profile_name(hooks.device.profile),path)>=(int)sizeof url)return UP_META_INVALID;
     bool encoded=false;
     esp_http_client_config_t cfg={.event_handler=response_header,.user_data=&encoded,.url=url,.crt_bundle_attach=esp_crt_bundle_attach,.transport_type=HTTP_TRANSPORT_OVER_SSL,
         .disable_auto_redirect=true,.timeout_ms=10000,.buffer_size=2048};
@@ -311,7 +330,7 @@ static bool stage(uint64_t sequence) {
     if(!release->sequence || release->sequence<=record.status.running || (sequence && sequence!=release->sequence)){failure(UP_INELIGIBLE,false);return false;}
     nvf_ota_request_t request;char hex[65];nvf_ota_hex(release->hash,32,hex);
     const char *name=strrchr(release->artifact,'/');if(!name){failure(UP_META_INVALID,false);return false;}
-    int n=snprintf(request.url,sizeof request.url,REPO_URL "targets/%.*s/%s.%s",checked_host,(int)(name-release->artifact),release->artifact,hex,name+1);
+    int n=snprintf(request.url,sizeof request.url,REPO_URL "targets/%.*s/%s.%s",checked_host,nvf_update_profile_name(hooks.device.profile),(int)(name-release->artifact),release->artifact,hex,name+1);
     if(n<0 || n>=(int)sizeof request.url){failure(UP_META_INVALID,false);return false;}
     memcpy(request.hash,release->hash,32);record.status.state=UP_DOWNLOADING;record.status.received=0;
     if(!persist())return false;
@@ -458,7 +477,7 @@ static void worker(void *unused) {
     }
 }
 esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
-    hooks=*config;hooks.device.profile=NVF_UPDATE_PROFILE;hooks.device.board_family=nvf_board_device_family();
+    hooks=*config;hooks.device.profile=nvf_update_profile();hooks.device.board_family=nvf_board_device_family();
     view_lock=xSemaphoreCreateMutex();if(!view_lock)return ESP_ERR_NO_MEM;
     record.magic=0x3150554e;record.version=1;record.status.mode=UP_MANUAL;record.status.running=NVF_BUILD_NUMBER;
     const esp_partition_t *partition=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_NVS,"update_meta");
@@ -469,11 +488,12 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     if(esp_get_flash_encryption_mode()==ESP_FLASH_ENC_MODE_RELEASE)security|=2;
     esp_err_t err=ESP_ERR_NOT_FOUND;
     if(layout) {
-#if CONFIG_NVS_ENCRYPTION
-        const esp_partition_t *keys=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS,NULL);
-        nvs_sec_cfg_t cfg;
-        err=keys?nvs_flash_read_security_cfg(keys,&cfg):ESP_ERR_NOT_FOUND;
-        if(err==ESP_OK){security|=4;err=nvs_flash_secure_init_partition("update_meta",&cfg);if(err==ESP_OK)security|=8;memset(&cfg,0,sizeof cfg);}
+#if CONFIG_NVF_UPDATE_PROFILE_COMMON
+        if(hooks.device.profile==UP_PROFILE_TRUSTED) {
+            err=init_encrypted_store("update_meta");if(err==ESP_OK)security|=12;
+        } else if(hooks.device.profile==UP_PROFILE_OPEN)err=nvs_flash_init_partition("update_meta");
+#elif CONFIG_NVS_ENCRYPTION
+        err=init_encrypted_store("update_meta");if(err==ESP_OK)security|=12;
 #else
         err=nvs_flash_init_partition("update_meta");
 #endif
@@ -486,7 +506,7 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     if(err==ESP_OK && size==sizeof record && saved->magic==record.magic && saved->version==1 &&
        saved->crc==esp_rom_crc32_le(0,(uint8_t*)saved,offsetof(update_record,crc)) && saved->status.mode>=UP_MANUAL && saved->status.mode<=UP_INSTALL && saved->status.channel<3 && saved->status.state<=UP_FAILED && saved->trust.root_length<=NVF_TUF_ROOT_CAP &&
        saved->status.available.length<=0x400000 && saved->status.staged.length<=0x400000)record=*saved;
-    else if(err==ESP_ERR_NVS_NOT_FOUND)record.status.mode=nvf_update_initial_mode(NVF_UPDATE_PROFILE,hooks.device.hardware_known);
+    else if(err==ESP_ERR_NVS_NOT_FOUND)record.status.mode=nvf_update_initial_mode(hooks.device.profile,hooks.device.hardware_known);
     else {free(saved);storage_ready=false;record.status.error=UP_STORAGE;publish();return ESP_ERR_INVALID_STATE;}
     free(saved);record.status.security=security;record.status.layout=hooks.device.layout;record.status.running=NVF_BUILD_NUMBER;
     size=sizeof notice;
@@ -497,10 +517,16 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     // The trusted track requires the complete security profile. Open and test
     // builds run only on an unfused chip, so neither can follow its track from
     // locked hardware. A trusted build on an unfused board stays service-only.
-    bool unlocked_profile=NVF_UPDATE_PROFILE!=UP_PROFILE_TRUSTED;
+    bool unlocked_profile=hooks.device.profile!=UP_PROFILE_TRUSTED;
     if((!unlocked_profile && security!=31) || (unlocked_profile && (security&3))){record.status.error=UP_TRUST_UNCONFIGURED;record.status.mode=UP_MANUAL;publish();return ESP_ERR_NOT_SUPPORTED;}
     if(!record.trust.root_length) {
-        int result=nvf_tuf_initialize(&record.trust,nvf_update_root,nvf_update_root_length,NVF_UPDATE_PROFILE,&io);
+        #if CONFIG_NVF_UPDATE_PROFILE_COMMON
+        const char *root=unlocked_profile?nvf_update_root_open:nvf_update_root_trusted;
+        size_t length=unlocked_profile?nvf_update_root_open_length:nvf_update_root_trusted_length;
+#else
+        const char *root=nvf_update_root;size_t length=nvf_update_root_length;
+#endif
+        int result=nvf_tuf_initialize(&record.trust,root,length,hooks.device.profile,&io);
         if(result){record.status.error=result;publish();return ESP_ERR_INVALID_STATE;}
     }
     const esp_partition_t *running=esp_ota_get_running_partition();
@@ -524,7 +550,7 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
 }
 bool nvf_update_boot_ready(void) {
     // A trusted update must not confirm when its transactional state is unreadable.
-    if(NVF_UPDATE_PROFILE!=UP_PROFILE_TRUSTED || esp_secure_boot_enabled())return storage_ready && jobs && record.status.error!=UP_STORAGE;
+    if(hooks.device.profile!=UP_PROFILE_TRUSTED || esp_secure_boot_enabled())return storage_ready && jobs && record.status.error!=UP_STORAGE;
     return true;
 }
 void nvf_update_confirmed(void){atomic_store(&confirmed,true);}
@@ -573,8 +599,7 @@ void nvf_update_control(const uint8_t *bytes,size_t length) {
     }
     xSemaphoreGive(view_lock);
 }
-bool nvf_update_wire(uint8_t out[140]){if(!view_lock)return false;nvf_update_status_t s;nvf_update_status(&s);nvf_update_encode_status(&s,NVF_UPDATE_PROFILE,out);return true;}
-unsigned nvf_update_profile(void){return NVF_UPDATE_PROFILE;}
+bool nvf_update_wire(uint8_t out[140]){if(!view_lock)return false;nvf_update_status_t s;nvf_update_status(&s);nvf_update_encode_status(&s,hooks.device.profile,out);return true;}
 bool nvf_update_busy(void){return atomic_load(&busy) || (jobs && uxQueueMessagesWaiting(jobs)>0);}
 bool nvf_update_claim(void){bool expected=false;return atomic_compare_exchange_strong(&busy,&expected,true);}
 void nvf_update_release(void){atomic_store(&busy,false);}
@@ -601,3 +626,18 @@ void nvf_update_release(void){}
 bool nvf_update_discard_result(uint32_t *c,unsigned t){(void)c;(void)t;return false;}
 void nvf_update_discard_response(bool s){(void)s;}
 #endif
+
+// Field applications use the NVS keys created by attended Trusted commissioning.
+// An incomplete lock or unreadable key partition must never open plaintext NVS.
+#include "nvs_flash.h"
+esp_err_t nvf_update_init_default_nvs(void) {
+#if CONFIG_NVF_UPDATE_PROFILE_COMMON && CONFIG_NVF_OTA
+    switch(chip_profile()) {
+    case UP_PROFILE_OPEN:return nvs_flash_init_partition("nvs");
+    case UP_PROFILE_TRUSTED:return init_encrypted_store("nvs");
+    default:return ESP_ERR_INVALID_STATE;
+    }
+#else
+    return nvs_flash_init();
+#endif
+}

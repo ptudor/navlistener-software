@@ -36,7 +36,7 @@ def license_inventory(source, idf, project):
 
 # The track selects its sdkconfig profile; nothing else differs between builds.
 # The trusted track ships the locked production security baseline.
-DEFAULTS = {"trusted": "sdkconfig.defaults.production", "open": "sdkconfig.defaults.open"}
+DEFAULTS = {"trusted": "sdkconfig.defaults.production", "open": "sdkconfig.defaults.open", "common": "sdkconfig.defaults.common"}
 
 # The one file ESP-IDF may regenerate inside the isolated checkout.
 REGENERATED = "esp32/dependencies.lock"
@@ -59,7 +59,7 @@ def main():
     request = json.load(sys.stdin)
     profile = request["profile"]
     if profile not in DEFAULTS:
-        raise ValueError("release builds require the trusted or open profile")
+        raise ValueError("unrecognized release build profile")
     source, build = Path(request["source"]).resolve(strict=True), Path(request["build"]).resolve()
     idf = Path(os.environ["IDF_PATH"]).resolve(strict=True)
     python = Path(os.environ["IDF_PYTHON_ENV_PATH"]) / "bin/python"
@@ -74,9 +74,17 @@ def main():
     debug_flags = shlex.quote(f"-fdebug-prefix-map={build}=/IDF_BUILD")
     path_flags = [argument for language in ("C", "CXX", "ASM")
                   for argument in ("-D", f"CMAKE_{language}_FLAGS={debug_flags}")]
+    if profile == "common":
+        roots = request["roots"]
+        if set(roots) != {"open", "trusted"}:
+            raise ValueError("a common field application requires both bootstrap roots")
+        root_args = [arg for track in ("open", "trusted") for arg in
+                     ("-D", f"NVF_TUF_{track.upper()}_ROOT_FILE={roots[track]}")]
+    else:
+        root_args = ["-D", f"NVF_TUF_ROOT_FILE={request['root']}"]
     run([str(python), str(idf / "tools/idf.py"), "-B", str(build), "-D", f"SDKCONFIG={build}/sdkconfig",
         "-D", f"SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;{DEFAULTS[profile]}",
-        "-D", "IDF_TARGET=esp32s3", "-D", f"NVF_TUF_ROOT_FILE={request['root']}",
+        "-D", "IDF_TARGET=esp32s3", *root_args,
         "-D", f"NVF_RELEASE_REVISION={request['revision']}", *path_flags, "build"], source / "esp32")
     run([str(python), "tools/production_profile.py", "--profile", profile, str(build / "sdkconfig")], source / "esp32")
     run([str(python), "tools/build_provenance.py", "--build-dir", str(build)], source / "esp32")
@@ -86,6 +94,9 @@ def main():
     check_dirty(source, provenance)
     provenance["source_revision"] = request["revision"]
     provenance["trust_profile"] = profile
+    if profile == "common":
+        provenance["bootstrap_roots_sha256"] = {track: hashlib.sha256(Path(root).read_bytes()).hexdigest()
+                                                for track, root in roots.items()}
     provenance["elf_sha256"] = hashlib.sha256((build / "navfeeder-esp.elf").read_bytes()).hexdigest()
     provenance["unsigned_image_sha256"] = hashlib.sha256((build / "navfeeder-esp.bin").read_bytes()).hexdigest()
     (build / "release-provenance.json").write_text(json.dumps(provenance, sort_keys=True, indent=2) + "\n")

@@ -57,6 +57,10 @@ int main(void) {
     assert(nvf_update_initial_mode(UP_PROFILE_TRUSTED,true)==UP_INSTALL);
     assert(nvf_update_initial_mode(UP_PROFILE_TEST,true)==UP_MANUAL);
     assert(nvf_update_initial_mode(UP_PROFILE_OPEN,false)==UP_MANUAL);
+    for(unsigned flags=0;flags<8;flags++) {
+        unsigned wanted=flags==7?UP_PROFILE_TRUSTED:flags==0?UP_PROFILE_OPEN:0;
+        assert(nvf_update_chip_profile(flags&1,flags&2,flags&4)==wanted);
+    }
     nvf_update_notice_t notice=nvf_update_notice_for((nvf_update_notice_t){0},7,0,1000);
     assert(notice.release==7 && notice.install_after==4600);
     assert(nvf_update_notice_for(notice,7,0,4100).install_after==4600);

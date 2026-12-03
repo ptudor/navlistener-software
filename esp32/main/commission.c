@@ -312,7 +312,7 @@ static void rtc_command(char *command)
 usage:
     puts("NVF-RTC-ERROR usage: rtc status | last | record <sequence> | verify <reason> | battery <reason> | gnss <reason> | factory <unix_ms> <uncertainty_ms> <reference_id> <reason>");
 }
-#if CONFIG_NVF_UPDATE_PROFILE_OPEN
+#if CONFIG_NVF_UPDATE_PROFILE_OPEN || CONFIG_NVF_UPDATE_PROFILE_COMMON
 static void update_console(char *command)
 {
     static const char *const modes[] = {"invalid", "manual", "download", "install"};
@@ -351,8 +351,8 @@ static void update_console(char *command)
 
 static void run(char *line)
 {
-#if CONFIG_NVF_UPDATE_PROFILE_OPEN
-    if (!strncmp(line, "update ", 7)) { update_console(line + 7); return; }
+#if CONFIG_NVF_UPDATE_PROFILE_OPEN || CONFIG_NVF_UPDATE_PROFILE_COMMON
+    if (!strncmp(line, "update ", 7) && nvf_update_profile() == UP_PROFILE_OPEN) { update_console(line + 7); return; }
 #endif
     if(!strncmp(line,"rtc ",4)){rtc_command(line+4);return;}
     if(!strncmp(line,"oled ",5)){observer_oled_console(line+5);return;}

@@ -8,6 +8,7 @@ enum { UP_CHECK=1, UP_STAGE=2, UP_APPLY=3, UP_CANCEL=4 };
 // The notice and owner's postponement survive a reboot independently of the v1 trust record.
 typedef struct { uint64_t release, install_after; } nvf_update_notice_t;
 unsigned nvf_update_initial_mode(unsigned profile,bool hardware_known);
+unsigned nvf_update_chip_profile(bool secure_boot,bool flash_encrypted,bool release_encryption);
 nvf_update_notice_t nvf_update_notice_for(nvf_update_notice_t old,uint64_t release,unsigned channel,uint64_t now);
 typedef struct {
     uint8_t action;
