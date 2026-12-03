@@ -60,7 +60,23 @@ cmp "$OPEN_ROOT" "$CANDIDATE/metadata/1.root.json" &&
     --profile=open --family="$BOARD_FAMILY" --revision="$BOARD_REVISION" --now="$(date +%s)"
 ```
 
-**USB baseline.** From `esp32/`, in the pinned ESP-IDF environment, set
+**Offline USB update of a commissioned Open board.** In the pinned ESP-IDF
+environment, use the application SHA-256 from the authorized release manifest,
+the trusted public firmware key, and the unit's ESP32 base MAC from its
+commissioning report. Run from the software repository root.
+
+```sh
+python esp32/tools/usb_update.py --port "$PORT" --mac "$MCU_MAC" \
+  --image "$SIGNED_IMAGE" --sha256 "$RELEASE_SHA256" --public-key "$FIRMWARE_PUBLIC_KEY"
+```
+
+The tool checks the device identity, Open security state and partition table.
+It writes and reads back the inactive application slot before selecting a trial
+boot. A reset during an unconfirmed trial lets the bootloader recover. The
+factory app, credentials and hardware enrollment remain available. Read
+`commission report` and `update status` over USB after the board restarts.
+
+**Initial USB baseline.** From `esp32/`, in the pinned ESP-IDF environment, set
 `OPEN_BUILD` to the saved open baseline build directory and `PORT` to the
 bench board's USB port. On a board already using layout 3, the following
 works with Wi-Fi and Ethernet disconnected. The generated flash arguments
