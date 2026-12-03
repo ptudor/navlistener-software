@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 from datetime import datetime, timedelta, timezone
+import errno
 import fcntl
 import json
 import os
@@ -19,7 +20,7 @@ import tuf.api.exceptions
 from tuf.api.metadata import Metadata, Targets
 from tuf.api.serialization.json import JSONSerializer
 from repository import (Repository, Signers, THRESHOLDS, CHANNELS, RELEASE_PROFILES, OFFLINE_ROLES, RENEWABLE, WARNING_DAYS,
-                        atomic, immutable, encoded, digest, init_test_keys)
+                        atomic, immutable, encoded, digest, init_test_keys, object_path)
 from firmware_signing import board_family, sign_image, verify_image, key_id, keys as firmware_keys
 from publisher import ORIGINS, OriginReader, publish, verify_public
 
@@ -127,7 +128,10 @@ def configuration(path, *, prepare_only=False):
         raise ValueError(f"a {track} release configuration cannot carry another track's approval")
     if config.get(f"{track}_approved") is not True and not (prepare_only and (track == "open" or "common_application" in config)):
         raise ValueError(APPROVALS[track])
-    for name in ("state_dir", "signers", "root"):
+    external_paths = ["state_dir", "signers", "root"]
+    if "build_scratch_dir" in config:
+        external_paths.append("build_scratch_dir")
+    for name in external_paths:
         value = Path(config[name]).expanduser()
         if not value.is_absolute() or value.resolve().is_relative_to(SOURCE):
             raise ValueError(f"{name} must be an explicit external absolute path")
@@ -279,6 +283,55 @@ def verify_inventory(directory, expected):
         if path.is_absolute() or ".." in path.parts or digest((directory / name).read_bytes()) != sha:
             raise ValueError("transaction output differs; never replace an existing release artifact")
 
+def link_immutable(source, destination):
+    """Share an immutable object between local repositories, including on retry."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(source, destination)
+    except FileExistsError:
+        if not destination.samefile(source) and destination.read_bytes() != source.read_bytes():
+            raise ValueError(f"immutable object differs: {destination.name}") from None
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        immutable(destination, source.read_bytes())
+        return
+    descriptor = os.open(destination.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+def stage_objects(base, destination):
+    for source in base.rglob("*"):
+        name = source.relative_to(base).as_posix()
+        if source.is_file() and name != "metadata/timestamp.json":
+            link_immutable(object_path(base, name), object_path(destination, name))
+
+def discard_tree(path):
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+def peer_material(source, repository, index, sequence, name):
+    # The signed inventory also addresses releases that aged out of the current index.
+    keys = [path for path, sha in index.items()
+            if path == f"targets/artifacts/{sha}.{sequence}.{name}.json"]
+    if len(keys) != 1:
+        raise ValueError(f"peer inventory requires one {name} object for this release")
+    key = keys[0]
+    for base in (source / "candidate", repository, *source.parent.glob("*/candidate")):
+        path = object_path(base, key)
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        if digest(data) != index[key]:
+            raise ValueError(f"peer {name} differs from its signed inventory")
+        return data
+    raise ValueError(f"peer {name} missing from the signed repository")
+
 def prepared_predecessor(directory, signers, base_timestamp):
     tx = load_transaction(directory, signers)
     if (tx.get("phase") != "prepared" or str(tx.get("sequence")) != directory.name or
@@ -375,24 +428,27 @@ def adopt_common(number, peer_config, config, signers, bootstrap, transactions, 
         if digest(notes) != origin["notes_sha256"]:
             raise ValueError("peer notes changed")
         immutable(directory / "notes.md", notes)
-        immutable(directory / "signed-image.bin", data)
+        link_immutable(source / "signed-image.bin", directory / "signed-image.bin")
         tx = {k: origin[k] for k in ("sequence", "version", "revision", "notes_sha256", "image_sha256",
                                      "firmware_key_id", "common_application")}
         tx.update(phase="signed", previous_timestamp=None, prepared_from_timestamp=base_timestamp, build={})
         if pending:
             tx["supersedes"] = predecessor
-        for name in ("image", "elf", "licenses", "provenance"):
-            item = origin["build"][name]
-            contents = Path(item["path"]).read_bytes()
-            if digest(contents) != item["sha256"]:
-                raise ValueError("peer build receipt changed")
-            path = directory / "shared-build" / name
-            immutable(path, contents)
-            tx["build"][name] = {"path": str(path), "sha256": item["sha256"]}
-        unsigned = (directory / "shared-build/image").read_bytes()
-        if data[:-4096] != unsigned:
+        unsigned = data[:-4096]
+        if digest(unsigned) != origin["build"]["image"]["sha256"]:
             raise ValueError("shared signed application differs from the canonical build")
-        check_common_build(unsigned, json.loads((directory / "shared-build/provenance").read_bytes()), identity, revision)
+        index_bytes = (source / "inventory.json").read_bytes()
+        if digest(index_bytes) != origin["inventory_sha256"]:
+            raise ValueError("peer inventory differs from its signed transaction")
+        index = json.loads(index_bytes)
+        for name in ("elf", "image"):
+            tx["build"][name] = {"sha256": origin["build"][name]["sha256"]}
+        for name in ("licenses", "provenance"):
+            contents = peer_material(source, Path(peer["state_dir"]) / "repository", index, number, name)
+            path = directory / "build-inputs" / name
+            immutable(path, contents)
+            tx["build"][name] = {"path": str(path), "sha256": digest(contents)}
+        check_common_build(unsigned, json.loads((directory / "build-inputs/provenance").read_bytes()), identity, revision)
         save_transaction(directory, tx, signers)
     finish(directory, tx, config, signers, bootstrap, prepare_only=True)
 
@@ -421,6 +477,65 @@ def report_lifetimes(repository):
         when = "has expired" if remaining < timedelta(0) else f"expires in {remaining.days} days"
         print(f"warning: offline {role} {when}; plan the signing ceremony: {command}", file=sys.stderr)
 
+BUILD_OUTPUTS = {"elf", "image", "licenses", "provenance"}
+
+def read_build_output(output):
+    data = Path(output["path"]).read_bytes()
+    if digest(data) != output["sha256"]:
+        raise ValueError("a completed build output changed")
+    return data
+
+def verify_build_outputs(outputs, required_paths):
+    if set(outputs) != BUILD_OUTPUTS:
+        raise ValueError("build adapter must report the ELF, image, licenses and provenance")
+    for name, output in outputs.items():
+        if not re.fullmatch(r"[0-9a-f]{64}", output["sha256"]):
+            raise ValueError("invalid build output digest")
+        if name in required_paths or "path" in output:
+            read_build_output(output)
+
+def build_pass(directory, tx, config, index):
+    receipt = directory / f"build-{index}.json"
+    required = {"image", "licenses", "provenance"} if index == 1 else set()
+    # A killed process can leave one pass here. The track lock protects its reuse.
+    scratch_root = Path(config.get("build_scratch_dir", directory))
+    owner = digest(os.fsencode(directory.resolve()))[:20]
+    scratch = scratch_root / f"navlisten-build-{owner}-{index}"
+    discard_tree(scratch)
+    if not receipt.exists():
+        scratch.mkdir(mode=0o700, parents=True)
+        try:
+            clone = scratch / "source"
+            subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(SOURCE), str(clone)], check=True)
+            subprocess.run(["git", "checkout", "--quiet", "--detach", tx["revision"]], cwd=clone, check=True)
+            if git("rev-parse", "HEAD", cwd=clone) != tx["revision"]:
+                raise ValueError("isolated build checkout changed")
+            request = {"source": str(clone), "build": str(scratch / "build"), "revision": tx["revision"],
+                       "root": config["root"], "profile": config["track"]}
+            if "common_application" in tx:
+                request.update(profile="common", roots=config["common_application"]["roots"])
+            result = subprocess.run(config["build_command"], cwd=clone, input=encoded(request), stdout=subprocess.PIPE, check=True)
+            if index == 1:
+                # The host tests use the pinned hardware catalogue fetched by IDF.
+                subprocess.run(["make", "-C", "go", "check"], cwd=clone, check=True)
+            paths = json.loads(result.stdout)
+            if set(paths) != BUILD_OUTPUTS:
+                raise ValueError("incomplete build adapter outputs")
+            outputs = {}
+            for name, path in paths.items():
+                data = Path(path).read_bytes()
+                outputs[name] = {"sha256": digest(data)}
+                if name in required:
+                    saved = directory / "build-inputs" / name
+                    atomic(saved, data, private=True)
+                    outputs[name]["path"] = str(saved)
+            atomic(receipt, encoded(outputs), private=True)
+        finally:
+            discard_tree(scratch)
+    outputs = json.loads(receipt.read_bytes())
+    verify_build_outputs(outputs, required)
+    return outputs
+
 def release_build(directory, tx, config, signers):
     image_signers = signers.config
     if "common_application" in tx:
@@ -428,38 +543,12 @@ def release_build(directory, tx, config, signers):
         if tx["common_application"] != identity:
             raise ValueError("common application roots or active image key changed after reservation")
     if tx["phase"] == "reserved":
-        outputs = []
-        for index in (1, 2):
-            clone = directory / f"source-{index}"
-            receipt = directory / f"build-{index}.json"
-            if not receipt.exists():
-                if not clone.exists():
-                    subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(SOURCE), str(clone)], check=True)
-                    subprocess.run(["git", "checkout", "--quiet", "--detach", tx["revision"]], cwd=clone, check=True)
-                if git("rev-parse", "HEAD", cwd=clone) != tx["revision"]:
-                    raise ValueError("isolated build checkout changed")
-                request = {"source": str(clone), "build": str(directory / f"build-{index}"), "revision": tx["revision"], "root": config["root"], "profile": config["track"]}
-                if "common_application" in tx:
-                    request.update(profile="common", roots=config["common_application"]["roots"])
-                result = subprocess.run(config["build_command"], cwd=clone, input=encoded(request), stdout=subprocess.PIPE, check=True)
-                if index == 1:
-                    # Firmware host tests use the pinned hardware catalogue fetched by IDF.
-                    subprocess.run(["make", "-C", "go", "check"], cwd=clone, check=True)
-                paths = json.loads(result.stdout)
-                values = {name: {"path": path, "sha256": digest(Path(path).read_bytes())} for name, path in paths.items()}
-                atomic(receipt, encoded(values), private=True)
-            values = json.loads(receipt.read_bytes())
-            for value in values.values():
-                if digest(Path(value["path"]).read_bytes()) != value["sha256"]:
-                    raise ValueError("a completed build output changed")
-            outputs.append(values)
+        outputs = [build_pass(directory, tx, config, index) for index in (1, 2)]
         if any(outputs[0][name]["sha256"] != outputs[1][name]["sha256"] for name in ("elf", "image")):
             raise ValueError("independent release ELFs and padded images must match byte-for-byte")
         tx["build"] = outputs[0]; tx["phase"] = "built"; save_transaction(directory, tx, signers)
     if tx["phase"] == "built":
-        for output in tx["build"].values():
-            if digest(Path(output["path"]).read_bytes()) != output["sha256"]:
-                raise ValueError("recorded build changed")
+        verify_build_outputs(tx["build"], {"image", "licenses", "provenance"})
         unsigned = Path(tx["build"]["image"]["path"]).read_bytes()
         if image_identity(unsigned)!=(tx["sequence"],tx["revision"][:7],False):
             raise ValueError("compiled image identity differs from the reserved release commit")
@@ -495,8 +584,8 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
                 base = prepared_predecessor(directory.parent / str(tx["supersedes"]), signers,
                                             tx["prepared_from_timestamp"])
             staging = directory / "candidate-base"
-            # A retry after an interrupted copy reconciles files against the same signed base.
-            shutil.copytree(base, staging, dirs_exist_ok=True)
+            stage_objects(base, staging)
+            atomic(staging / "metadata/timestamp.json", (base / "metadata/timestamp.json").read_bytes())
             if inventory(staging) != inventory(base):
                 raise ValueError("candidate base copy differs")
             staging.rename(candidate)
@@ -506,15 +595,18 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             notes = (directory / "notes.md").read_bytes()
             if digest(notes) != tx["notes_sha256"]:
                 raise ValueError("release notes changed after number reservation")
-            licenses = json.loads(Path(tx["build"]["licenses"]["path"]).read_bytes())
+            licenses = json.loads(read_build_output(tx["build"]["licenses"]))
+            provenance = read_build_output(tx["build"]["provenance"])
             signed = (directory / "signed-image.bin").read_bytes()
             repository.add_release(sequence=tx["sequence"], version=tx["version"], revision=tx["revision"], image=signed,
-                board_family=board_family(signed), boot_key_id=tx["firmware_key_id"], provenance=Path(tx["build"]["provenance"]["path"]).read_bytes(), licenses=encoded(licenses),
+                board_family=board_family(signed), boot_key_id=tx["firmware_key_id"], provenance=provenance, licenses=encoded(licenses),
                 notes=notes, layout=3, hardware_min=config.get("hardware_min", 1), hardware_max=config.get("hardware_max", 1))
             import base64
             immutable(bundle_path, encoded({path: base64.b64encode(data).decode() for path, data in repository.files.items()}))
         import base64
         bundle = {path: base64.b64decode(value, validate=True) for path, value in json.loads(bundle_path.read_bytes()).items()}
+        artifact = f"targets/artifacts/{tx['image_sha256']}.{tx['sequence']}.navfeeder-esp.bin"
+        link_immutable(directory / "signed-image.bin", object_path(candidate, artifact))
         repository = Repository(candidate, signers); repository.files = bundle; repository.publish_local()
         checked = validate_repository(repository, bootstrap)
         manifest = json.loads(checked.target_bytes("releases", f"releases/{tx['sequence']}.json"))
@@ -526,6 +618,7 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
         if digest(index_bytes) != tx["inventory_sha256"]:
             raise ValueError("transaction inventory signature differs")
         index = json.loads(index_bytes); verify_inventory(candidate, index)
+        discard_preparation(directory, tx)
         if prepare_only:
             print(f"Signed release {tx['sequence']} prepared at {candidate}")
             return
@@ -563,17 +656,22 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
         publish(config["publish_command"], config["track"], files, tx["previous_timestamp"], bootstrap, targets, committed, read=config["read_origin"])
         # Bring the local cache to the verified public commit without changing
         # or deleting historical immutable objects.
-        for name, data in files.items():
-            dest = Path(config["state_dir"]) / "repository" / name
-            atomic(dest, data) if name == "metadata/timestamp.json" else immutable(dest, data)
+        cache = Path(config["state_dir"]) / "repository"
+        for name in index:
+            if name != "metadata/timestamp.json":
+                link_immutable(object_path(candidate, name), object_path(cache, name))
+        atomic(cache / "metadata/timestamp.json", files["metadata/timestamp.json"])
         tx["phase"] = "complete"; save_transaction(directory, tx, signers)
+    if tx["phase"] == "complete":
+        discard_preparation(directory, tx)
+        discard_tree(candidate)
     print(f"Transaction {directory.name}: {tx['phase']}")
     if "sequence" in tx:
         print(f"Release {tx['sequence']} is selected for 100% of Lab on the {config['track']} track. Inspect device status before promotion.")
         print(f"make release-promote RELEASE={tx['sequence']} CHANNEL=canary PERCENT=1")
         print(f"make release-withdraw RELEASE={tx['sequence']} CHANNEL=lab")
     if tx["phase"] == "complete" and tx.get("action") in RENEWALS:
-        published = Repository(candidate, signers); published.load(bootstrap, renewing=True)
+        published = Repository(Path(config["state_dir"]) / "repository", signers); published.load(bootstrap, renewing=True)
         if tx["action"] == "renew-offline":
             print(f"Renewed offline {', '.join(tx['roles'])} on the {config['track']} track.")
         elif tx.get("new_signers"):
@@ -583,18 +681,25 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             print(f"Root version {published.versions['root']} renews the current keys on the {config['track']} track.")
         report_lifetimes(published)
 
+def discard_preparation(directory, tx):
+    (directory / "candidate-bundle.json").unlink(missing_ok=True)
+    for name in ("build-inputs", "source-1", "source-2", "build-1", "build-2", "shared-build"):
+        discard_tree(directory / name)
+    if "supersedes" in tx:
+        # The verified successor already contains the predecessor's immutable objects.
+        discard_tree(directory.parent / str(int(tx["supersedes"])) / "candidate")
+
 def freeze_candidate(directory, tx, signers):
     data = encoded(inventory(directory / "candidate")); immutable(directory / "inventory.json", data)
     tx["inventory_sha256"] = digest(data); tx["phase"] = "prepared"; save_transaction(directory, tx, signers)
+    discard_preparation(directory, tx)
 
 def prepare_metadata(directory,tx,config,signers,bootstrap):
     import base64
     candidate=directory/"candidate"
     base=Path(config["state_dir"])/"repository"
     # Repeating an interrupted copy is safe: immutable objects must match.
-    for path in sorted(base.rglob("*")):
-        if path.is_file() and path.relative_to(base).as_posix()!="metadata/timestamp.json":
-            immutable(candidate/path.relative_to(base),path.read_bytes())
+    stage_objects(base, candidate)
     bundle_path=directory/"candidate-bundle.json"
     renewing=tx["action"] in RENEWALS
     if not bundle_path.exists():
@@ -710,7 +815,7 @@ def main():
         if predecessor is not None and not prepare_only:
             raise ValueError("superseding an unpublished candidate requires --prepare-only")
         if args.command == "resume":
-            if args.release in superseded and not prepare_only:
+            if args.release in superseded and (not prepare_only or not (state / "transactions" / args.release / "candidate").is_dir()):
                 raise ValueError("this local candidate was superseded; resume its successor to publish")
             if not args.release or any(c not in "0123456789metadata-" for c in args.release): raise ValueError("invalid transaction name")
             directory = state / "transactions" / args.release; tx = load_transaction(directory, signers)

@@ -322,8 +322,14 @@ make release NOTES=RELEASE-NOTES.md
 ```
 
 `make release` reserves and commits `BUILD_NUMBER` and requires matching ELF
-and application bytes from two isolated builds of that commit. For a common
-field release, both software remotes use one annotated tag, `firmware-N`.
+and application bytes from two isolated builds of that commit. Each pass
+discards its source checkout, compiler objects and ELF after recording their
+verification results. The first pass keeps the unsigned image, licenses and
+provenance until the signed repository is ready. To put compiler work on
+another disk, set `build_scratch_dir` in the release configuration to an
+absolute directory on a filesystem that supports Unix permissions.
+
+Both software remotes use one annotated tag, `firmware-N`, for a common field release.
 It points to the reserved commit and records the SHA-256 of the signed image.
 Open and Trusted use those same bytes. Each track separately signs its
 metadata and selects its own rollout channel. Publishing a track starts its
@@ -370,7 +376,11 @@ Resume the transaction, or publish a higher-version correction. Withdrawal
 prevents another install; it does not remotely downgrade running firmware.
 The bounded release index retains channel-selected releases and recent releases;
 older unselected entries leave the index when it would exceed 32 targets.
-Their immutable files remain on disk for audit and retention.
+The published repository retains their immutable files. The release tool
+removes a candidate's working directory after verified publication or once a
+verified successor contains its objects. Transaction signatures, build hashes
+and inventories remain available. The USB installer's signed image shares the
+repository file on the same filesystem.
 
 Renew online metadata regularly: timestamp expires after 14 days, the other
 online roles after 45 days, and nothing runs `release-refresh-online` for you.

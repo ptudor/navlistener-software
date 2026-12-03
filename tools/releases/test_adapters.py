@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import copy
 from datetime import datetime, timedelta, timezone
@@ -25,6 +26,54 @@ from firmware_signing import board_family, keys, sign_image, verify_image
 from repository import Repository, Signers, digest, encoded, init_test_keys
 
 class BuildAdapterTests(unittest.TestCase):
+    def test_build_pass_discards_work_and_resumes_from_small_receipts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            source, transaction, scratch = base / "project", base / "transaction", base / "scratch"
+            (source / "go").mkdir(parents=True)
+            (source / "go/Makefile").write_text("check:\n\t@true\n")
+            release.git("init", "-q", cwd=source)
+            release.git("add", ".", cwd=source)
+            release.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "Fixture", cwd=source)
+            tx = {"revision": release.git("rev-parse", "HEAD", cwd=source), "phase": "reserved"}
+            adapter = base / "build.py"
+            adapter.write_text(
+                "from pathlib import Path\nimport json,sys\n"
+                "request=json.load(sys.stdin)\nbuild=Path(request['build'])\nbuild.mkdir()\n"
+                "(build/'intermediate.o').write_bytes(b'compiler work')\n"
+                "with Path(sys.argv[1]).open('a') as log: print(build,file=log)\n"
+                "if Path(sys.argv[2]).exists(): sys.exit(1)\n"
+                "outputs={name:str(build/name) for name in ('elf','image','licenses','provenance')}\n"
+                "for name,path in outputs.items(): Path(path).write_text(name)\n"
+                "print(json.dumps(outputs))\n")
+            calls, fail = base / "calls", base / "fail"
+            config = {"track": "open", "root": "fixture", "build_scratch_dir": str(scratch),
+                      "build_command": [sys.executable, str(adapter), str(calls), str(fail)]}
+            with patch.object(release, "SOURCE", source):
+                first = release.build_pass(transaction, tx, config, 1)
+                self.assertEqual(list(scratch.iterdir()), [])
+                self.assertEqual(set(p.name for p in (transaction / "build-inputs").iterdir()),
+                                 {"image", "licenses", "provenance"})
+                self.assertEqual(first["elf"], {"sha256": digest(b"elf")})
+                fail.touch()
+                with self.assertRaises(subprocess.CalledProcessError):
+                    release.build_pass(transaction, tx, config, 2)
+                self.assertEqual(list(scratch.iterdir()), [])
+                self.assertFalse((transaction / "build-2.json").exists())
+                self.assertEqual(release.build_pass(transaction, tx, config, 1), first)
+                fail.unlink()
+                second = release.build_pass(transaction, tx, config, 2)
+                self.assertEqual(second, {key: {"sha256": item["sha256"]} for key, item in first.items()})
+                paths = calls.read_text().splitlines()
+                self.assertEqual(len(paths), 3)
+                self.assertNotEqual(paths[0], paths[1])
+                self.assertEqual(paths[1], paths[2])
+                self.assertEqual(list(scratch.iterdir()), [])
+                Path(first["image"]["path"]).write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "output changed"):
+                    release.build_pass(transaction, tx, config, 1)
+
     def test_license_inventory_ignores_synthetic_component_and_keeps_public_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()
@@ -259,10 +308,25 @@ class AdapterTests(unittest.TestCase):
         restored=release.load_transaction(directory,self.signers)
         self.assertEqual(restored["phase"],"preparing")
         release.prepare_metadata(directory,restored,{"state_dir":str(state)},self.signers,bootstrap)
-        self.assertEqual((directory/"candidate-bundle.json").read_bytes(),frozen)
+        self.assertFalse((directory/"candidate-bundle.json").exists())
+        for name, value in json.loads(frozen).items():
+            self.assertEqual((directory/"candidate"/name).read_bytes(), base64.b64decode(value))
         self.assertEqual(release.load_transaction(directory,self.signers)["phase"],"prepared")
         checked=Repository(directory/"candidate",self.signers);checked.load(bootstrap)
         self.assertEqual(checked.channel_value("canary")["percentage"],25)
+        candidate = directory / "candidate"
+        cache = state / "repository"
+        self.assertTrue((candidate / "metadata/1.root.json").samefile(cache / "metadata/1.root.json"))
+        self.assertFalse((candidate / "metadata/timestamp.json").samefile(cache / "metadata/timestamp.json"))
+        self.assertEqual(digest((cache / "metadata/timestamp.json").read_bytes()), tx["previous_timestamp"])
+        config = {"state_dir": str(state), "track": "test", "publish_command": [], "read_origin": None}
+        with patch.object(release, "publish"), contextlib.redirect_stdout(io.StringIO()):
+            release.finish(directory, restored, config, self.signers, bootstrap)
+            self.assertEqual(restored["phase"], "complete")
+            self.assertFalse(candidate.exists())
+            release.finish(directory, restored, config, self.signers, bootstrap)
+        published = release.validate_repository(Repository(cache, self.signers), bootstrap)
+        self.assertEqual(published.channel_value("canary")["percentage"], 25)
 
     def aged_state(self, days):
         """A published test repository bootstrapped the given number of days before the real clock."""
@@ -406,11 +470,13 @@ class AdapterTests(unittest.TestCase):
                       notes_sha256=digest(notes), prepared_from_timestamp=digest((state / "repository/metadata/timestamp.json").read_bytes()),
                       previous_timestamp=None, build={})
             for name, data in {"image": image, "elf": b"test ELF", "provenance": encoded(provenance), "licenses": b"[]"}.items():
-                artifact = directory / name
+                artifact = directory / "build-inputs" / name
+                artifact.parent.mkdir(exist_ok=True)
                 artifact.write_bytes(data)
                 tx["build"][name] = {"path": str(artifact), "sha256": digest(data)}
             with contextlib.redirect_stdout(io.StringIO()), patch.object(release, "publish") as publish:
                 release.finish(directory, tx, opened, open_signers, open_root, prepare_only=True)
+                self.assertFalse((directory / "build-inputs").exists())
                 with self.assertRaisesRegex(ValueError, "both tracks"):
                     release.require_common_peer(tx, opened)
                 with patch.object(release, "git", side_effect=["7", "1.0.0"]), patch.object(release, "sign_image") as signing:
@@ -434,11 +500,11 @@ class AdapterTests(unittest.TestCase):
             successor = state / "transactions/8"
             successor.mkdir()
             (successor / 'notes.md').write_bytes(notes)
-            unsigned = bytearray(Path(tx['build']['image']['path']).read_bytes())
+            unsigned = bytearray(image[:-4096])
             unsigned[48:63] = b'1.0.0+8.def5678'
             revision8 = 'def5678' + '0' * 33
-            build = dict(tx['build'])
-            for name, data in {'image': unsigned, 'provenance': encoded(dict(provenance,
+            build = {}
+            for name, data in {'image': unsigned, 'elf': b'test ELF', 'licenses': b'[]', 'provenance': encoded(dict(provenance,
                     source_revision=revision8, unsigned_image_sha256=digest(unsigned)))}.items():
                 artifact = successor / name
                 artifact.write_bytes(data)
@@ -456,6 +522,8 @@ class AdapterTests(unittest.TestCase):
                 with patch.object(release, 'git', side_effect=['8','1.0.0','']):
                     release.adopt_common(8, open_path, trusted, trusted_signers, bootstrap, {'7': prior})
             release.require_common_peer(next_tx, opened)
+            self.assertFalse((directory / "candidate").exists())
+            self.assertFalse((trusted_state / "transactions/7/candidate").exists())
             next_trusted = Repository(trusted_state / 'transactions/8/candidate', trusted_signers)
             next_trusted.load(bootstrap)
             self.assertEqual(next_trusted.channel_value('lab')['release_sequence'], 8)
@@ -469,6 +537,12 @@ class AdapterTests(unittest.TestCase):
             with patch.object(release, 'git', side_effect=['8','1.0.0','']), self.assertRaisesRegex(ValueError, 'Open predecessor'):
                 release.adopt_common(8, open_path, delayed, trusted_signers, bootstrap, {'7': prior}, supersede=7)
             release.save_transaction(directory, dict(tx, phase='complete'), open_signers)
+            # A later Trusted adoption reads the published objects after Open retires staging.
+            release.stage_objects(successor / "candidate", state / "repository")
+            release.atomic(state / "repository/metadata/timestamp.json",
+                           (successor / "candidate/metadata/timestamp.json").read_bytes())
+            release.save_transaction(successor, dict(next_tx, phase="complete"), open_signers)
+            shutil.rmtree(successor / "candidate")
             with patch.object(release, 'git', side_effect=['8','1.0.0','']), contextlib.redirect_stdout(io.StringIO()):
                 release.adopt_common(8, open_path, delayed, trusted_signers, bootstrap, {'7': prior}, supersede=7)
             self.assertEqual(release.load_transaction(later/'transactions/8', trusted_signers)['supersedes'], 7)
