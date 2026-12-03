@@ -40,7 +40,7 @@ func TestObserversBoardDetailsPrivateOnly(t *testing.T) {
 func TestPublicClientFirmwareUptimeAndVerifiedLock(t *testing.T) {
 	s := testServer(nil)
 	now := time.Now().UTC()
-	s.store.ConfigurePublicStations(map[string]config.PublicStation{"station": {ClientStatus: true}})
+	s.store.ConfigurePublicStations(map[string]config.PublicStation{"station": {ClientStatus: true, ReceiverModel: "Test GNSS", Sensors: true}})
 	ctx := identity.NewPrivateContext("station", identity.CredentialToken)
 	ctx.Publication.AggregateUse, ctx.Publication.StationMetadata = identity.AggregatePublicAttributed, identity.MetadataCoarse
 	ctx.ManufacturerAuthorityID = "manufacturer"
@@ -48,8 +48,23 @@ func TestPublicClientFirmwareUptimeAndVerifiedLock(t *testing.T) {
 	f := &ingest.RawFrame{Source: "station", Session: "boot1", Observer: ctx, Recv: now, HasSeq: true, Seq: 1,
 		Details: &ingest.ObserverDetails{Firmware: "1.0.0+7.abcdef1", UptimeMS: 9001, Update: &ingest.BoardUpdate{Profile: "trusted"}}}
 	s.store.RecordPublicStation(f)
+	public := identity.Audience{Kind: identity.AudiencePublic}
+	rows := s.observers(now, s.store, nil, public)
+	if len(rows) != 1 || rows[0].ID != "station" || rows[0].ReceiverModel != "Test GNSS" ||
+		rows[0].UptimeS == nil || *rows[0].UptimeS != 9 || rows[0].FirmwareVersion != "1.0.0+7" ||
+		rows[0].HardwareTrust != identity.HardwareTrustOpen || rows[0].LastSeen != nil ||
+		rows[0].RF != nil || rows[0].Board != nil || rows[0].SensorReporting || rows[0].LatDeg != nil {
+		t.Fatalf("incorrect status while GNSS is silent: %+v", rows)
+	}
+	if rows := s.observers(now.Add(12*time.Minute), s.store, nil, public); len(rows) != 0 {
+		t.Fatalf("expired client-only row: %+v", rows)
+	}
 	client := func(stamp time.Time) observer {
-		return s.observers(stamp, s.store, []config.Source{{Name: "station"}}, identity.Audience{Kind: identity.AudiencePublic})[0]
+		rows := s.observers(stamp, s.store, []config.Source{{Name: "station"}}, public)
+		if len(rows) != 1 {
+			t.Fatalf("expected one combined client and receiver row, got %+v", rows)
+		}
+		return rows[0]
 	}
 	if o := client(now); o.FirmwareVersion != "1.0.0+7" || o.UptimeS == nil || *o.UptimeS != 9 || o.HardwareTrust != identity.HardwareTrustOpen || o.Board != nil {
 		t.Fatalf("incorrect public status or self-declared trust leaked: %+v", o)

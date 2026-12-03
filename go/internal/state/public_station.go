@@ -65,19 +65,26 @@ func (s *Store) recordClientLocked(f *ingest.RawFrame, trust identity.HardwareTr
 	s.publicStations.clients[f.Source] = last
 }
 
-// PublicClient returns the last reported boot uptime in whole seconds. Offline
-// time never extends an uptime, and an expired sample leaves both fields absent.
-func (s *Store) PublicClient(id string, now time.Time) (string, *uint64, identity.HardwareTrust) {
+type PublicClientStatus struct {
+	Firmware string
+	UptimeS  uint64
+	Trust    identity.HardwareTrust
+}
+
+// PublicClients returns recent board reports admitted for public client status.
+// Uptime is measured on the board and stops advancing when it disconnects.
+func (s *Store) PublicClients(now time.Time) map[string]PublicClientStatus {
 	s.rfMu.Lock()
 	defer s.rfMu.Unlock()
-	last, ok := s.publicStations.clients[id]
-	tier := s.publicStations.metadata[id]
-	if !ok || (tier != identity.MetadataCoarse && tier != identity.MetadataFull) ||
-		last.at.After(now) || now.Sub(last.at) > 11*time.Minute {
-		return "", nil, ""
+	out := make(map[string]PublicClientStatus, len(s.publicStations.clients))
+	for id, last := range s.publicStations.clients {
+		tier := s.publicStations.metadata[id]
+		if s.publicStations.profiles[id].ClientStatus && (tier == identity.MetadataCoarse || tier == identity.MetadataFull) &&
+			!last.at.After(now) && now.Sub(last.at) <= 11*time.Minute {
+			out[id] = PublicClientStatus{Firmware: last.firmware, UptimeS: last.uptimeMS / 1000, Trust: last.trust}
+		}
 	}
-	uptime := last.uptimeMS / 1000
-	return last.firmware, &uptime, last.trust
+	return out
 }
 
 type SensorReading struct {

@@ -290,6 +290,11 @@ evidence. The dashboard displays a filled circle for a verified locked ESP32
 and a hollow circle for a board commissioned as Open. Test or unverified
 sessions show their own text label.
 
+An opted-in client that reports board status while its GNSS receiver is
+silent appears with its configured model, country and current client status.
+GNSS last-seen time and satellite counts come from receiver observations.
+The client-only row expires eleven minutes after its last board report.
+
 The optional `sensors` setting enables `sensor_reporting` on an existing public
 row. Its `sensors` object carries `sample_time` and measured values with sensor
 name, quantity and unit. Pressure is local absolute pressure in hPa. An empty or

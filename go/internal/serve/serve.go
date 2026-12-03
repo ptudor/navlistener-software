@@ -954,16 +954,35 @@ func (s *Server) observers(now time.Time, st *state.Store, sources []config.Sour
 		}
 	}
 	if selected.Kind == identity.AudiencePublic {
+		clients := st.PublicClients(now)
 		for i := range out {
 			o := &out[i]
 			profile, sample := st.PublicStation(o.ID, now)
 			o.ReceiverModel, o.CountryCode = profile.ReceiverModel, profile.CountryCode
 			o.SensorReporting, o.Sensors = profile.Sensors, sample
-			o.FirmwareVersion, o.UptimeS, o.HardwareTrust = st.PublicClient(o.ID, now)
 			if position, ok := st.PublicStationPosition(o.ID); ok {
 				lat, lon := position.LatDeg, position.LonDeg
 				o.LatDeg, o.LonDeg = &lat, &lon
 				o.HeightM, o.PositionPrecDeg = position.HeightM, position.PrecisionDeg
+			}
+		}
+		// A commissioned client may keep sending authenticated board reports while its
+		// GNSS module is silent. Only the opted-in client status and configured
+		// display labels belong on that row until navigation establishes it.
+		var clientOnly []string
+		for id := range clients {
+			if !seen[id] && !audience.IsAnonymousPublicSource(id) {
+				clientOnly = append(clientOnly, id)
+			}
+		}
+		sort.Strings(clientOnly)
+		for _, id := range clientOnly {
+			profile, _ := st.PublicStation(id, now)
+			out = append(out, observer{ID: id, ReceiverModel: profile.ReceiverModel, CountryCode: profile.CountryCode})
+		}
+		for i := range out {
+			if client, ok := clients[out[i].ID]; ok {
+				out[i].FirmwareVersion, out[i].UptimeS, out[i].HardwareTrust = client.Firmware, &client.UptimeS, client.Trust
 			}
 		}
 	}
