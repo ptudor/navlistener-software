@@ -312,8 +312,48 @@ static void rtc_command(char *command)
 usage:
     puts("NVF-RTC-ERROR usage: rtc status | last | record <sequence> | verify <reason> | battery <reason> | gnss <reason> | factory <unix_ms> <uncertainty_ms> <reference_id> <reason>");
 }
+#if CONFIG_NVF_UPDATE_PROFILE_OPEN
+static void update_console(char *command)
+{
+    static const char *const modes[] = {"invalid", "manual", "download", "install"};
+    static const char *const channels[] = {"stable", "canary", "lab"};
+    if (!strcmp(command, "status")) {
+        nvf_update_status_t s;
+        nvf_update_status(&s);
+        printf("NVF-UPDATE-STATUS mode=%s channel=%s running=%" PRIu64 " staged=%" PRIu64 " error=%s\n",
+               s.mode <= UP_INSTALL ? modes[s.mode] : "invalid", s.channel < 3 ? channels[s.channel] : "invalid",
+               s.running, s.staged.sequence, nvf_update_error_name(s.error));
+        return;
+    }
+    if (!strcmp(command, "check")) {
+        puts(nvf_update_request(UP_CHECK, 0, false) ? "NVF-UPDATE-OK check queued" : "NVF-UPDATE-ERROR check unavailable");
+        return;
+    }
+    if (!strcmp(command, "postpone")) {
+        puts(nvf_update_postpone() ? "NVF-UPDATE-OK postponed 24 hours" : "NVF-UPDATE-ERROR postpone unavailable");
+        return;
+    }
+    if (!strncmp(command, "policy ", 7)) {
+        char *mode = command + 7, *channel = strchr(mode, ' ');
+        if (channel) {
+            *channel++ = 0;
+            for (unsigned m = UP_MANUAL; m <= UP_INSTALL; m++)
+                for (unsigned c = 0; c < 3; c++)
+                    if (!strcmp(mode, modes[m]) && !strcmp(channel, channels[c])) {
+                        puts(nvf_update_policy(m, c) ? "NVF-UPDATE-OK policy queued" : "NVF-UPDATE-ERROR policy unavailable");
+                        return;
+                    }
+        }
+    }
+    puts("NVF-UPDATE-ERROR use update status | check | postpone | policy manual|download|install stable|canary|lab");
+}
+#endif
+
 static void run(char *line)
 {
+#if CONFIG_NVF_UPDATE_PROFILE_OPEN
+    if (!strncmp(line, "update ", 7)) { update_console(line + 7); return; }
+#endif
     if(!strncmp(line,"rtc ",4)){rtc_command(line+4);return;}
     if(!strncmp(line,"oled ",5)){observer_oled_console(line+5);return;}
     if (!strcmp(line, "rf survey")) {

@@ -1,6 +1,23 @@
 #include "update_api.h"
 #include <string.h>
 
+// An empty hostname restores the public pair. Only DNS labels are accepted.
+bool nvf_update_valid_mirror(const char *host) {
+    if(!host || strlen(host)>=NVF_UPDATE_HOST_CAP)return false;
+    if(!*host)return true;
+    size_t label=0;
+    for(const char *p=host; ;p++) {
+        if(!*p || *p=='.') {
+            if(!label || p[-1]=='-')return false;
+            if(!*p)return true;
+            label=0;
+        } else {
+            if(!((*p>='a' && *p<='z') || (*p>='A' && *p<='Z') || (*p>='0' && *p<='9') || (*p=='-' && label)))return false;
+            if(++label>63)return false;
+        }
+    }
+}
+
 bool nvf_update_decimal(const char *s,uint64_t *out) {
     if(!s || !*s || (s[0]=='0' && s[1]))return false;
     uint64_t n=0;
@@ -23,6 +40,15 @@ bool nvf_update_api_parse(const char *method,const char *path,const char *body,s
         for(c=0;c<3;c++)if(!strcmp(channel,channels[c]))break;
         if(m==3||c==3)goto done;
         out->mode=m+1;out->channel=c;ok=true;
+    } else if(!strcmp(method,"PUT") && !strcmp(path,"/ota/v1/mirror")) {
+        const char *const fields[]={"host"};
+        const char *host=uj_string(uj_get(&doc,root,"host"));
+        if(uj_fields(&doc,root,fields,1) && nvf_update_valid_mirror(host)) {
+            strcpy(out->mirror,host);out->set_mirror=true;ok=true;
+        }
+    } else if(!strcmp(method,"POST") && !strcmp(path,"/ota/v1/postpone")) {
+        ok=uj_fields(&doc,root,NULL,0);
+        out->postpone=ok;
     } else if(!strcmp(method,"POST")) {
         const char *const paths[]={"/ota/v1/check","/ota/v1/download","/ota/v1/install","/ota/v1/cancel"};
         unsigned action;for(action=0;action<4;action++)if(!strcmp(path,paths[action]))break;

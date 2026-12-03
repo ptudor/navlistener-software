@@ -21,6 +21,7 @@ static int stall_reads;        // socket timeouts (10 s, no data) delivered once
 static int64_t pressure_cost;  // clock the progress callback spends paused for spool pressure
 static int progress_calls;
 static int attempts, primary_failure;
+static const char *expected_urls[2];
 static bool encoded_response;
 static jmp_buf reboot;
 static void boundary(void) { if (++steps == cut_at) longjmp(reboot, 1); }
@@ -47,9 +48,7 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *c)
     assert(c->disable_auto_redirect && c->transport_type == HTTP_TRANSPORT_OVER_SSL && c->crt_bundle_attach);
     attempts++; offset=0;
     if(encoded_response){esp_http_client_event_t e={HTTP_EVENT_ON_HEADER,"Content-Encoding","gzip",c->user_data};c->event_handler(&e);}
-    if (primary_failure) assert(!strcmp(c->url, attempts == 1
-        ? "https://firmware.intsat.net:443/firmware/trusted/v1/app.bin?build=1"
-        : "https://firmware.intsat.space:443/firmware/trusted/v1/app.bin?build=1"));
+    if (primary_failure) assert(attempts<=2 && !strcmp(c->url,expected_urls[attempts-1]));
     return (void*)1;
 }
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t h,const char *name,const char *value)
@@ -133,7 +132,7 @@ int main(void)
     reset(); http_status=302; assert(nvf_ota_download(&request) != ESP_OK && !begun);
     reset(); chunked=1; assert(nvf_ota_download(&request) != ESP_OK && !begun);
     reset(); encoded_response=true; assert(nvf_ota_download(&request) != ESP_OK && !begun);
-    reset(); assert(nvf_ota_stage(&request,NULL,NULL)==ESP_OK && ended && !selected);
+    reset(); assert(nvf_ota_stage(&request,true,NULL,NULL)==ESP_OK && ended && !selected);
     // Deadlines. A link that keeps delivering completes however slowly, within the 30-minute
     // cap on one attempt: 19 reads of 37 bytes at 11 s each is 209 s, past the old 180 s.
     reset(); slow=true; assert(nvf_ota_download(&request) == ESP_OK && selected && attempts == 1);
@@ -151,17 +150,25 @@ int main(void)
     // A pause for spool pressure longer than the stall deadline, on every read of a slow
     // link, is not transfer time: the staging completes.
     reset(); slow=true; pressure_cost=35000000;
-    assert(nvf_ota_stage(&request,paused_for_pressure,NULL) == ESP_OK && ended && !selected && progress_calls > 10);
+    assert(nvf_ota_stage(&request,true,paused_for_pressure,NULL) == ESP_OK && ended && !selected && progress_calls > 10);
     reset(); short_read=1; assert(nvf_ota_download(&request) != ESP_OK && aborted && !selected);
     reset(); fail_write=1; assert(nvf_ota_download(&request) != ESP_OK && aborted && !selected);
     reset(); fail_end=1; assert(nvf_ota_download(&request) != ESP_OK && ended && !aborted && !selected);
     reset(); complete=0; assert(nvf_ota_download(&request) != ESP_OK && aborted && !selected);
     reset(); slot.subtype=0; assert(nvf_ota_download(&request) != ESP_OK && !begun);
-    for (int failure=1; failure<=3; failure++) {
-        reset(); primary_failure=failure;
-        strcpy(request.url,"https://firmware.intsat.net:443/firmware/trusted/v1/app.bin?build=1");
-        assert(nvf_ota_download(&request) == ESP_OK && selected && attempts == 2);
-        assert(aborted == (failure == 3));
+    const char *origins[]={"https://firmware.intsat.net:443/firmware/open/v1/app.bin?build=1",
+                          "https://firmware.intsat.space:443/firmware/open/v1/app.bin?build=1"};
+    for (unsigned first=0; first<2; first++) {
+        expected_urls[0]=origins[first];expected_urls[1]=origins[1-first];
+        for (int failure=1; failure<=3; failure++) {
+            reset();primary_failure=failure;strcpy(request.url,expected_urls[0]);
+            assert(nvf_ota_stage(&request,true,NULL,NULL)==ESP_OK && ended && !selected && attempts==2);
+            assert(aborted==(failure==3));
+            reset();primary_failure=failure;strcpy(request.url,expected_urls[0]);
+            assert(nvf_ota_download(&request)==ESP_OK && selected && attempts==2);
+        }
+        reset();primary_failure=1;strcpy(request.url,expected_urls[0]);
+        assert(nvf_ota_stage(&request,false,NULL,NULL)!=ESP_OK && attempts==1 && !selected);
     }
     reset(); strcpy(request.url,"https://firmware.intsat.net/app.bin"); fail_write=1;
     assert(nvf_ota_download(&request) != ESP_OK && attempts == 1 && !selected);

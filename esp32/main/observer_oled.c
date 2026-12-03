@@ -18,6 +18,7 @@
 #include "pusher.h"
 #include "receiver.h"
 #include "spool.h"
+#include "update_runtime.h"
 
 static const char *TAG = "observer_oled";
 static bool started;
@@ -76,6 +77,10 @@ static void fill(oled_model_t *m)
     if (board) snprintf(m->board, sizeof m->board, "%s", board->name);
     if (observer_board_serial(&serial)) snprintf(m->serial, sizeof m->serial, "%08lx", (unsigned long)serial);
     snprintf(m->firmware, sizeof m->firmware, "%s", esp_app_get_description()->version);
+    static nvf_update_status_t update;
+    nvf_update_status(&update);
+    m->update_available=update.available.sequence>update.running && update.available.sequence!=update.failed &&
+                        update.error/1000!=3;
     if (view.receiver) snprintf(m->receiver, sizeof m->receiver, "%s", view.receiver);
     bool low_gain;
     m->receiver_lna = !receiver_lna_setting(&low_gain) ? OLED_LNA_NONE : low_gain ? OLED_LNA_LOW : OLED_LNA_NORMAL;

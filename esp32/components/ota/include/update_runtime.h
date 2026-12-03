@@ -20,6 +20,10 @@ void nvf_update_confirmed(void);
 void nvf_update_status(nvf_update_status_t *);
 bool nvf_update_request(unsigned action,uint64_t release,bool discard);
 bool nvf_update_policy(unsigned mode,unsigned channel);
+esp_err_t nvf_update_get_mirror(char *host,size_t capacity);
+bool nvf_update_set_mirror(const char *host);
+uint64_t nvf_update_install_after(void);
+bool nvf_update_postpone(void);
 void nvf_update_control(const uint8_t *bytes,size_t length);
 bool nvf_update_wire(uint8_t out[140]);
 // The build's fixed trust profile (UP_PROFILE_*). It is a claim in telemetry,

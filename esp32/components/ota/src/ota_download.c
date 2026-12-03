@@ -158,12 +158,12 @@ done:
     return err;
 }
 
-static esp_err_t transfer(const nvf_ota_request_t *request,bool stage_only,nvf_ota_progress_fn progress,void *context)
+static esp_err_t transfer(const nvf_ota_request_t *request,bool stage_only,bool retry_peer,nvf_ota_progress_fn progress,void *context)
 {
     bool retry;
     esp_err_t err = download_once(request, request->url, &retry,stage_only,progress,context);
     char secondary[NVF_OTA_URL_CAP];
-    if (err != ESP_OK && retry &&
+    if (err != ESP_OK && retry && retry_peer &&
         nav_endpoint_secondary_url(request->url, secondary, sizeof secondary)) {
         // Restart at byte zero after aborting the old handle. The authorized
         // digest and every image/TLS check also apply to the second origin.
@@ -172,6 +172,6 @@ static esp_err_t transfer(const nvf_ota_request_t *request,bool stage_only,nvf_o
     }
     return err;
 }
-esp_err_t nvf_ota_download(const nvf_ota_request_t *request) {return transfer(request,false,NULL,NULL);}
-esp_err_t nvf_ota_stage(const nvf_ota_request_t *request,nvf_ota_progress_fn progress,void *context) {return transfer(request,true,progress,context);}
+esp_err_t nvf_ota_download(const nvf_ota_request_t *request) {return transfer(request,false,true,NULL,NULL);}
+esp_err_t nvf_ota_stage(const nvf_ota_request_t *request,bool retry_peer,nvf_ota_progress_fn progress,void *context) {return transfer(request,true,retry_peer,progress,context);}
 #endif

@@ -137,6 +137,7 @@ unsigned oled_attention(const oled_model_t *m, char lines[OLED_ATTENTION_MAX][OL
         {m->receiver_attention & GNSS_ATTENTION_SILENT, "NO RECEIVER DATA"},
         {m->reception_alarm, "RECEPTION ALARM"},
         {m->sensors.rail_alert, "POWER RAIL ALERT"},
+        {m->update_available, "FIRMWARE UPDATE READY"},
     };
     unsigned count = 0;
     for (size_t i = 0; i < sizeof causes / sizeof causes[0] && count < OLED_ATTENTION_MAX; i++) {

@@ -71,18 +71,23 @@ static bool receive_body(httpd_req_t *req, char *out, size_t cap)
     out[received] = 0;
     return true;
 }
-static esp_err_t pairing_post(httpd_req_t *req)
+static bool setup_request(httpd_req_t *req)
 {
     wifi_mode_t mode;
     if (esp_wifi_get_mode(&mode) != ESP_OK ||
         (mode != WIFI_MODE_AP && mode != WIFI_MODE_APSTA) ||
         !nvf_socket_on_setup_ap(httpd_req_to_sockfd(req)))
-        return error_response(req, "403 Forbidden", "pairing requires the provisioning AP");
+        return false;
     char origin[80];
     if (httpd_req_get_hdr_value_len(req, "Origin") &&
         (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin) != ESP_OK ||
          strcmp(origin, "http://192.168.4.1")))
-        return error_response(req, "403 Forbidden", "cross-origin request rejected");
+        return false;
+    return true;
+}
+static esp_err_t pairing_post(httpd_req_t *req)
+{
+    if(!setup_request(req))return error_response(req,"403 Forbidden","pairing requires the provisioning AP");
     char body[65]; uint8_t key[32];
     if (req->content_len != 64 || !receive_body(req, body, sizeof body) ||
         !nvf_ota_unhex(body, 64, key))
@@ -98,10 +103,46 @@ static esp_err_t pairing_post(httpd_req_t *req)
     if (err != ESP_OK) return error_response(req, "500 Internal Server Error", "key storage failed; retry pairing");
     return httpd_resp_sendstr(req, "OTA key paired; complete network provisioning to start remote control\n");
 }
+static esp_err_t setup_updates(httpd_req_t *req)
+{
+    if(!setup_request(req))return error_response(req,"403 Forbidden","use the protected setup network");
+    nvf_update_status_t s;nvf_update_status(&s);
+    const char *message="";
+    if(req->method==HTTP_POST) {
+        char action[24];
+        if(!receive_body(req,action,sizeof action))return error_response(req,"400 Bad Request","choose an update setting");
+        bool ok;
+        if(!strcmp(action,"action=postpone"))ok=nvf_update_postpone();
+        else if(!strcmp(action,"action=manual"))ok=nvf_update_policy(UP_MANUAL,s.channel);
+        else if(!strcmp(action,"action=install"))ok=nvf_update_policy(UP_INSTALL,s.channel);
+        else return error_response(req,"400 Bad Request","unknown update setting");
+        if(!ok)return error_response(req,"409 Conflict","setting unavailable or updater busy");
+        message="<p>Request accepted. Refresh to see the current setting.</p>";
+    }
+    const char *mode=s.mode==UP_INSTALL?"Install automatically":s.mode==UP_DOWNLOAD?"Download only":"Manual";
+    char page[1152];
+    snprintf(page,sizeof page,"<!doctype html><html lang=en><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Firmware updates</title><h1>Firmware updates</h1>%s<p>Current setting: %s.</p>%s"
+        "<form method=post><p><button name=action value=install>Enable automatic installation</button></p>"
+        "<p><button name=action value=manual>Turn off automatic updates</button></p>"
+        "<p><button name=action value=postpone>Postpone automatic installation for 24 hours</button></p></form>"
+        "<a href='/'>Network setup</a></html>",message,mode,
+        s.available.sequence>s.running && s.error/1000!=3?"<p>A signed firmware update is available.</p>":"");
+    httpd_resp_set_type(req,"text/html; charset=utf-8");
+    httpd_resp_set_hdr(req,"Cache-Control","no-store");
+    httpd_resp_set_hdr(req,"Content-Security-Policy","default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+    return httpd_resp_sendstr(req,page);
+}
 esp_err_t nvf_ota_register_pairing(httpd_handle_t server)
 {
-    httpd_uri_t uri = {.uri = "/ota/pair", .method = HTTP_POST, .handler = pairing_post};
-    return httpd_register_uri_handler(server, &uri);
+    const httpd_uri_t routes[]={
+        {.uri="/ota/pair",.method=HTTP_POST,.handler=pairing_post},
+        {.uri="/ota/settings",.method=HTTP_GET,.handler=setup_updates},
+        {.uri="/ota/settings",.method=HTTP_POST,.handler=setup_updates}};
+    for(size_t i=0;i<sizeof routes/sizeof routes[0];i++){
+        esp_err_t err=httpd_register_uri_handler(server,&routes[i]);if(err!=ESP_OK)return err;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t challenge_get(httpd_req_t *req)
@@ -310,6 +351,10 @@ static esp_err_t status_v1(httpd_req_t *req) {
     cJSON_AddBoolToObject(json,"confirmed",atomic_load(&confirmed));
     cJSON_AddBoolToObject(json,"busy",nvf_update_busy());
     cJSON_AddStringToObject(json,"version",esp_app_get_description()->version);
+    char mirror[NVF_UPDATE_HOST_CAP];
+    if(nvf_update_get_mirror(mirror,sizeof mirror)==ESP_OK)cJSON_AddStringToObject(json,"mirror_host",mirror);
+    json_u64(json,"automatic_install_after",nvf_update_install_after());
+    if(s.available.sequence>s.running)cJSON_AddStringToObject(json,"available_version",s.available.version);
     cJSON_AddStringToObject(json,"error",nvf_update_error_name(s.error));
     cJSON_AddNumberToObject(json,"error_domain",s.error/1000);cJSON_AddNumberToObject(json,"error_reason",s.error%1000);
     cJSON_AddNumberToObject(json,"security_flags",s.security);cJSON_AddNumberToObject(json,"partition_layout_id",s.layout);
@@ -351,8 +396,11 @@ static esp_err_t mutate_v1(httpd_req_t *req) {
     if(n<0 || n>=(int)sizeof binding || !authenticated(req,body,"navfeeder-ota-api-v1\n",binding))
         return error_response(req,"403 Forbidden","invalid or expired authorization");
     if(!atomic_load(&confirmed))return error_response(req,"409 Conflict","running firmware is not confirmed");
-    bool accepted=request.mode?nvf_update_policy(request.mode,request.channel):
-        nvf_update_request(request.action,request.release,request.discard);
+    bool accepted;
+    if(request.set_mirror)accepted=nvf_update_set_mirror(request.mirror);
+    else if(request.postpone)accepted=nvf_update_postpone();
+    else if(request.mode)accepted=nvf_update_policy(request.mode,request.channel);
+    else accepted=nvf_update_request(request.action,request.release,request.discard);
     if(!accepted)return error_response(req,"409 Conflict","updater unavailable, request ineligible, or queue full; inspect status");
     if(request.discard) {
         uint32_t records;
@@ -397,6 +445,8 @@ esp_err_t nvf_ota_start(void)
         {.uri="/ota/v1/download",.method=HTTP_POST,.handler=mutate_v1},
         {.uri="/ota/v1/install",.method=HTTP_POST,.handler=mutate_v1},
         {.uri="/ota/v1/cancel",.method=HTTP_POST,.handler=mutate_v1},
+        {.uri="/ota/v1/mirror",.method=HTTP_PUT,.handler=mutate_v1},
+        {.uri="/ota/v1/postpone",.method=HTTP_POST,.handler=mutate_v1},
         {.uri="/ota/v1/policy",.method=HTTP_PUT,.handler=mutate_v1}};
     for(unsigned i=0;err==ESP_OK && i<sizeof v1/sizeof v1[0];i++)err=httpd_register_uri_handler(server,&v1[i]);
     if (err != ESP_OK) httpd_stop(server);

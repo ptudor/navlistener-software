@@ -13,8 +13,10 @@ implements signed discovery, staging, local and collector controls, status,
 and release tooling; it does not establish production acceptance of every
 requirement below. In particular:
 
-- New and converted devices currently start in Manual. The provisioning mode
-  selector and factory-default automatic enablement remain delivery work.
+- Starting with firmware 1.0.0, a supported, identified board with a configured
+  open or trusted release profile starts with automatic installation on Stable
+  when it has no saved updater record. An upgrade preserves its saved mode,
+  including Manual. The protected setup page offers opt-out and postponement.
 - Installation gates spool producers and drains already enqueued records. This
   is not yet a receiver-level pause: UART input can continue while the producer
   is blocked. Lossless receiver quiescence and physical power-cut/rollback
@@ -147,10 +149,25 @@ verifies the signed metadata itself.
 | Download automatically | Weekly check, then stage | Install on request |
 | Install automatically | Weekly check, stage, then install at a safe point | Check or update immediately |
 
-The selected mode and channel are versioned NVS settings. Factory default is
-Stable plus Install automatically. Provisioning presents the choice plainly
-and records an explicit selection. A converted device with no policy setting
-starts in Manual until an operator chooses a mode.
+The selected mode and channel survive reboots. The setup network's **Firmware
+updates** page offers automatic installation, manual operation and a 24-hour
+postponement. A paired owner can also use the local update API. Firmware 1.0.0
+retains an existing selection when upgrading from an earlier version.
+
+### Signed automatic updates and the EU Cyber Resilience Act
+
+An internet-connected observer in Install automatically mode can discover a
+release over HTTPS, verify signed TUF metadata and the application signature,
+and boot the verified image after the collector acknowledges the queued data.
+The display alerts the operator when a newer eligible release is available.
+Automatic installation waits at least an hour after discovery on Stable and
+Canary, or five minutes on Lab. The owner can turn automatic updates off or
+postpone installation for 24 hours at a time. The postponement survives a reboot.
+
+These are implementation controls for Annex I, Part I, point 2(c) and Part II,
+point 7. Product conformity also requires the applicable risk assessment,
+field evidence of timely delivery, and the manufacturer's vulnerability-handling
+and support processes. [Regulation (EU) 2024/2847](https://eur-lex.europa.eu/eli/reg/2024/2847/oj/eng)
 
 Automatic modes require a valid hardware manifest with a stable typed board UID and board
 revision. A missing or corrupt manifest reports `ELIGIBILITY_HARDWARE_UNKNOWN`
@@ -170,9 +187,11 @@ Failures retry with randomized 1 hour, 6 hour, and then 24 hour delays. A manual
 check is immediate. A completed check whose answer is stable is not a failure:
 a device excluded by its rollout cohort, an incompatible or unknown board, or a
 channel that still selects a release this device already rolled back keeps its
-weekly slot rather than climbing the retry ladder. A `404` from the primary
-origin is likewise an answer, not a reason to ask the secondary origin for the
-same file. Timestamp and channel metadata are small enough to fetch in full,
+weekly slot. Each public check picks either firmware hostname with equal
+probability and verifies the full metadata chain there. A 404 for the next
+numbered root ends root rotation normally. A missing required file, transport
+failure or invalid metadata retries the refresh on the other hostname.
+Timestamp and channel metadata are small enough to fetch in full,
 which avoids stale-validator and missing-cache ambiguity.
 
 When a channel changes, the collector may send an `UPDATE_CONTROL` CHECK with
@@ -287,8 +306,9 @@ transfer, and time spent paused for spool pressure counts against neither:
   4 MiB artifact therefore needs roughly 2.4 KB/s (19 kbit/s) sustained; a
   slower link never completes an attempt.
 
-An attempt that times out is repeated once from byte zero on the secondary
-origin and then waits for the retry ladder.
+The image download starts on the hostname that supplied the verified metadata.
+A failed transfer retries from byte zero on the other public hostname.
+A configured enterprise mirror uses its own hostname throughout.
 
 Before installation, the device fetches the current channel again. A withdrawn,
 superseded, expired, or newly ineligible staged release is forgotten without
@@ -907,6 +927,8 @@ and represents unsigned 64-bit values as decimal strings:
 | `POST /ota/v1/install` | `{"release_sequence":"<u64>","discard_backlog":false}` |
 | `POST /ota/v1/cancel` | `{"release_sequence":"<u64>"}`; `"0"` means current transaction |
 | `PUT /ota/v1/policy` | `{"mode":"manual|download|install","channel":"stable|canary|lab"}` |
+| `PUT /ota/v1/mirror` | `{"host":"updates.example.com"}` or `{"host":""}` to restore the public pair |
+| `POST /ota/v1/postpone` | `{}` postpones automatic installation for 24 hours |
 
 `GET /ota/v1/status` returns status plus a fresh 64-character lowercase-hex
 single-use nonce, as the current service does. POST and PUT reuse the existing

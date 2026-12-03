@@ -68,3 +68,14 @@ const char *nvf_update_error_name(unsigned error) {
     default:return "UPDATE_UNKNOWN_ERROR";
     }
 }
+unsigned nvf_update_initial_mode(unsigned profile,bool hardware_known) {
+    return hardware_known && (profile==UP_PROFILE_OPEN || profile==UP_PROFILE_TRUSTED) ? UP_INSTALL : UP_MANUAL;
+}
+nvf_update_notice_t nvf_update_notice_for(nvf_update_notice_t old,uint64_t release,unsigned channel,uint64_t now) {
+    if(release && old.release!=release) {
+        uint64_t due=now+(channel==2?300:3600);
+        old.release=release;
+        if(due>old.install_after)old.install_after=due;
+    }
+    return old;
+}

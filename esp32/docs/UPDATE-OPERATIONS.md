@@ -186,7 +186,7 @@ before trusted approval.
 
 ## Hostnames and publishing
 
-| Service | Primary | Secondary |
+| Service | Hostname | Peer hostname |
 | --- | --- | --- |
 | Collector and app API | `in.intsat.net` | `in.intsat.space` |
 | Firmware | `firmware.intsat.net` | `firmware.intsat.space` |
@@ -212,8 +212,25 @@ names still share a server and network connection.
 
 The C feeder, ESP pusher and Station app retry the approved collector alias
 after connection/service failures. Authentication rejection is not a reason
-to bypass credential checks. Firmware metadata and image downloads also try
-the second origin and keep their TLS, digest and signature checks.
+to bypass credential checks. Firmware 1.0.0 gives the dedicated firmware
+hostnames equal priority. Each check starts on a randomly selected host and
+retries the full verification on its peer if necessary. An image download
+starts on the host that supplied the verified metadata.
+
+For an enterprise mirror, copy the signed repository to the same track path on
+a dedicated HTTPS hostname. Keep immutable targets and versioned metadata,
+then publish `metadata/timestamp.json` last. The hostname must present a valid
+certificate trusted by the board. On a paired board, `ota.py --device DEVICE
+set-mirror --key-file KEY --host updates.example.com` selects the mirror
+across reboots and firmware updates. Use `--public` in place of `--host` to
+restore the public pair. The embedded signing root and image checks apply on
+every host.
+
+On an open board running 1.0.0, the physical USB console accepts
+`update status`, `update policy install lab`, `update check` and
+`update postpone`. Set `update policy manual stable` to opt out.
+The paired network tool also accepts `postpone`. Offline USB application
+flashing remains available on open boards.
 
 Other names were audited: the `traffic` pair has matching DNS records; apex
 and `www` are separate websites and are not collector aliases. Custom receiver

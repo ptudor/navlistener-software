@@ -223,7 +223,7 @@ def print_journal(rows):
 
 def api_authorization(key, nonce, method, path, body):
     if method not in ("POST", "PUT") or path not in (
-        "/ota/v1/check", "/ota/v1/download", "/ota/v1/install", "/ota/v1/cancel", "/ota/v1/policy"
+        "/ota/v1/check", "/ota/v1/download", "/ota/v1/install", "/ota/v1/cancel", "/ota/v1/policy", "/ota/v1/mirror", "/ota/v1/postpone"
     ):
         raise ValueError("unsupported update request")
     binding = method.encode("ascii") + b"\n" + path.encode("ascii") + b"\n" + body
@@ -236,7 +236,7 @@ def api_status(device):
 
 def api_mutation(device, key, command, value):
     path = "/ota/v1/" + command
-    method = "PUT" if command == "policy" else "POST"
+    method = "PUT" if command in ("policy", "mirror") else "POST"
     body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     status = api_status(device)
     signature = api_authorization(key, status.get("nonce"), method, path, body)
@@ -271,12 +271,17 @@ def main(argv=None):
     pair = commands.add_parser("pair", help="join the password-protected setup AP first")
     pair.add_argument("--key-file", required=True, help="private pairing file; created if absent")
     commands.add_parser("status")
+    mirror = commands.add_parser("set-mirror", help="select the signed repository's HTTPS hostname")
+    mirror.add_argument("--key-file", required=True)
+    location = mirror.add_mutually_exclusive_group(required=True)
+    location.add_argument("--host", help="dedicated mirror hostname")
+    location.add_argument("--public", action="store_true", help="restore the two public firmware hostnames")
     journal = commands.add_parser("journal", help="read the persistent diagnostic FIFO")
     journal.add_argument("--key-file", required=True)
     journal.add_argument("--lane", choices=("life", "health", "reception", "network"), default="life")
     journal.add_argument("--limit", type=int, default=256)
     journal.add_argument("--json", action="store_true")
-    for name in ("check", "download", "install", "update", "cancel", "set-policy"):
+    for name in ("check", "download", "install", "update", "cancel", "postpone", "set-policy"):
         command = commands.add_parser(name)
         command.add_argument("--key-file", required=True)
         if name in ("download", "install", "cancel"):
@@ -317,8 +322,10 @@ def main(argv=None):
         key = read_key(args.key_file)
         if args.command == "set-policy":
             result = api_mutation(args.device, key, "policy", {"mode": args.mode, "channel": args.channel})
-        elif args.command == "check":
-            result = api_mutation(args.device, key, "check", {})
+        elif args.command == "set-mirror":
+            result = api_mutation(args.device, key, "mirror", {"host": args.host or ""})
+        elif args.command in ("check", "postpone"):
+            result = api_mutation(args.device, key, args.command, {})
         elif args.command == "update":
             started = int(time.time())
             api_mutation(args.device, key, "check", {})

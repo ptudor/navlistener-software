@@ -85,6 +85,9 @@ static const char PORTAL_HTML_OPEN[] =
     "textarea{font-family:monospace}"
     "button{margin-top:1.2em;padding:.7em 1.4em}</style>"
     "<h2>navfeeder-esp setup</h2>"
+#if CONFIG_NVF_OTA
+    "<p><a href='/ota/settings'>Firmware updates and automatic installation</a></p>"
+#endif
     "<form method=POST action=/save>";
 static const char PORTAL_HTML_COLLECTOR[] =
     "<label>WiFi password<input name=pass type=password maxlength=64></label>"

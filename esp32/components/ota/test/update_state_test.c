@@ -49,6 +49,23 @@ int main(void) {
     assert(parse("POST","/ota/v1/check","{}"));
     assert(parse("POST","/ota/v1/install","{\"release_sequence\":\"18446744073709551615\",\"discard_backlog\":false}"));
     assert(parse("PUT","/ota/v1/policy","{\"mode\":\"download\",\"channel\":\"lab\"}"));
+    assert(parse("PUT","/ota/v1/mirror","{\"host\":\"updates.example.com\"}"));
+    assert(parse("PUT","/ota/v1/mirror","{\"host\":\"\"}"));
+    assert(parse("POST","/ota/v1/postpone","{}"));
+    assert(!parse("POST","/ota/v1/postpone","{\"hours\":0}"));
+    assert(nvf_update_initial_mode(UP_PROFILE_OPEN,true)==UP_INSTALL);
+    assert(nvf_update_initial_mode(UP_PROFILE_TRUSTED,true)==UP_INSTALL);
+    assert(nvf_update_initial_mode(UP_PROFILE_TEST,true)==UP_MANUAL);
+    assert(nvf_update_initial_mode(UP_PROFILE_OPEN,false)==UP_MANUAL);
+    nvf_update_notice_t notice=nvf_update_notice_for((nvf_update_notice_t){0},7,0,1000);
+    assert(notice.release==7 && notice.install_after==4600);
+    assert(nvf_update_notice_for(notice,7,0,4100).install_after==4600);
+    notice.install_after=90000;
+    assert(nvf_update_notice_for(notice,8,2,2000).install_after==90000);
+    assert(!parse("POST","/ota/v1/mirror","{\"host\":\"updates.example.com\"}"));
+    assert(!parse("PUT","/ota/v1/mirror","{\"host\":\"https://example.com/path\"}"));
+    const char *bad_hosts[]={"-host","host-","a..b",".lab","lab.","ok@evil","local:443","host?x","host/name","host\n"};
+    for(size_t i=0;i<sizeof bad_hosts/sizeof bad_hosts[0];i++)assert(!nvf_update_valid_mirror(bad_hosts[i]));
     const char *bad[]={"{\"release_sequence\":9007199254740993}","{\"release_sequence\":\"01\"}","{\"release_sequence\":\"18446744073709551616\"}",
         "{\"release_sequence\":\"1\",\"release_sequence\":\"2\"}","{\"release_sequence\":\"0\"}","{\"release_sequence\":\"1\",\"url\":\"https://example.invalid\"}"};
     for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++)assert(!parse("POST","/ota/v1/download",bad[i]));

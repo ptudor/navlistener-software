@@ -120,6 +120,7 @@ typedef struct {
     char board[OLED_TEXT]; // "X20 revision A"
     char serial[9];        // the last eight hex digits of the board's serial, or empty
     char firmware[33];
+    bool update_available;
     char receiver[OLED_TEXT];
     uint8_t receiver_lna;  // OLED_LNA_*: the mode the unit sets its receiver's internal LNAs to
     uint32_t boot;         // this boot's number; 0 unknown

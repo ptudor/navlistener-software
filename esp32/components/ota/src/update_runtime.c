@@ -2,9 +2,9 @@
 #include "sdkconfig.h"
 #include "nvf_board.h"
 #include "update_runtime.h"
+#include "update_api.h"
 #if CONFIG_NVF_OTA
 #include "ota_download.h"
-#include "../../../../common/endpoint_fallback.h"
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -61,7 +61,8 @@ static const char *TAG="update";
 #define NVF_UPDATE_PROFILE UP_PROFILE_TRUSTED
 #define NVF_UPDATE_TRACK "trusted"
 #endif
-static const char *const origins[]={"https://firmware.intsat.net/firmware/" NVF_UPDATE_TRACK "/v1/","https://firmware.intsat.space/firmware/" NVF_UPDATE_TRACK "/v1/"};
+static const char *const public_hosts[]={"firmware.intsat.net","firmware.intsat.space"};
+#define REPO_URL "https://%s/firmware/" NVF_UPDATE_TRACK "/v1/"
 typedef struct {
     uint32_t magic,version;
     nvf_update_status_t status;
@@ -84,7 +85,11 @@ static unsigned operation_epoch;
 static QueueHandle_t discard_results,discard_replies;
 static bool is_cancelled(void){return atomic_load(&cancel_epoch)!=operation_epoch;}
 static nvs_handle_t storage;
-static bool storage_ready,secondary;
+static bool storage_ready;
+// Only the update worker selects a host or verifies metadata and artifacts.
+static char checked_host[NVF_UPDATE_HOST_CAP];
+static bool public_repository;
+static nvf_update_notice_t notice;
 // The board's trusted UTC (nvf_update_time_reference), under its own spinlock because the
 // board task feeds it before this component starts and clock_now runs under view_lock.
 static portMUX_TYPE reference_lock=portMUX_INITIALIZER_UNLOCKED;
@@ -115,6 +120,25 @@ static bool persist(void) {
     publish();return ok;
 }
 static bool save_trust(void *context,const nvf_tuf_trust_t *trust){(void)context;record.trust=*trust;return persist();}
+// Writers hold the update claim. The local status endpoint may read concurrently.
+static bool save_notice(nvf_update_notice_t next) {
+    if(nvs_set_blob(storage,"notice_v1",&next,sizeof next)!=ESP_OK || nvs_commit(storage)!=ESP_OK)return false;
+    xSemaphoreTake(view_lock,portMAX_DELAY);notice=next;xSemaphoreGive(view_lock);
+    return true;
+}
+uint64_t nvf_update_install_after(void) {
+    if(!view_lock)return 0;
+    xSemaphoreTake(view_lock,portMAX_DELAY);uint64_t due=notice.install_after;xSemaphoreGive(view_lock);
+    return due;
+}
+bool nvf_update_postpone(void) {
+    if(!jobs || !nvf_update_claim())return false;
+    uint64_t now=clock_now();
+    nvf_update_notice_t next=notice;
+    if(next.install_after<now+86400)next.install_after=now+86400;
+    bool ok=now>=1704067200 && save_notice(next);
+    nvf_update_release();return ok;
+}
 static bool sha256(const void *data,size_t length,uint8_t hash[32]) {return mbedtls_sha256(data,length,hash,0)==0;}
 static bool public_key(const char *pem) {
     mbedtls_pk_context key;mbedtls_pk_init(&key);
@@ -136,8 +160,9 @@ static esp_err_t response_header(esp_http_client_event_t *event) {
        strcasecmp(event->header_value,"identity"))*(bool*)event->user_data=true;
     return ESP_OK;
 }
-static int fetch_one(unsigned origin,const char *path,size_t limit,char **bytes,size_t *length) {
-    char url[384];if(snprintf(url,sizeof url,"%s%s",origins[origin],path)>=(int)sizeof url)return UP_META_INVALID;
+static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t *length) {
+    (void)context;
+    char url[384];if(snprintf(url,sizeof url,REPO_URL "%s",checked_host,path)>=(int)sizeof url)return UP_META_INVALID;
     bool encoded=false;
     esp_http_client_config_t cfg={.event_handler=response_header,.user_data=&encoded,.url=url,.crt_bundle_attach=esp_crt_bundle_attach,.transport_type=HTTP_TRANSPORT_OVER_SSL,
         .disable_auto_redirect=true,.timeout_ms=10000,.buffer_size=2048};
@@ -159,13 +184,6 @@ static int fetch_one(unsigned origin,const char *path,size_t limit,char **bytes,
     data[received]=0;*bytes=data;*length=received;data=NULL;err=UP_OK;
 done:
     free(data);esp_http_client_cleanup(client);return err;
-}
-static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t *length) {
-    (void)context;int err=fetch_one(secondary?1:0,path,limit,bytes,length);
-    // A clean 404 is an answer (the next root rotation does not exist yet), not a transport
-    // failure: the whole refresh moves to the secondary origin when it has to, in check().
-    if(err && err!=UP_NOT_FOUND && !secondary)err=fetch_one(1,path,limit,bytes,length);
-    return err;
 }
 static const nvf_tuf_io_t io={.fetch=fetch,.sha256=sha256,.public_key=public_key,.verify=verify,.save=save_trust};
 static void forget_staged(void) {
@@ -196,12 +214,17 @@ static bool check(void) {
     if(!hooks.online || !hooks.online()){failure(UP_NETWORK,true);return false;}
     record.status.state=UP_CHECKING;record.status.error=UP_OK;publish();
     nvf_update_device_t device=hooks.device;device.now=clock_source(&device.now_trusted);device.running_sequence=record.status.running;
-    nvf_update_release_t release;secondary=false;
+    nvf_update_release_t release;
+    if(nvf_update_get_mirror(checked_host,sizeof checked_host)!=ESP_OK){failure(UP_STORAGE,true);return false;}
+    public_repository=!checked_host[0];
+    unsigned first=esp_random() & 1u;
+    if(public_repository)strcpy(checked_host,public_hosts[first]);
     int err=nvf_tuf_refresh(&record.trust,record.status.channel,&device,&release,&io);
     // A transport success with stale/corrupt content also gets a second origin.
     // Its metadata must independently pass the complete trust chain.
-    if(err && err/1000!=3 && err!=UP_STORAGE && !is_cancelled()) {
-        secondary=true;err=nvf_tuf_refresh(&record.trust,record.status.channel,&device,&release,&io);
+    if(public_repository && err && err/1000!=3 && err!=UP_STORAGE && !is_cancelled()) {
+        strcpy(checked_host,public_hosts[1u-first]);
+        err=nvf_tuf_refresh(&record.trust,record.status.channel,&device,&release,&io);
     }
     if(err){
         if(err/1000==3){
@@ -223,6 +246,10 @@ static bool check(void) {
         failure(UP_TRIAL_FAILED,false);return false;
     }
     record.status.error=UP_OK;record.status.next_check=nvf_update_weekly(device.now,device.board_uid,record.status.channel,esp_random(),&io);
+    if(release.sequence>record.status.running && release.sequence!=notice.release &&
+       !save_notice(nvf_update_notice_for(notice,release.sequence,record.status.channel,device.now))){
+        failure(UP_STORAGE,true);return false;
+    }
     if(record.status.staged.sequence && (record.status.staged.sequence!=release.sequence ||
        memcmp(record.status.staged.hash,release.hash,32))) {
         memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;
@@ -284,11 +311,11 @@ static bool stage(uint64_t sequence) {
     if(!release->sequence || release->sequence<=record.status.running || (sequence && sequence!=release->sequence)){failure(UP_INELIGIBLE,false);return false;}
     nvf_ota_request_t request;char hex[65];nvf_ota_hex(release->hash,32,hex);
     const char *name=strrchr(release->artifact,'/');if(!name){failure(UP_META_INVALID,false);return false;}
-    int n=snprintf(request.url,sizeof request.url,"%stargets/%.*s/%s.%s",origins[0],(int)(name-release->artifact),release->artifact,hex,name+1);
+    int n=snprintf(request.url,sizeof request.url,REPO_URL "targets/%.*s/%s.%s",checked_host,(int)(name-release->artifact),release->artifact,hex,name+1);
     if(n<0 || n>=(int)sizeof request.url){failure(UP_META_INVALID,false);return false;}
     memcpy(request.hash,release->hash,32);record.status.state=UP_DOWNLOADING;record.status.received=0;
     if(!persist())return false;
-    esp_err_t err=nvf_ota_stage(&request,progress,NULL);
+    esp_err_t err=nvf_ota_stage(&request,public_repository,progress,NULL);
     if(is_cancelled()){record.status.state=UP_IDLE;record.status.received=0;persist();return false;}
     if(err!=ESP_OK){record.status.retry=attempt;failure(stage_error(err),true);return false;}
     const esp_partition_t *slot=esp_ota_get_next_update_partition(NULL);
@@ -302,6 +329,11 @@ static bool install(uint64_t sequence,bool discard,bool automatic) {
     // flashed over USB, say) is never installed: that would be a downgrade.
     if(record.status.staged.sequence<=record.status.running){forget_staged();failure(UP_INELIGIBLE,false);return false;}
     nvf_update_release_t saved=record.status.staged;
+    if(automatic && notice.release!=saved.sequence &&
+       !save_notice(nvf_update_notice_for(notice,saved.sequence,record.status.channel,clock_now()))){
+        failure(UP_STORAGE,true);return false;
+    }
+    if(automatic && clock_now()<notice.install_after)return false;
     // An automatic retry held by a safety gate re-uses the persisted verdict while no check is
     // due and the staged release is still the channel's verified choice; the partition
     // signature is re-verified locally below either way. Operator installs always refresh.
@@ -413,7 +445,8 @@ static void worker(void *unused) {
             stage(0);
             nvf_update_release();
         }
-        if(record.status.mode==UP_INSTALL && record.status.staged.sequence && clock_now()>=next_install && nvf_update_claim()) {
+        if(record.status.mode==UP_INSTALL && record.status.staged.sequence && clock_now()>=next_install &&
+           clock_now()>=nvf_update_install_after() && nvf_update_claim()) {
             operation_epoch=atomic_load(&cancel_epoch);
             if(record.status.staged.sequence!=attempted_release){attempted_release=record.status.staged.sequence;install_attempts=0;}
             install(record.status.staged.sequence,false,true);
@@ -453,8 +486,14 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     if(err==ESP_OK && size==sizeof record && saved->magic==record.magic && saved->version==1 &&
        saved->crc==esp_rom_crc32_le(0,(uint8_t*)saved,offsetof(update_record,crc)) && saved->status.mode>=UP_MANUAL && saved->status.mode<=UP_INSTALL && saved->status.channel<3 && saved->status.state<=UP_FAILED && saved->trust.root_length<=NVF_TUF_ROOT_CAP &&
        saved->status.available.length<=0x400000 && saved->status.staged.length<=0x400000)record=*saved;
-    else if(err!=ESP_ERR_NVS_NOT_FOUND){free(saved);storage_ready=false;record.status.error=UP_STORAGE;publish();return ESP_ERR_INVALID_STATE;}
+    else if(err==ESP_ERR_NVS_NOT_FOUND)record.status.mode=nvf_update_initial_mode(NVF_UPDATE_PROFILE,hooks.device.hardware_known);
+    else {free(saved);storage_ready=false;record.status.error=UP_STORAGE;publish();return ESP_ERR_INVALID_STATE;}
     free(saved);record.status.security=security;record.status.layout=hooks.device.layout;record.status.running=NVF_BUILD_NUMBER;
+    size=sizeof notice;
+    err=nvs_get_blob(storage,"notice_v1",&notice,&size);
+    if(err!=ESP_ERR_NVS_NOT_FOUND && (err!=ESP_OK || size!=sizeof notice)){
+        storage_ready=false;record.status.mode=UP_MANUAL;record.status.error=UP_STORAGE;publish();return ESP_ERR_INVALID_STATE;
+    }
     // The trusted track requires the complete security profile. Open and test
     // builds run only on an unfused chip, so neither can follow its track from
     // locked hardware. A trusted build on an unfused board stays service-only.
@@ -508,6 +547,19 @@ bool nvf_update_policy(unsigned mode,unsigned channel) {
     if(!jobs || mode<UP_MANUAL || mode>UP_INSTALL || channel>2 || (mode!=UP_MANUAL && !hooks.device.hardware_known))return false;
     job j={.mode=mode,.channel=channel,.epoch=atomic_load(&cancel_epoch)};return xQueueSend(jobs,&j,0)==pdTRUE;
 }
+esp_err_t nvf_update_get_mirror(char *host,size_t capacity) {
+    if(!storage_ready || !host || !capacity)return ESP_ERR_INVALID_STATE;
+    esp_err_t err=nvs_get_str(storage,"mirror_host",host,&capacity);
+    if(err==ESP_ERR_NVS_NOT_FOUND){host[0]=0;return ESP_OK;}
+    if(err==ESP_OK && !nvf_update_valid_mirror(host))return ESP_ERR_INVALID_STATE;
+    return err;
+}
+bool nvf_update_set_mirror(const char *host) {
+    if(!jobs || !nvf_update_valid_mirror(host) || !nvf_update_claim())return false;
+    bool ok=nvs_set_str(storage,"mirror_host",host)==ESP_OK && nvs_commit(storage)==ESP_OK;
+    nvf_update_release();
+    return ok;
+}
 void nvf_update_control(const uint8_t *bytes,size_t length) {
     if(!jobs)return;
     job j={.collector=true,.epoch=atomic_load(&cancel_epoch)};
@@ -536,6 +588,10 @@ void nvf_update_confirmed(void){}
 void nvf_update_status(nvf_update_status_t *s){*s=(nvf_update_status_t){.mode=UP_MANUAL};}
 bool nvf_update_request(unsigned a,uint64_t r,bool d){(void)a;(void)r;(void)d;return false;}
 bool nvf_update_policy(unsigned m,unsigned c){(void)m;(void)c;return false;}
+esp_err_t nvf_update_get_mirror(char *h,size_t n){(void)h;(void)n;return ESP_ERR_NOT_SUPPORTED;}
+bool nvf_update_set_mirror(const char *h){(void)h;return false;}
+uint64_t nvf_update_install_after(void){return 0;}
+bool nvf_update_postpone(void){return false;}
 void nvf_update_control(const uint8_t *b,size_t n){(void)b;(void)n;}
 bool nvf_update_wire(uint8_t out[140]){(void)out;return false;}
 unsigned nvf_update_profile(void){return UP_PROFILE_TRUSTED;}
