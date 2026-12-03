@@ -39,6 +39,14 @@ func (s *Store) RecordPublicStation(f *ingest.RawFrame) {
 		s.publicStations.metadata = make(map[string]identity.StationMetadata)
 	}
 	s.publicStations.metadata[c.ObserverID] = c.Publication.StationMetadata
+	if f.Source == c.ObserverID && s.publicStations.profiles[f.Source].ClientStatus &&
+		(c.Publication.StationMetadata == identity.MetadataCoarse || c.Publication.StationMetadata == identity.MetadataFull) {
+		if f.Details != nil {
+			s.recordClientLocked(f, c.HardwareTrust)
+		} else if last, ok := s.publicStations.clients[f.Source]; ok && last.session != f.Session && f.ObservationTime().After(last.at) {
+			delete(s.publicStations.clients, f.Source)
+		}
+	}
 	if f.RF == nil || (len(f.RF.Sats) == 0 && f.MsgType != ingest.TelemReceptionData) {
 		return
 	}

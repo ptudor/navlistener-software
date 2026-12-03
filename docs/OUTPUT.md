@@ -280,6 +280,16 @@ Install the generated entry in the collector configuration when publishing the
 station. For a software feeder, the operator can set the model from its equipment
 record. Country is an operator selection.
 
+With `client_status = true`, an attributed public receiver row can include
+`firmware_version` (release and build number) and `uptime_s` (seconds since
+the observer booted, at its last report). The station metadata grant must be
+coarse or full. After eleven minutes without a fresh sample both fields expire.
+A new session clears the previous version until the new client reports it.
+`hardware_trust` is the collector's verification of the session's hardware
+evidence. The dashboard displays a filled circle for a verified locked ESP32
+and a hollow circle for a board commissioned as Open. Test or unverified
+sessions show their own text label.
+
 The optional `sensors` setting enables `sensor_reporting` on an existing public
 row. Its `sensors` object carries `sample_time` and measured values with sensor
 name, quantity and unit. Pressure is local absolute pressure in hPa. An empty or

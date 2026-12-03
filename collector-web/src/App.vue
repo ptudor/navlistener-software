@@ -614,6 +614,16 @@ onBeforeUnmount(() => {
           <div class="receiver-identity">
             <h3>{{ t('receiver.name', { number: observer.number }) }}</h3>
             <p v-if="observer.publicLabel" class="receiver-model">{{ observer.publicLabel }}</p>
+            <p v-if="observer.hardware_trust" class="receiver-note">
+              <span v-if="observer.hardware_trust === 'trusted'"><span aria-hidden="true">●</span> {{ t('receiver.trust_locked') }}</span>
+              <span v-else-if="observer.hardware_trust === 'open'"><span aria-hidden="true">○</span> {{ t('receiver.trust_open') }}</span>
+              <span v-else>{{ t(observer.hardware_trust === 'test' ? 'receiver.trust_test' : 'receiver.trust_unverified') }}</span>
+            </p>
+            <p v-if="observer.firmware_version || isNumber(observer.uptime_s)" class="receiver-note">
+              <span v-if="observer.firmware_version">{{ t('receiver.firmware', { version: observer.firmware_version }) }}</span>
+              <span v-if="observer.firmware_version && isNumber(observer.uptime_s)"> · </span>
+              <span v-if="isNumber(observer.uptime_s)">{{ t('receiver.uptime', { duration: duration(observer.uptime_s) }) }}</span>
+            </p>
             <span class="status" :data-tone="observerStatus(observer).tone"><span class="dot" aria-hidden="true"></span><span>{{ observerStatus(observer).text }}</span></span>
           </div>
           <div :title="t('receiver.satellites_title')"><span class="receiver-stat">{{ t('receiver.satellites') }}</span><strong class="receiver-value">{{ observer.sky ? count(observer.sky.heard) : '—' }}</strong><span v-if="observer.sky && peakText(observer.sky)" class="receiver-note">{{ peakText(observer.sky) }}</span></div>

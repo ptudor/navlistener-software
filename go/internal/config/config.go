@@ -182,6 +182,7 @@ type PublicStation struct {
 	ReceiverModel string `toml:"receiver_model"`
 	CountryCode   string `toml:"country_code"`
 	Sensors       bool   `toml:"sensors"`
+	ClientStatus  bool   `toml:"client_status"`
 }
 
 type ServePrincipal struct {

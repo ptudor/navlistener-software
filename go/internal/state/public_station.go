@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,12 +20,64 @@ type publicStationStore struct {
 	configuredMetadata map[string]identity.StationMetadata
 	metadata           map[string]identity.StationMetadata
 	samples            map[string]*PublicSensorSample
+	clients            map[string]publicClientSample
 	receptions         map[string]stationReception
 }
 
 type PublicSensorSample struct {
 	SampleTime time.Time       `json:"sample_time"`
 	Readings   []SensorReading `json:"readings"`
+}
+
+type publicClientSample struct {
+	session            string
+	sequence, uptimeMS uint64
+	firmware           string
+	trust              identity.HardwareTrust
+	at                 time.Time
+}
+
+// The portable release version and build number distinguish devices running
+// different releases. Free-form labels and source revision suffixes stay private.
+var publicFirmware = regexp.MustCompile(`^([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?(?:\.[0-9a-f]{7}(?:-dirty)?)?$`)
+
+func (s *Store) recordClientLocked(f *ingest.RawFrame, trust identity.HardwareTrust) {
+	stamp := f.ObservationTime()
+	if stamp.IsZero() {
+		return
+	}
+	last := s.publicStations.clients[f.Source]
+	if stamp.Before(last.at) || (last.session == f.Session && !last.at.IsZero() &&
+		((f.HasSeq && f.Seq <= last.sequence) || f.Details.UptimeMS < last.uptimeMS)) {
+		return
+	}
+	if last.session != f.Session {
+		last.firmware = ""
+	}
+	if f.Details.Firmware != "" {
+		last.firmware = ""
+		if m := publicFirmware.FindStringSubmatch(f.Details.Firmware); m != nil {
+			last.firmware = m[1] + m[2]
+		}
+	}
+	last.session, last.sequence, last.uptimeMS, last.at = f.Session, f.Seq, f.Details.UptimeMS, stamp
+	last.trust = trust
+	s.publicStations.clients[f.Source] = last
+}
+
+// PublicClient returns the last reported boot uptime in whole seconds. Offline
+// time never extends an uptime, and an expired sample leaves both fields absent.
+func (s *Store) PublicClient(id string, now time.Time) (string, *uint64, identity.HardwareTrust) {
+	s.rfMu.Lock()
+	defer s.rfMu.Unlock()
+	last, ok := s.publicStations.clients[id]
+	tier := s.publicStations.metadata[id]
+	if !ok || (tier != identity.MetadataCoarse && tier != identity.MetadataFull) ||
+		last.at.After(now) || now.Sub(last.at) > 11*time.Minute {
+		return "", nil, ""
+	}
+	uptime := last.uptimeMS / 1000
+	return last.firmware, &uptime, last.trust
 }
 
 type SensorReading struct {
@@ -40,6 +93,7 @@ func (s *Store) ConfigurePublicStations(profiles map[string]config.PublicStation
 	defer s.rfMu.Unlock()
 	s.publicStations.profiles = maps.Clone(profiles)
 	s.publicStations.samples = make(map[string]*PublicSensorSample)
+	s.publicStations.clients = make(map[string]publicClientSample)
 	s.publicStations.receptions = make(map[string]stationReception)
 	if s.publicStations.metadata == nil {
 		s.publicStations.metadata = make(map[string]identity.StationMetadata)
@@ -112,6 +166,7 @@ func roundCoordinate(v, precision float64) float64 {
 // an audience policy boundary while retaining process configuration. rfMu is held.
 func (s *Store) resetPublicStationsLocked() {
 	clear(s.publicStations.samples)
+	clear(s.publicStations.clients)
 	clear(s.publicStations.receptions)
 	s.publicStations.metadata = maps.Clone(s.publicStations.configuredMetadata)
 }

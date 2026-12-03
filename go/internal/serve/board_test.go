@@ -37,6 +37,53 @@ func TestObserversBoardDetailsPrivateOnly(t *testing.T) {
 	}
 }
 
+func TestPublicClientFirmwareUptimeAndVerifiedLock(t *testing.T) {
+	s := testServer(nil)
+	now := time.Now().UTC()
+	s.store.ConfigurePublicStations(map[string]config.PublicStation{"station": {ClientStatus: true}})
+	ctx := identity.NewPrivateContext("station", identity.CredentialToken)
+	ctx.Publication.AggregateUse, ctx.Publication.StationMetadata = identity.AggregatePublicAttributed, identity.MetadataCoarse
+	ctx.ManufacturerAuthorityID = "manufacturer"
+	ctx.HardwareTrust, ctx.CommissioningFingerprint = identity.HardwareTrustOpen, strings.Repeat("a", 64)
+	f := &ingest.RawFrame{Source: "station", Session: "boot1", Observer: ctx, Recv: now, HasSeq: true, Seq: 1,
+		Details: &ingest.ObserverDetails{Firmware: "1.0.0+7.abcdef1", UptimeMS: 9001, Update: &ingest.BoardUpdate{Profile: "trusted"}}}
+	s.store.RecordPublicStation(f)
+	client := func(stamp time.Time) observer {
+		return s.observers(stamp, s.store, []config.Source{{Name: "station"}}, identity.Audience{Kind: identity.AudiencePublic})[0]
+	}
+	if o := client(now); o.FirmwareVersion != "1.0.0+7" || o.UptimeS == nil || *o.UptimeS != 9 || o.HardwareTrust != identity.HardwareTrustOpen || o.Board != nil {
+		t.Fatalf("incorrect public status or self-declared trust leaked: %+v", o)
+	}
+	f.Seq++
+	f.Recv = now.Add(time.Second)
+	f.Details = &ingest.ObserverDetails{UptimeMS: 10500}
+	s.store.RecordPublicStation(f)
+	f.Seq--
+	f.Details.UptimeMS = 800
+	s.store.RecordPublicStation(f)
+	if o := client(f.Recv); o.FirmwareVersion != "1.0.0+7" || o.UptimeS == nil || *o.UptimeS != 10 {
+		t.Fatalf("version lost or stale uptime: %+v", o)
+	}
+	f.Session = "boot2"
+	f.Recv = now.Add(2 * time.Second)
+	f.Seq = 1
+	f.Observer.HardwareTrust = identity.HardwareTrustTrusted
+	f.Details = &ingest.ObserverDetails{Firmware: "secret-local-tag", UptimeMS: 50}
+	s.store.RecordPublicStation(f)
+	if o := client(f.Recv); o.FirmwareVersion != "" || o.UptimeS == nil || *o.UptimeS != 0 || o.HardwareTrust != identity.HardwareTrustTrusted {
+		t.Fatalf("new boot: %+v", o)
+	}
+	if o := client(now.Add(12 * time.Minute)); o.UptimeS != nil || o.HardwareTrust != "" {
+		t.Fatal("stale status")
+	}
+	s.store.Reset()
+	f.Observer.Publication.AggregateUse = identity.AggregatePublicAnonymous
+	s.store.RecordPublicStation(f)
+	if o := client(f.Recv); o.UptimeS != nil || o.HardwareTrust != "" {
+		t.Fatal("anonymous or withdrawn status")
+	}
+}
+
 func TestPublicSensorDisclosureRequiresAnAttributedRowAndOptIn(t *testing.T) {
 	s := testServer(nil)
 	now := time.Now().UTC()

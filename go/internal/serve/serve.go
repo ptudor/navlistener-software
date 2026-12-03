@@ -786,6 +786,9 @@ type observer struct {
 	HeightM         *float64                  `json:"height_m,omitempty"`
 	PositionPrecDeg *float64                  `json:"position_precision_deg,omitempty"`
 	SensorReporting bool                      `json:"sensor_reporting,omitempty"`
+	FirmwareVersion string                    `json:"firmware_version,omitempty"`
+	HardwareTrust   identity.HardwareTrust    `json:"hardware_trust,omitempty"`
+	UptimeS         *uint64                   `json:"uptime_s,omitempty"`
 	Sensors         *state.PublicSensorSample `json:"sensors,omitempty"`
 	// LastSeen (epoch seconds) and LastSeenS (age at serving time) are the
 	// station's receiver liveness: the most recent input of any kind the
@@ -956,6 +959,7 @@ func (s *Server) observers(now time.Time, st *state.Store, sources []config.Sour
 			profile, sample := st.PublicStation(o.ID, now)
 			o.ReceiverModel, o.CountryCode = profile.ReceiverModel, profile.CountryCode
 			o.SensorReporting, o.Sensors = profile.Sensors, sample
+			o.FirmwareVersion, o.UptimeS, o.HardwareTrust = st.PublicClient(o.ID, now)
 			if position, ok := st.PublicStationPosition(o.ID); ok {
 				lat, lon := position.LatDeg, position.LonDeg
 				o.LatDeg, o.LonDeg = &lat, &lon
