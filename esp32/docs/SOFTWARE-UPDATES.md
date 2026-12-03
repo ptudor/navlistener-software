@@ -340,7 +340,8 @@ requires another successful check before installation, including after reboot.
 The present spool is memory-backed, so an ordinary reboot can discard unacked
 observations. Automatic installation therefore uses this sequence:
 
-1. Wait for a healthy collector connection and for the spool to reach zero.
+1. With a healthy collector connection, capture the latest queued sequence and
+   wait for its durable ACK while new observations continue to enter the spool.
 2. Pause the receiver producer at a complete frame boundary.
 3. Capture the final sequence watermark and let the pusher drain through it.
 4. Require a durable ACK at or beyond that watermark.

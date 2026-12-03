@@ -254,7 +254,7 @@ def require_common_peer(tx, config):
             digest((directory / "signed-image.bin").read_bytes()) != tx["image_sha256"]):
         raise ValueError("the peer track has not independently authorized the identical common image")
 
-def adopt_common(number, peer_config, config, signers, bootstrap, transactions):
+def adopt_common(number, peer_config, config, signers, bootstrap, transactions, *, supersede=None):
     """Authorize the same signed application independently on Trusted."""
     if config["track"] != "trusted" or number <= 0:
         raise ValueError("adopt-common prepares the Trusted track of a numbered field release")
@@ -289,6 +289,10 @@ def adopt_common(number, peer_config, config, signers, bootstrap, transactions):
         superseded = {str(t["supersedes"]) for t in transactions.values() if "supersedes" in t}
         pending = {name for name, t in transactions.items() if t["phase"] != "complete" and name not in superseded}
         predecessor = origin.get("supersedes")
+        if supersede is not None:
+            if supersede <= 0 or supersede >= number or pending != {str(supersede)} or predecessor not in (None, supersede):
+                raise ValueError("supersede must name the pending Trusted predecessor of this common release")
+            predecessor = supersede
         base_timestamp = digest((root / "repository/metadata/timestamp.json").read_bytes())
         if pending:
             if not predecessor or pending != {str(predecessor)} or git("tag", "--list", TAGS["trusted"].format(predecessor)):
@@ -297,6 +301,8 @@ def adopt_common(number, peer_config, config, signers, bootstrap, transactions):
             # supersede the same common application that Trusted authorized.
             old = transactions[str(predecessor)]
             peer_old = load_transaction(source.parent / str(predecessor), peer_keys)
+            if origin.get("supersedes") is None and peer_old["phase"] != "complete":
+                raise ValueError("the Open predecessor must be published or superseded on its own track")
             if any(old.get(k) != peer_old[k] for k in ("sequence", "revision", "image_sha256", "common_application")):
                 raise ValueError("the two prepared predecessors name different common applications")
             prepared_predecessor(directory.parent / str(predecessor), signers, base_timestamp)
@@ -565,6 +571,8 @@ def main():
     p = sub.add_parser("adopt-common", help="prepare Trusted with the same signed field application")
     p.add_argument("--from-config", required=True, type=Path)
     p.add_argument("--release", required=True, type=int)
+    p.add_argument("--supersede-prepared", type=int, metavar="BUILD",
+                   help="extend a pending Trusted build whose same Open image has already been published")
     for name in ("init-test", "init-trusted", "init-open"):
         p = sub.add_parser(name); p.add_argument("--keys", required=True, type=Path); p.add_argument("--state", required=True, type=Path)
     p = sub.add_parser("test-release"); p.add_argument("--keys", required=True, type=Path); p.add_argument("--state", required=True, type=Path)
@@ -632,7 +640,7 @@ def main():
         transactions = {path.parent.name: load_transaction(path.parent, signers)
                         for path in (state / "transactions").glob("*/transaction.json")}
         if args.command == "adopt-common":
-            adopt_common(args.release,args.from_config,config,signers,bootstrap,transactions)
+            adopt_common(args.release,args.from_config,config,signers,bootstrap,transactions,supersede=args.supersede_prepared)
             return
         superseded = {str(tx["supersedes"]) for tx in transactions.values() if "supersedes" in tx}
         predecessor = getattr(args, "supersede_prepared", None)

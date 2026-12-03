@@ -342,6 +342,9 @@ static bool stage(uint64_t sequence) {
     record.status.staged=*release;record.staged_address=slot->address;record.status.state=UP_STAGED;
     journal_event(JOURNAL_OTA_READY,0);return persist();
 }
+static void report_quiescing(void) {
+    record.status.state=UP_QUIESCING;publish();
+}
 static bool install(uint64_t sequence,bool discard,bool automatic) {
     if(!record.status.staged.sequence || (sequence && sequence!=record.status.staged.sequence)){failure(UP_INELIGIBLE,false);return false;}
     // A staged release the running application has since caught up with (a newer build
@@ -367,18 +370,10 @@ static bool install(uint64_t sequence,bool discard,bool automatic) {
     if(!slot || slot->address!=record.staged_address || !verify_boot_signature(slot,&saved)){forget_staged();failure(UP_ARTIFACT,true);return false;}
     record.status.state=UP_WAITING_SAFE;publish();
     if(!discard && (!hooks.durable_link || !hooks.durable_link())){failure(UP_DURABILITY,false);record.status.state=UP_WAITING_SAFE;persist();return false;}
-    uint64_t final=0;size_t depth=0;spool_stats(NULL,NULL,&depth);
-    if(!discard && depth){failure(UP_ACK_TIMEOUT,false);record.status.state=UP_WAITING_SAFE;persist();return false;}
-    if(!hooks.pause || !hooks.resume || !hooks.pause(&final)){failure(UP_ACK_TIMEOUT,false);return false;}
-    record.status.state=UP_QUIESCING;publish();
-    bool drained=discard;
-    for(unsigned i=0;!discard && i<50;i++) {
-        if(is_cancelled()||!hooks.durable_link())break;
-        if(spool_acked()>=final){drained=true;break;}
-        vTaskDelay(pdMS_TO_TICKS(100));
+    if(!nvf_update_pause_for_reboot(&hooks,discard,is_cancelled,report_quiescing)){
+        failure(UP_ACK_TIMEOUT,false);record.status.state=UP_WAITING_SAFE;persist();return false;
     }
-    if(!drained){hooks.resume();failure(UP_ACK_TIMEOUT,false);record.status.state=UP_WAITING_SAFE;persist();return false;}
-    if(discard){spool_stats(NULL,NULL,&depth);record.status.discarded=depth;}
+    if(discard){size_t depth=0;spool_stats(NULL,NULL,&depth);record.status.discarded=depth;}
     if(discard) {
         uint32_t count=record.status.discarded;bool sent=false;
         xQueueOverwrite(discard_results,&count);

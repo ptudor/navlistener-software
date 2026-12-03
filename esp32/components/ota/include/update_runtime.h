@@ -10,6 +10,9 @@ typedef struct {
     bool (*pause)(uint64_t *watermark);
     void (*resume)(void);
 } nvf_update_hooks_t;
+// On success producers remain paused. A failed drain resumes them before returning.
+bool nvf_update_pause_for_reboot(const nvf_update_hooks_t *hooks, bool discard,
+                                 bool (*cancelled)(void), void (*quiescing)(void));
 esp_err_t nvf_update_start(const nvf_update_hooks_t *);
 esp_err_t nvf_update_init_default_nvs(void);
 // The wall-clock UTC the board trusts (rtc_policy.h: GNSS, else a validated RTC calendar),

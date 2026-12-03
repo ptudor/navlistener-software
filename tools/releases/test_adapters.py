@@ -426,6 +426,8 @@ class AdapterTests(unittest.TestCase):
                            common_application=identity, notes_sha256=digest(notes), build=build,
                            prepared_from_timestamp=tx['prepared_from_timestamp'], previous_timestamp=None)
             prior = release.load_transaction(trusted_state / 'transactions/7', trusted_signers)
+            later = trusted_state.with_name("delayed-trusted")
+            shutil.copytree(trusted_state, later)
             with contextlib.redirect_stdout(io.StringIO()):
                 release.finish(successor, next_tx, opened, open_signers, open_root, prepare_only=True)
                 with patch.object(release, 'git', side_effect=['8','1.0.0','']), self.assertRaisesRegex(ValueError,'different common'):
@@ -437,6 +439,18 @@ class AdapterTests(unittest.TestCase):
             next_trusted.load(bootstrap)
             self.assertEqual(next_trusted.channel_value('lab')['release_sequence'], 8)
             self.assertEqual(json.loads(next_trusted.target_bytes('releases','releases/7.json'))['sha256'], digest(image))
+
+            # Open can publish before Trusted. Advancing the pending Trusted
+            # branch still needs a matching predecessor and an explicit choice.
+            del next_tx['supersedes']
+            release.save_transaction(successor, next_tx, open_signers)
+            delayed = dict(trusted, state_dir=str(later))
+            with patch.object(release, 'git', side_effect=['8','1.0.0','']), self.assertRaisesRegex(ValueError, 'Open predecessor'):
+                release.adopt_common(8, open_path, delayed, trusted_signers, bootstrap, {'7': prior}, supersede=7)
+            release.save_transaction(directory, dict(tx, phase='complete'), open_signers)
+            with patch.object(release, 'git', side_effect=['8','1.0.0','']), contextlib.redirect_stdout(io.StringIO()):
+                release.adopt_common(8, open_path, delayed, trusted_signers, bootstrap, {'7': prior}, supersede=7)
+            self.assertEqual(release.load_transaction(later/'transactions/8', trusted_signers)['supersedes'], 7)
 
     def test_prepare_release_checks_the_local_inventory_before_publication(self):
         config_path = self.release_config(open_approved=False, publish_command=None)
