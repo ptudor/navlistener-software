@@ -67,6 +67,7 @@ int esp_http_client_read(esp_http_client_handle_t h,char *out,int n)
     fake_time += read_cost;
     if (short_read && offset >= 350) return 0;
     if (primary_failure == 3 && attempts == 1 && offset >= 350) return 0;
+    if (primary_failure == 4 && attempts == 1 && offset >= 350) return -1;
     if (n > 37) n = 37; // exercise fragmented headers and final short chunks
     if ((size_t)n > sizeof image-offset) n = sizeof image-offset;
     memcpy(out,image+offset,n); offset += n; return n;
@@ -154,22 +155,30 @@ int main(void)
     reset(); short_read=1; assert(nvf_ota_download(&request) != ESP_OK && aborted && !selected);
     reset(); fail_write=1; assert(nvf_ota_download(&request) != ESP_OK && aborted && !selected);
     reset(); fail_end=1; assert(nvf_ota_download(&request) != ESP_OK && ended && !aborted && !selected);
-    reset(); complete=0; assert(nvf_ota_download(&request) != ESP_OK && aborted && !selected);
+    reset(); complete=0; assert(nvf_ota_download(&request) == ESP_ERR_INVALID_RESPONSE && aborted && !selected);
     reset(); slot.subtype=0; assert(nvf_ota_download(&request) != ESP_OK && !begun);
     const char *origins[]={"https://firmware.intsat.net:443/firmware/open/v1/app.bin?build=1",
                           "https://firmware.intsat.space:443/firmware/open/v1/app.bin?build=1"};
     for (unsigned first=0; first<2; first++) {
         expected_urls[0]=origins[first];expected_urls[1]=origins[1-first];
-        for (int failure=1; failure<=3; failure++) {
+        for (int failure=1; failure<=4; failure++) {
             reset();primary_failure=failure;strcpy(request.url,expected_urls[0]);
             assert(nvf_ota_stage(&request,true,NULL,NULL)==ESP_OK && ended && !selected && attempts==2);
-            assert(aborted==(failure==3));
+            assert(aborted==(failure>=3));
             reset();primary_failure=failure;strcpy(request.url,expected_urls[0]);
             assert(nvf_ota_download(&request)==ESP_OK && selected && attempts==2);
         }
         reset();primary_failure=1;strcpy(request.url,expected_urls[0]);
         assert(nvf_ota_stage(&request,false,NULL,NULL)!=ESP_OK && attempts==1 && !selected);
     }
+    // Both hostnames close halfway through the response. On the scheduled retry
+    // the server is back and the first write replaces the partial inactive slot.
+    reset(); strcpy(request.url,origins[0]); short_read=1;
+    assert(nvf_ota_download(&request)==ESP_ERR_INVALID_RESPONSE && attempts==2 && aborted==2);
+    assert(written>0 && written<sizeof image && !ended && !selected);
+    short_read=0;
+    assert(nvf_ota_download(&request)==ESP_OK && attempts==3 && ended==1 && selected==1);
+    assert(!memcmp(flash,image,sizeof image));
     reset(); strcpy(request.url,"https://firmware.intsat.net/app.bin"); fail_write=1;
     assert(nvf_ota_download(&request) != ESP_OK && attempts == 1 && !selected);
     reset(); strcpy(request.url,"https://firmware.intsat.net/app.bin"); request.hash[0]^=1;

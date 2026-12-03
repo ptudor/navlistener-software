@@ -35,6 +35,15 @@ uint64_t nvf_update_retry(uint64_t now,unsigned attempt,uint32_t random) {
     uint64_t delay=attempt==0?3600:attempt==1?21600:86400;
     return now+delay+random%(delay/4+1);
 }
+uint64_t nvf_update_retry_after_error(uint64_t now,unsigned attempt,uint32_t random,unsigned error) {
+    if(error==UP_NETWORK || error==UP_NOT_FOUND) {
+        // Both hostnames can be on the same restarting server. Allow it to come
+        // back before the usual hour-long backoff, including on a local mirror.
+        if(attempt==0)return now+60+random%61;
+        attempt--;
+    }
+    return nvf_update_retry(now,attempt,random);
+}
 uint64_t nvf_update_settle(uint64_t next_check,uint64_t now,const uint8_t board_uid[NVF_BOARD_UID_SIZE],unsigned channel,uint32_t jitter,const nvf_tuf_io_t *io) {
     if(next_check>now)return next_check;
     uint64_t weekly=nvf_update_weekly(now,board_uid,channel,jitter,io);

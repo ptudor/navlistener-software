@@ -82,6 +82,12 @@ int main(void) {
     assert(nvf_update_weekly(now,eui,1,300,&io)==weekly+300);
     assert(nvf_update_weekly(weekly,eui,1,0,&io)==weekly+604800);
     assert(nvf_update_retry(now,0,0)==now+3600 && nvf_update_retry(now,1,0)==now+21600 && nvf_update_retry(now,20,0)==now+86400);
+    assert(nvf_update_retry_after_error(now,0,0,UP_NETWORK)==now+60);
+    assert(nvf_update_retry_after_error(now,0,60,UP_NOT_FOUND)==now+120);
+    assert(nvf_update_retry_after_error(now,1,0,UP_NETWORK)==now+3600);
+    assert(nvf_update_retry_after_error(now,2,0,UP_NETWORK)==now+21600);
+    assert(nvf_update_retry_after_error(now,3,0,UP_NETWORK)==now+86400);
+    assert(nvf_update_retry_after_error(now,0,0,UP_ARTIFACT)==now+3600);
     // A verdict that is not retried (rolled-back release still selected, cohort exclusion)
     // keeps a future slot and moves an overdue one past now, onto the weekly slot.
     assert(nvf_update_settle(now+5,now,eui,1,0,&io)==now+5);

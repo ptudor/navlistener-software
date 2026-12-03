@@ -216,7 +216,7 @@ static void failure(unsigned error,bool retry) {
     record.status.error=error;record.status.error_time=clock_now();
     if(record.status.staged.sequence)record.status.state=UP_STAGED;
     else record.status.state=UP_FAILED;
-    if(retry)record.status.next_check=nvf_update_retry(clock_now(),record.status.retry++,esp_random());
+    if(retry)record.status.next_check=nvf_update_retry_after_error(record.status.error_time,record.status.retry++,esp_random(),error);
     journal_event(JOURNAL_OTA_FAILED,error);persist();
     ESP_LOGW(TAG,"%s",nvf_update_error_name(error));
 }
@@ -540,7 +540,11 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
             if(rejected){record.status.failed=record.status.staged.sequence;record.status.staged.sequence=0;record.staged_address=0;record.status.state=UP_ROLLED_BACK;record.status.error=UP_TRIAL_FAILED;}
             else record.status.state=UP_STAGED; // power stopped before boot selection
         }
-    } else if(record.status.state==UP_DOWNLOADING || record.status.state==UP_CHECKING || record.status.state==UP_QUIESCING)record.status.state=UP_IDLE;
+    } else if(record.status.state==UP_DOWNLOADING) {
+        // Metadata already set the next weekly check. A reboot during the image
+        // transfer leaves a partial slot, so schedule a fresh check on reconnect.
+        record.status.received=0;record.status.next_check=0;record.status.state=UP_IDLE;
+    } else if(record.status.state==UP_CHECKING || record.status.state==UP_QUIESCING)record.status.state=UP_IDLE;
     if(!persist())return ESP_FAIL;
     admitted_command=record.status.last_command;
     discard_results=xQueueCreate(1,sizeof(uint32_t));discard_replies=xQueueCreate(1,sizeof(bool));

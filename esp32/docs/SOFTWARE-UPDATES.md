@@ -190,11 +190,12 @@ to the update origin. The origin still sees ordinary network metadata and can
 observe artifact requests. If the slot was missed while offline, the device
 checks 5–30 minutes after connectivity returns.
 
-Failures retry with randomized 1 hour, 6 hour, and then 24 hour delays. A manual
-check is immediate. A completed check whose answer is stable is not a failure:
-a device excluded by its rollout cohort, an incompatible or unknown board, or a
-channel that still selects a release this device already rolled back keeps its
-weekly slot. Each public check picks either firmware hostname with equal
+If the firmware service is unreachable or a transfer is interrupted, the first
+scheduled retry is 60–120 seconds later. Continued outages use randomized
+1 hour, 6 hour, and then 24 hour delays. Other retryable failures start at
+1 hour. A manual check is immediate. The device keeps its weekly slot when a
+completed check excludes it from a rollout, finds incompatible or unknown
+hardware, or selects a release it already rolled back. Each public check picks either firmware hostname with equal
 probability and verifies the full metadata chain there. A 404 for the next
 numbered root ends root rotation normally. A missing required file, transport
 failure or invalid metadata retries the refresh on the other hostname.
@@ -315,7 +316,11 @@ transfer, and time spent paused for spool pressure counts against neither:
 
 The image download starts on the hostname that supplied the verified metadata.
 A failed transfer retries from byte zero on the other public hostname.
-A configured enterprise mirror uses its own hostname throughout.
+A configured enterprise mirror retries on its own hostname. If both public
+names or the enterprise mirror are unavailable, the device saves its next
+attempt time. The running application keeps collecting while it waits. A reboot
+during a download discards partial progress and schedules a fresh check after
+reconnection.
 
 Before installation, the device fetches the current channel again. A withdrawn,
 superseded, expired, or newly ineligible staged release is forgotten without

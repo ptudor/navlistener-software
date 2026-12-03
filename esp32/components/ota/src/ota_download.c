@@ -138,8 +138,10 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
         n = got;
     }
     uint8_t digest[32];
-    if (!esp_http_client_is_complete_data_received(client) ||
-        mbedtls_sha256_finish(&sha, digest) || memcmp(digest, request->hash, 32)) {
+    if (!esp_http_client_is_complete_data_received(client)) {
+        *retry = true; err = ESP_ERR_INVALID_RESPONSE; goto done;
+    }
+    if (mbedtls_sha256_finish(&sha, digest) || memcmp(digest, request->hash, 32)) {
         *retry = true; err = ESP_ERR_INVALID_CRC; goto done;
     }
     err = esp_ota_end(handle); handle = 0; // end frees its handle even on failure

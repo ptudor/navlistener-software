@@ -33,6 +33,7 @@ int nvf_update_accept_command(nvf_update_status_t *,const nvf_update_command_t *
 bool nvf_update_offline_install_allowed(const nvf_update_status_t *,const nvf_tuf_trust_t *);
 uint64_t nvf_update_weekly(uint64_t now,const uint8_t board_uid[NVF_BOARD_UID_SIZE],unsigned channel,uint32_t jitter,const nvf_tuf_io_t *);
 uint64_t nvf_update_retry(uint64_t now,unsigned attempt,uint32_t random);
+uint64_t nvf_update_retry_after_error(uint64_t now,unsigned attempt,uint32_t random,unsigned error);
 // next_check after a check whose verdict is not retried: a stable eligibility result or a
 // release that already rolled back is an answer, so a slot still in the future stays and an
 // overdue one moves to the weekly slot (the first retry step when the clock cannot place
