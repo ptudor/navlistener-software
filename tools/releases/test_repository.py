@@ -53,7 +53,8 @@ class RepositoryTests(unittest.TestCase):
         self.repo.add_release(board_family="gnss-color-neo", sequence=31, version="0.1.0", revision="a" * 40,
             image=b"firmware fixture" * 50, boot_key_id="ab" * 32, provenance=b"{}", licenses=b"[]", notes=b"Test release\n")
 
-    def client(self, expected=0, second=None, profile=None, family=None, now=None, second_now=None, second_trusted=False, third=None, first=None):
+    def client(self, expected=0, second=None, profile=None, family=None, now=None, second_now=None,
+               second_trusted=False, third=None, first=None, revision=None):
         self.repo.publish_local()
         command = [str(CLIENT), str(first or self.directory), str(expected)]
         if second:
@@ -62,6 +63,8 @@ class RepositoryTests(unittest.TestCase):
             command.append(f"--profile={profile}")
         if family is not None:
             command.append(f"--family={family}")
+        if revision is not None:
+            command.append(f"--revision={revision}")
         if now is not None:
             command.append(f"--now={int(now.timestamp())}")
         if second_now is not None:
@@ -85,7 +88,9 @@ class RepositoryTests(unittest.TestCase):
         target = updater.get_targetinfo("releases/31.json")
         self.assertIsNotNone(target)
         updater.download_target(target, str(client / "manifest.json"))
-        self.assertEqual(json.loads((client / "manifest.json").read_bytes())["release_sequence"], 31)
+        manifest = json.loads((client / "manifest.json").read_bytes())
+        self.assertEqual(manifest["release_sequence"], 31)
+        self.assertEqual(manifest["partition_layout_id"], 3)
 
     def test_a_release_names_a_known_board_family(self):
         for family in ("", "gnss-colour", "gnss-color-neo2"):
@@ -333,8 +338,16 @@ class RepositoryTests(unittest.TestCase):
 
     def test_wrong_board_layout(self):
         self.repo.add_release(board_family="gnss-color-neo", sequence=32, version="0.1.1", revision="b" * 40, image=b"image", boot_key_id="ab" * 32,
-            provenance=b"{}", licenses=b"[]", notes=b"notes", layout=99)
+            provenance=b"{}", licenses=b"[]", notes=b"notes", layout=1)
         self.client(3002)
+
+    def test_universal_lab_candidate_respects_board_revision(self):
+        self.repo.add_release(board_family="gnss-color", sequence=32, version="0.1.1", revision="b" * 40,
+            image=b"image", boot_key_id="ab" * 32, provenance=b"{}", licenses=b"[]", notes=b"notes",
+            hardware_min=2, hardware_max=2)
+        self.assertIn("sequence=32", self.client(family="gnss-color-zed-x20", revision=2))
+        self.client(3002, family="gnss-color-zed-x20", revision=1)
+        self.client(3002, family="gnss-color-zed-x20", revision=3)
 
     def test_rollout_zero_and_withdrawal(self):
         self.repo.set_channel("lab", 31, "releases/31.json", percentage=0)

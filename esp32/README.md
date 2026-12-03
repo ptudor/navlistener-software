@@ -941,16 +941,16 @@ defer under spool pressure and never evict navigation records. Upgrade the
 collector before the firmware. See the [troubleshooting guide](../docs/NETWORK-DIAGNOSTICS.md)
 for interpretation, retrieval and the limits of the available counters.
 
-## On-demand OTA updates (ESP32-S3)
+<a id="on-demand-ota-updates-esp32-s3"></a>
 
-`NVF_OTA` enables a laptop-initiated HTTPS download into the inactive OTA slot.
-Install this baseline **over USB once**, including its rollback-capable bootloader.
-Reserved slots alone do not give older firmware an updater. Keep the factory
-application as the recovery image.
+## Firmware updates (ESP32-S3)
 
-The signed-update development baseline adds release channels, automatic checks,
-staging, fleet controls and production security profiles. Its remaining acceptance
-requirements and implementation contract are in [Software updates for the ESP32-S3 observer](docs/SOFTWARE-UPDATES.md).
+USB works on an unlocked bench board with both network links disconnected. For a
+board that will also test field updates, flash the open-track build with its
+public trust root and layout 3 rollback bootloader. The observer can then fetch
+signed releases over Wi-Fi or Ethernet and stage them in its inactive OTA slot.
+The factory image stays available for recovery. Follow the [bench-to-field test
+procedure](docs/UPDATE-OPERATIONS.md#test-an-automatic-update-on-one-board).
 
 ### Pair an update credential
 
@@ -975,16 +975,33 @@ identity history. The separate diagnostic journal survives that operation.
 
 ### Request an update
 
+From this directory, use the paired key to set the policy once. During an
+automatic Lab trial, the status command shows progress from discovery through
+confirmation after reboot.
+
+```sh
+python3 tools/ota.py --device "$DEVICE" set-policy --key-file "$PAIRING_KEY" --mode install --channel lab
+python3 tools/ota.py --device "$DEVICE" status
+```
+
+Select `--mode install --channel stable` when commissioning a field board
+for automatic updates. An operator can also request an immediate signed update
+with the paired CLI's `update` command. Both paths wait for a collector with
+durable acknowledgments and for queued observations to drain before selecting
+the new boot slot.
+
+### Attended direct-image recovery
+
 Serve the application binary (not a merged flash image) at a direct HTTPS URL
 with a trusted certificate, `200 OK` and a fixed Content-Length. Redirects and
 chunked downloads are rejected. Keep the matching binary locally:
 
 ```sh
-python3 tools/ota.py --device observer.example.invalid update \
+python3 tools/ota.py --device observer.example.invalid service-recovery \
   --key-file /path/to/private/observer-ota.key \
   --image build/s3-layout3/navfeeder-esp.bin \
-  --url https://firmware.example.invalid/navfeeder-esp.bin
-python3 tools/ota.py --device observer.example.invalid status
+  --url https://firmware.example.invalid/navfeeder-esp.bin \
+  --acknowledge-reboot-and-backlog-loss
 ```
 
 The helper authenticates the exact URL and local binary's SHA-256 using
@@ -1006,11 +1023,10 @@ WiFi association and collector availability are not boot-confirmation requiremen
 A failed metadata commit can leave either boot selection; any newly selected
 image has already passed validation. [ESP-IDF OTA and rollback](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/api-reference/system/ota.html)
 
-An accepted request reports **accepted**, then `status` shows downloading,
-failed, or rebooting. After reboot, inspect the running version and partition.
-The updater gives the collector up to five seconds to acknowledge the backlog
-before reboot; every remaining RAM/PSRAM record is lost at reboot. No flash spool
-is implemented. USB recovery remains available if no application can run.
+The local `GET /ota` response reports direct-image progress and the running
+partition. Direct-image recovery gives the collector up to five seconds to
+acknowledge the backlog before reboot. Any records still in RAM are lost.
+An unlocked bench board can also be recovered over USB.
 
 Host tests cover request/image rejection, fragmented/truncated downloads, wrong
 digests, flash failures and simulated interruption boundaries. Radio/TLS behavior,

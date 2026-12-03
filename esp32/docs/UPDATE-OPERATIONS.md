@@ -45,6 +45,83 @@ Build/flash instructions remain in the [ESP32 README](../README.md). The
 attended `first-boot-flash` command refuses builds that enable chip locking.
 No updater or release command runs eFuse programming.
 
+## Test an automatic update on one board
+
+Use one unlocked ESP32-S3 with a readable hardware manifest. Pick two open-track
+builds that trust the same root. The USB baseline must boot and collect on this
+board. The Lab candidate must have a higher release number and include the
+board's hardware revision. A local rebuild with the same number is already
+current for OTA purposes.
+
+**Check the candidate before it goes online.** From the software repository
+root, point `CANDIDATE` at the prepared transaction's `candidate` directory and
+`OPEN_ROOT` at the public bootstrap root used for the USB build. Set
+`BOARD_FAMILY` and `BOARD_REVISION` from the board manifest, for example
+`gnss-color-zed-x20` and `2` for X20 revision B. This runs the firmware's
+metadata verifier on the host with layout 3 and today's clock. Expect
+`refresh=0` and the intended release sequence.
+
+```sh
+make -C esp32/components/ota/test tuf-client
+cmp "$OPEN_ROOT" "$CANDIDATE/metadata/1.root.json" &&
+  esp32/components/ota/test/build/update_tuf_test "$CANDIDATE" 0 \
+    --profile=open --family="$BOARD_FAMILY" --revision="$BOARD_REVISION" --now="$(date +%s)"
+```
+
+**USB baseline.** From `esp32/`, in the pinned ESP-IDF environment, set
+`OPEN_BUILD` to the saved open baseline build directory and `PORT` to the
+bench board's USB port. On a board already using layout 3, the following
+works with Wi-Fi and Ethernet disconnected. The generated flash arguments
+write the bootloader, partition table, factory app and initial OTA selection.
+The board boots the freshly written factory app and retains its network
+settings, pairing key, update state and journal. A reset loses observations
+still buffered in RAM. Older layouts require the [USB migration procedure](../README.md#build--flash).
+
+```sh
+(
+  set -e
+  python tools/production_profile.py --profile open "$OPEN_BUILD/sdkconfig"
+  cd "$OPEN_BUILD"
+  python -m esptool --chip esp32s3 --port "$PORT" --baud 460800 write_flash @flash_args
+)
+```
+
+**Unattended Lab run.** Pair the local update key during setup, connect the
+board over Wi-Fi or Ethernet, and use a test collector that advertises
+`durable_ack`. Both firmware hosts must serve the Lab repository over HTTPS.
+A published `metadata/timestamp.json` must return HTTP 200, and a request for
+the next root version that does not exist must return HTTP 404. From `esp32/`,
+set `DEVICE` to the board's network address and `PAIRING_KEY` to its key file.
+
+```sh
+python3 tools/ota.py --device "$DEVICE" status
+python3 tools/ota.py --device "$DEVICE" set-policy --key-file "$PAIRING_KEY" --mode install --channel lab
+python3 tools/ota.py --device "$DEVICE" status
+```
+
+Record the confirmed starting `running_release` and verify `trust_profile=open`
+and `partition_layout_id=3`. Once status reports `mode=install` and
+`channel=lab`, leave the update to the device. The policy schedules its first
+check in 5–30 minutes with a valid clock. Poll status through the reboot.
+The pass condition is the expected `running_release`, `confirmed=true`, the
+same policy after reboot, and fresh observations at the collector. An HTTP
+acceptance response only records that a command entered the queue.
+
+| Bench exercise | Evidence to capture |
+| --- | --- |
+| Interrupt the uplink during download | The old release keeps running. The device retries and verifies the complete image before boot selection. |
+| Keep the firmware origin reachable but withhold durable collector ACKs | The image stages, the board reports `waiting-safe`, and the old release keeps collecting. Restoring durable ACKs and draining the queue lets an automatic retry install. |
+| Reset or cut power during an unconfirmed trial | The bootloader returns to the known-good image. Status records the failed release. A later check of the same candidate leaves the restored image running. |
+| Run the receiver at its normal maximum rate across download and reboot | Compare receiver timestamps and the last acknowledged sequence before reboot with the first observations of the next session. Queued records have a drain gate. UART input can still arrive while producers are paused. |
+| Disconnect both uplinks after a successful OTA and repeat the USB flash | The chosen USB image boots from factory with settings intact. Record its version on the console before reconnecting. |
+
+For field commissioning after the Lab and Canary trials, set the paired
+device to `--mode install --channel stable` and read the policy back. Stable
+promotion can then expand from 1% to 10% to 100% using the tested image.
+Monitor rollbacks and time to confirmation. Plan to run the track's
+`make release-refresh-online` weekly and monitor its timestamp expiry.
+Devices require fresh metadata even when the firmware stays on the same release.
+
 ## Store the test setup once
 
 Run from the software repository root. These are persistent folders outside
@@ -122,6 +199,12 @@ collector server, from one static directory per track:
 | --- | --- | --- |
 | Trusted | `/firmware/trusted/v1/` | `/usr/local/www/navlistener-firmware/trusted` |
 | Open | `/firmware/open/v1/` | `/usr/local/www/navlistener-firmware/open` |
+
+A server configured for the older `/firmware/v1/` URL needs explicit mappings
+for the track paths above. Before the first publication, a request for an empty
+track's `metadata/timestamp.json` should reach its directory and return HTTP
+404 on both hosts. After publication the same request must return HTTP 200 and
+identical signed bytes on both hosts.
 
 DNS aliases remain within their own domain, and TLS verifies the hostname
 actually used. The second domain helps with domain-specific failures; both
@@ -327,8 +410,8 @@ then:
 Create the open static directory on the server, install its publish wrapper,
 and confirm both hostnames serve `/firmware/open/v1/` under the
 [static origin requirements](SOFTWARE-UPDATES.md#static-origin-requirements).
-A board joins the track by one attended USB flash of an open build carrying
-the generated root; every later build arrives over the network:
+An attended USB flash of an open build carrying the generated root enrolls
+the board on this track. Build the USB baseline in its own directory.
 
 ```sh
 cd esp32
@@ -343,8 +426,9 @@ cd ..
 
 Set `open_approved` once the keys are backed up and the origin serves, then
 release with `RELEASE_CONFIG` naming the open configuration. New releases start
-in Lab; put development boards there with `ota.py set-policy --channel lab`
-and promote to Canary and Stable when they have held up. The updater needs a
+in Lab. Select Lab on the development board using the paired key and the
+[automatic update test procedure](#test-an-automatic-update-on-one-board),
+then promote to Canary and Stable after testing. The updater needs a
 readable hardware manifest: a board whose manifest EEPROM is unpopulated
 reports `ELIGIBILITY_HARDWARE_UNKNOWN` and stays on its running app.
 

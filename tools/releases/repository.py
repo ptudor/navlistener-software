@@ -314,7 +314,7 @@ class Repository:
         self.metadata_for("timestamp", Timestamp(snapshot_meta=MetaFile.from_data(self.versions["snapshot"], data, ["sha256"])))
 
     def add_release(self, *, sequence, version, revision, image, board_family, boot_key_id, provenance, licenses, notes,
-                    hardware_min=1, hardware_max=1, layout=1, minimum_updater=1):
+                    hardware_min=1, hardware_max=1, layout=3, minimum_updater=1):
         if sequence <= 0 or sequence >= 2**64 or len(image) > 0x400000:
             raise ValueError("release sequence or image size is outside the device profile")
         if board_family not in BOARD_FAMILIES.values():
