@@ -56,16 +56,32 @@ def descriptor(data):
 
 
 def program(chip, address, data):
-    # Use the pinned esptool stub's compressed writer so even a single selector
-    # sector is erased and written at exactly its original size.
-    packed = zlib.compress(data)
-    chip.flash_defl_begin(len(data), len(packed), address)
-    block = chip.FLASH_WRITE_SIZE
-    for offset in range(0, len(packed), block):
-        chip.flash_defl_block(packed[offset:offset + block], offset // block, timeout=30)
-    chip.flash_defl_finish(reboot=False, timeout=30)
-    if chip.read_flash(address, len(data)) != data:
-        raise ValueError(f"USB flash readback failed at {address:#x}")
+    if address % SECTOR or not data or len(data) % SECTOR:
+        raise ValueError("USB writes must consist of whole flash sectors")
+
+    def write(start, payload):
+        packed = zlib.compress(payload)
+        chip.flash_defl_begin(len(payload), len(packed), start)
+        block = chip.FLASH_WRITE_SIZE
+        for offset in range(0, len(packed), block):
+            chip.flash_defl_block(packed[offset:offset + block], offset // block, timeout=30)
+        chip.flash_defl_finish(reboot=False, timeout=30)
+
+    write(address, data)
+    actual = chip.read_flash(address, len(data))
+    if actual == data:
+        return
+    if len(actual) == len(data):
+        # A partially programmed sector can survive an otherwise successful USB
+        # transfer. Repair each affected sector once, then compare the entire slot.
+        for offset in range(0, len(data), SECTOR):
+            expected = data[offset:offset + SECTOR]
+            if actual[offset:offset + SECTOR] != expected:
+                chip.erase_region(address + offset, SECTOR)
+                write(address + offset, expected)
+        if chip.read_flash(address, len(data)) == data:
+            return
+    raise ValueError(f"USB flash readback failed at {address:#x}")
 
 
 def main():
@@ -107,6 +123,10 @@ def main():
         chip = rom.run_stub()
         chip.change_baud(460800)
         chip.flash_spi_attach(0)
+        detected = esptool.detect_flash_size(chip)
+        if not detected or esptool.flash_size_bytes(detected) < 16 * 1024 * 1024:
+            raise ValueError("layout-3 USB installation requires at least 16 MiB of flash")
+        chip.flash_set_parameters(esptool.flash_size_bytes(detected))
         if chip.read_flash(TABLE_OFFSET, len(expected_table)) != expected_table:
             raise ValueError("the receiver does not have the supported layout-3 partition table")
         otadata = table["otadata"]

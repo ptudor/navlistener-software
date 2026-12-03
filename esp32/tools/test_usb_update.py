@@ -45,6 +45,18 @@ class USBUpdateTests(unittest.TestCase):
         chip.read_flash.return_value = bytes(SECTOR)
         with self.assertRaisesRegex(ValueError, "readback failed"):
             program(chip, 0x19000, expected)
+        chip.erase_region.assert_called_once_with(0x19000, SECTOR)
+
+    def test_partial_sector_is_repaired_once_and_the_whole_image_is_rechecked(self):
+        chip = Mock(FLASH_WRITE_SIZE=128)
+        expected = b"A" * SECTOR + b"B" * SECTOR + b"C" * SECTOR
+        chip.read_flash.side_effect = [expected[:SECTOR] + bytes(SECTOR) + expected[2*SECTOR:], expected]
+        program(chip, 0x820000, expected)
+        chip.erase_region.assert_called_once_with(0x821000, SECTOR)
+        self.assertEqual(chip.flash_defl_begin.call_count, 2)
+        self.assertEqual(chip.read_flash.call_count, 2)
+        for call in chip.read_flash.call_args_list:
+            self.assertEqual(call.args, (0x820000, len(expected)))
 
 
 if __name__ == "__main__":
