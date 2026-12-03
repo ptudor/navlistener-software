@@ -356,12 +356,13 @@ def release_build(directory, tx, config, signers):
                     subprocess.run(["git", "checkout", "--quiet", "--detach", tx["revision"]], cwd=clone, check=True)
                 if git("rev-parse", "HEAD", cwd=clone) != tx["revision"]:
                     raise ValueError("isolated build checkout changed")
-                if index == 1:
-                    subprocess.run(["make", "-C", "go", "check"], cwd=clone, check=True)
                 request = {"source": str(clone), "build": str(directory / f"build-{index}"), "revision": tx["revision"], "root": config["root"], "profile": config["track"]}
                 if "common_application" in tx:
                     request.update(profile="common", roots=config["common_application"]["roots"])
                 result = subprocess.run(config["build_command"], cwd=clone, input=encoded(request), stdout=subprocess.PIPE, check=True)
+                if index == 1:
+                    # Firmware host tests use the pinned hardware catalogue fetched by IDF.
+                    subprocess.run(["make", "-C", "go", "check"], cwd=clone, check=True)
                 paths = json.loads(result.stdout)
                 values = {name: {"path": path, "sha256": digest(Path(path).read_bytes())} for name, path in paths.items()}
                 atomic(receipt, encoded(values), private=True)
