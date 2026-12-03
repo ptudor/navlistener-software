@@ -102,11 +102,7 @@ func TestIntegrationPreAuthorityReceiptMigration(t *testing.T) {
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, err := admin.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{name}.Sanitize()+" CASCADE"); err != nil {
-			t.Error(err)
-		}
-	}()
+	defer dropScratchSchema(t, ctx, admin, pgx.Identifier{name}.Sanitize())
 	dsn := orderTestDSN(baseDSN, "search_path", name+",public")
 	old, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -174,11 +170,7 @@ func TestIntegrationHardwareEvidenceReceipts(t *testing.T) {
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, err := admin.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{name}.Sanitize()+" CASCADE"); err != nil {
-			t.Error(err)
-		}
-	}()
+	defer dropScratchSchema(t, ctx, admin, pgx.Identifier{name}.Sanitize())
 	s, err := New(ctx, config.Store{DSN: orderTestDSN(baseDSN, "search_path", name+",public"), RawRetention: "7 days", CompressAfter: "1 day"}, integrationLog())
 	if err != nil {
 		t.Fatal(err)

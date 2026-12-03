@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ptudor/navlistener/internal/config"
 )
@@ -33,6 +34,34 @@ func testDSN(t *testing.T) string {
 }
 
 func integrationLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// schemaDropper is the part of a pool or a connection that runs a statement.
+type schemaDropper interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// dropScratchSchema drops a test's scratch schema, named as a quoted
+// identifier. The schema holds hypertables whose compression and retention
+// policies were installed a moment ago, and the extension runs a new policy at
+// once. The drop then waits for a job that is starting while that job waits for
+// a catalog lock the drop already holds, and PostgreSQL ends the deadlock by
+// aborting one of the two. When it aborts the drop nothing was dropped, and
+// the job it lost to is finished or gone a moment later, so the drop is run
+// again, as applyPolicies reruns its own transaction after the same conflict.
+func dropScratchSchema(t *testing.T, ctx context.Context, db schemaDropper, quoted string) {
+	t.Helper()
+	const attempts = 5
+	var err error
+	for range attempts {
+		if _, err = db.Exec(ctx, "DROP SCHEMA "+quoted+" CASCADE"); err == nil || !isTransientConflict(err) {
+			break
+		}
+		time.Sleep(policyRetryBackoff)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+}
 
 // clearLedger removes every replay claim of source. The ledger is keyed by
 // session_key, so a source's claims are reached through nav_frames_sessions.

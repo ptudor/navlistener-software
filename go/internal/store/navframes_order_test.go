@@ -60,11 +60,7 @@ func TestIntegrationRawOrderMigrationPlansCompression(t *testing.T) {
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, e := admin.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE"); e != nil {
-			t.Error(e)
-		}
-	}()
+	defer dropScratchSchema(t, ctx, admin, pgx.Identifier{schema}.Sanitize())
 	dsn := orderTestDSN(baseDSN, "search_path", schema+",public")
 	legacyPool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
