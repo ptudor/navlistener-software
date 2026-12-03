@@ -169,6 +169,13 @@ point 7. Product conformity also requires the applicable risk assessment,
 field evidence of timely delivery, and the manufacturer's vulnerability-handling
 and support processes. [Regulation (EU) 2024/2847](https://eur-lex.europa.eu/eli/reg/2024/2847/oj/eng)
 
+The Radio Equipment Directive also matters for internet-connected radio equipment
+placed on the EU market from 1 August 2025 through 10 December 2027. The EU lists
+EN 18031-1:2024 for the network-protection requirement, with conditions on its
+use. The product assessment can draw on signed release records, an observed OTA
+installation and a hardware rollback test. [Implementing Decision (EU) 2025/138](https://eur-lex.europa.eu/eli/dec_impl/2025/138/oj/eng)
+and [Delegated Regulation (EU) 2026/339](https://eur-lex.europa.eu/eli/reg_del/2026/339/oj/eng)
+
 Automatic modes require a valid hardware manifest with a stable typed board UID and board
 revision. A missing or corrupt manifest reports `ELIGIBILITY_HARDWARE_UNKNOWN`
 and keeps the device on its running app. The authenticated local service path
