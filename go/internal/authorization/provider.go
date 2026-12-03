@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ptudor/navlistener/internal/identity"
+	"github.com/ptudor/navlistener/internal/rolelimit"
 )
 
 const (
@@ -869,6 +870,16 @@ func (p *Provider) runCacheExpiry(ctx context.Context) {
 			p.mu.Unlock()
 		}
 	}
+}
+
+// RoleLimit reports the control-plane pool's demand on its database role and
+// that role's connection limit, for the startup check in package rolelimit. A
+// provider with no database reports an empty Pool, which that check ignores.
+func (p *Provider) RoleLimit(ctx context.Context) (rolelimit.Pool, error) {
+	if p.pool == nil {
+		return rolelimit.Pool{}, nil
+	}
+	return rolelimit.Read(ctx, "authorization", p.pool)
 }
 
 // Close releases the control-plane connection pool.

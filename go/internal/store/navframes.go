@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ptudor/gnss"
+	"github.com/ptudor/navlistener/internal/rolelimit"
 )
 
 // NavFrameQuery selects persisted raw nav frames for replay.
@@ -92,6 +93,12 @@ type StoredNavFrame struct {
 	MsgType                  int
 	SBFHeader                []byte // nil means legacy/unknown SBF revision and header
 	Raw                      []byte
+}
+
+// RoleLimit reports the historian pool's demand on its database role and that
+// role's connection limit, for the startup check in package rolelimit.
+func (s *Store) RoleLimit(ctx context.Context) (rolelimit.Pool, error) {
+	return rolelimit.Read(ctx, "store", s.pool)
 }
 
 // Close releases the connection pool.

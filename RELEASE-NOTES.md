@@ -1,5 +1,19 @@
 # Unreleased
 
+- A restart no longer replaces the historian's compression and retention policies when they
+  already match the configuration. Every start used to remove and add all ten, which gave each
+  job a new id, discarded its run history and made all ten due at once. A server with
+  `timescaledb.max_background_workers = 8` then logged `failed to launch job ... out of
+  background workers` for four of them on each start; those ran later, on retry. A policy is now
+  replaced only when it is missing, unscheduled, duplicated or holding a different interval.
+  Tested against TimescaleDB 2.25; on a 2.31 deployment the new comparison was run read-only
+  and found all ten installed policies already as configured.
+- The collector warns at startup when its database role's `CONNECTION LIMIT` is below what its
+  pools can open. The historian pool and the authorization pool usually connect as one role,
+  and PostgreSQL counts both against that role's limit, across databases. A limit of 8 under
+  pools of 6 and 3 worked until both were busy together, then refused connections with `too
+  many connections for role`, seen as retried event writes and failed authorization rechecks.
+  The warning names the role, its limit and the pools' total.
 - The independent reference-orbit check no longer warns about every satellite after a
   restart. A position is propagated for a whole second, the one the feed serves as `tow`,
   but it was stamped with the collector's tick, which falls at whatever fraction of a second

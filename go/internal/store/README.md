@@ -341,9 +341,20 @@ and detector state are still rebuilt from the broadcast after a restart.
 
 ### Retention and compression policies
 
-`applyPolicies` installs ten policies at startup, in one transaction (remove-then-add each, so a
-changed interval actually applies on an existing deployment, and all-or-nothing, so an
-interrupted start never leaves a hypertable with no policy):
+`applyPolicies` keeps ten policies installed and checks them at startup, in one transaction. A
+policy already installed as configured (one scheduled job of that kind on the hypertable,
+holding the configured interval) is left alone, so its job id, run history and schedule survive
+a restart. One that is missing, unscheduled, duplicated or holding another interval is replaced
+by remove-then-add: `add_*` with `if_not_exists` is a silent no-op when a policy exists, so on
+its own it would never apply a changed interval. The replacements are all-or-nothing, so an
+interrupted start never leaves a hypertable with no policy.
+
+Replacing all ten on every start, as earlier builds did, made every job due at the same
+instant. That asks for ten background workers at once; a server configured with
+`timescaledb.max_background_workers = 8` logged `failed to launch job ... out of background
+workers` for four of them at each start, and those ran on a later retry. An operator's
+`alter_job` change to a policy's schedule now survives a restart; unscheduling one does not,
+because a policy that never runs is treated as not installed.
 
 | Hypertable | Compression after | Retention | From |
 |---|---|---|---|

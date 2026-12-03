@@ -88,6 +88,17 @@ default) means the DSN's own `pool_max_conns` when it carries one, otherwise `8`
 rejected at load. `-check-config` sizes the pool exactly as `store.New` does (one
 `Store.PoolConfig`), so the two cannot disagree.
 
+A database role created with a `CONNECTION LIMIT` needs one that covers every pool connecting
+as it. PostgreSQL counts a role's sessions across all databases of the cluster, so when
+`[authorization]` connects as the same role its pool counts too: the DSN's `pool_max_conns`,
+or pgx's default of four or the CPU count, whichever is larger. Leave room for an operator's
+own session as that role. A limit below the total breaks nothing until both pools are busy
+together, and then shows only as an occasional `too many connections for role` on a write or
+an authorization lookup. The collector therefore reads the limit at startup and logs a warning
+naming the role, its limit and the pools' total when the limit is the smaller
+(`internal/rolelimit`). It cannot make that check under `-check-config`, which opens no
+connection.
+
 ### `[authorization]` — production control-plane resolution
 
 Setting `dsn` replaces static credential rows; it never supplements or falls back to them.

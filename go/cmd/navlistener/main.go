@@ -362,6 +362,7 @@ func run() int {
 	} else {
 		close(storeDone)
 	}
+	warnOnRoleConnectionLimit(ctx, log, roleLimitedPools(authProvider, historian))
 
 	stationManager := stationcontrol.New(cfg.Reception, func(c identity.ObserverContext, site reception.Site, now time.Time) reception.Expectation {
 		// Public broadcasts or the station's own organization; never the all-source operator view.

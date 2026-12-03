@@ -657,13 +657,14 @@ func verifyRequiredColumns(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 // applyPolicies installs the columnar-compression and raw-retention policies at the
-// configured intervals (idempotent; reset so the interval can change). The
+// configured intervals. It is idempotent: a policy already installed as
+// configured keeps its job, and one that differs is replaced. The
 // intervalRe check here is defense-in-depth : config.finalize applies the
 // same config.IntervalRe so `-check-config` catches a malformed interval up front,
 // but this guard against the later SQL-DDL interpolation stays regardless of
 // caller.
 func applyPolicies(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, cfg config.Store) error {
-	// regression fix follow-through: replacing all six policies in ONE transaction
+	// regression fix follow-through: replacing policies in ONE transaction
 	// holds locks on the extension's job catalog for the whole sequence, which can
 	// deadlock against the background scheduler if it is executing one of those
 	// very policies at startup. A deadlock is transient by definition — PostgreSQL
@@ -734,7 +735,7 @@ func applyPoliciesWithHook(ctx context.Context, pool *pgxpool.Pool, log *slog.Lo
 	}
 
 	// every replacement runs in ONE transaction. Each policy is
-	// changed by remove-then-add, so as twelve autocommit statements any error,
+	// changed by remove-then-add, so as autocommit statements any error,
 	// timeout, or interruption between a remove and its add left that hypertable
 	// with NO compression or NO retention. Startup returned an error, but the
 	// database was already mutated — and if the previous binary kept serving, the
@@ -758,74 +759,32 @@ func applyPoliciesWithHook(ctx context.Context, pool *pgxpool.Pool, log *slog.Lo
 		return err
 	}
 
-	if err := exec(`SELECT remove_compression_policy('nav_frames', if_exists => true)`); err != nil {
-		return err
+	policies := historianPolicies(compAfter, rawRet)
+	current, err := policiesAsConfigured(ctx, tx, policies)
+	if err != nil {
+		return fmt.Errorf("read installed policies: %w", err)
 	}
-	if err := exec(fmt.Sprintf(`SELECT add_compression_policy('nav_frames', INTERVAL '%s', if_not_exists => true)`, compAfter)); err != nil {
-		return fmt.Errorf("compression policy: %w", err)
-	}
-	if err := exec(`SELECT remove_retention_policy('nav_frames', if_exists => true)`); err != nil {
-		return err
-	}
-	if err := exec(fmt.Sprintf(`SELECT add_retention_policy('nav_frames', INTERVAL '%s', if_not_exists => true)`, rawRet)); err != nil {
-		return fmt.Errorf("retention policy: %w", err)
-	}
-
-	// Feed snapshots are the light replay/backfill record: compress after 7 days,
-	// drop after 90 days (docs/OUTPUT.md §4). remove-then-add (the
-	// nav_frames pattern above) so a future change to these interval constants
-	// actually applies on an existing deployment — add_* with if_not_exists is a
-	// silent no-op when a policy already exists.
-	if err := exec(`SELECT remove_compression_policy('gnss_snapshots', if_exists => true)`); err != nil {
-		return err
-	}
-	if err := exec(`SELECT add_compression_policy('gnss_snapshots', INTERVAL '7 days', if_not_exists => true)`); err != nil {
-		return fmt.Errorf("snapshot compression policy: %w", err)
-	}
-	if err := exec(`SELECT remove_retention_policy('gnss_snapshots', if_exists => true)`); err != nil {
-		return err
-	}
-	if err := exec(`SELECT add_retention_policy('gnss_snapshots', INTERVAL '90 days', if_not_exists => true)`); err != nil {
-		return fmt.Errorf("snapshot retention policy: %w", err)
-	}
-	// events are retention-less BY DESIGN (durability of the confirmed
-	// integrity record) — compression only, never a retention policy here.
-	// Event evidence is retention-less like the events it explains.
-	if err := exec(`SELECT remove_compression_policy('event_evidence_samples', if_exists => true)`); err != nil {
-		return err
-	}
-	if err := exec(`SELECT add_compression_policy('event_evidence_samples', INTERVAL '30 days', if_not_exists => true)`); err != nil {
-		return fmt.Errorf("event evidence compression policy: %w", err)
-	}
-	if err := exec(`SELECT remove_compression_policy('gnss_events', if_exists => true)`); err != nil {
-		return err
-	}
-	if err := exec(`SELECT add_compression_policy('gnss_events', INTERVAL '30 days', if_not_exists => true)`); err != nil {
-		return fmt.Errorf("events compression policy: %w", err)
-	}
-	// Board samples share the raw evidence retention/dedup horizon. Their own
-	// table and source/kind compression keep timing separate from navigation.
-	for _, sql := range []string{
-		`SELECT remove_compression_policy('observer_samples', if_exists => true)`,
-		fmt.Sprintf(`SELECT add_compression_policy('observer_samples', INTERVAL '%s', if_not_exists => true)`, compAfter),
-		`SELECT remove_retention_policy('observer_samples', if_exists => true)`,
-		fmt.Sprintf(`SELECT add_retention_policy('observer_samples', INTERVAL '%s', if_not_exists => true)`, rawRet),
-	} {
-		if err := exec(sql); err != nil {
-			return fmt.Errorf("board sample policy: %w", err)
+	// A policy that is already installed as configured is left alone. Replacing
+	// it regardless gave the job a new id on every start, discarding its run
+	// history, and made every policy due at the same instant: ten jobs then asked
+	// for background workers at once, more than a modestly sized
+	// timescaledb.max_background_workers has, and the extension logged "failed to
+	// launch job ... out of background workers" for the rest on each restart.
+	// Only a missing, duplicated, unscheduled or differently configured policy is
+	// replaced, by remove-then-add: add_* with if_not_exists is a silent no-op
+	// when a policy exists, so it alone would never apply a changed interval.
+	replaced := 0
+	for i, p := range policies {
+		if current[i] {
+			continue
 		}
-	}
-	// Receiver RF samples use the same evidence horizon while remaining in a
-	// dedicated table whose segment key supports station/kind model replay.
-	for _, sql := range []string{
-		`SELECT remove_compression_policy('rf_samples', if_exists => true)`,
-		fmt.Sprintf(`SELECT add_compression_policy('rf_samples', INTERVAL '%s', if_not_exists => true)`, compAfter),
-		`SELECT remove_retention_policy('rf_samples', if_exists => true)`,
-		fmt.Sprintf(`SELECT add_retention_policy('rf_samples', INTERVAL '%s', if_not_exists => true)`, rawRet),
-	} {
-		if err := exec(sql); err != nil {
-			return fmt.Errorf("RF sample policy: %w", err)
+		if err := exec(p.removeSQL()); err != nil {
+			return fmt.Errorf("%s: %w", p.label, err)
 		}
+		if err := exec(p.addSQL()); err != nil {
+			return fmt.Errorf("%s: %w", p.label, err)
+		}
+		replaced++
 	}
 
 	// Nothing above is visible to any other session until this commits, so the
@@ -833,8 +792,118 @@ func applyPoliciesWithHook(ctx context.Context, pool *pgxpool.Pool, log *slog.Lo
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit policies: %w", err)
 	}
-	log.Info("historian policies applied", "compress_after", compAfter, "raw_retention", rawRet)
+	log.Info("historian policies applied", "compress_after", compAfter, "raw_retention", rawRet,
+		"installed", replaced, "unchanged", len(policies)-replaced)
 	return nil
+}
+
+// The extension's job procedures behind the two kinds of policy, as
+// timescaledb_information.jobs names them.
+const (
+	policyCompression = "policy_compression"
+	policyRetention   = "policy_retention"
+)
+
+// historianPolicy is one compression or retention policy the collector owns.
+type historianPolicy struct {
+	table    string // hypertable, resolved through the search path like the DDL
+	proc     string // policyCompression or policyRetention
+	interval string // config.IntervalRe-shaped, or a constant below
+	label    string // error prefix
+}
+
+// historianPolicies is the complete set, in the order it is applied.
+func historianPolicies(compAfter, rawRet string) []historianPolicy {
+	return []historianPolicy{
+		{"nav_frames", policyCompression, compAfter, "compression policy"},
+		{"nav_frames", policyRetention, rawRet, "retention policy"},
+		// Feed snapshots are the light replay/backfill record: compress after 7
+		// days, drop after 90 days (docs/OUTPUT.md §4).
+		{"gnss_snapshots", policyCompression, "7 days", "snapshot compression policy"},
+		{"gnss_snapshots", policyRetention, "90 days", "snapshot retention policy"},
+		// events are retention-less BY DESIGN (durability of the confirmed
+		// integrity record) — compression only, never a retention policy here.
+		// Event evidence is retention-less like the events it explains.
+		{"event_evidence_samples", policyCompression, "30 days", "event evidence compression policy"},
+		{"gnss_events", policyCompression, "30 days", "events compression policy"},
+		// Board samples share the raw evidence retention/dedup horizon. Their own
+		// table and source/kind compression keep timing separate from navigation.
+		{"observer_samples", policyCompression, compAfter, "board sample policy"},
+		{"observer_samples", policyRetention, rawRet, "board sample policy"},
+		// Receiver RF samples use the same evidence horizon while remaining in a
+		// dedicated table whose segment key supports station/kind model replay.
+		{"rf_samples", policyCompression, compAfter, "RF sample policy"},
+		{"rf_samples", policyRetention, rawRet, "RF sample policy"},
+	}
+}
+
+// intervalKey is the job configuration key that holds the policy's interval.
+func (p historianPolicy) intervalKey() string {
+	if p.proc == policyRetention {
+		return "drop_after"
+	}
+	return "compress_after"
+}
+
+func (p historianPolicy) removeSQL() string {
+	if p.proc == policyRetention {
+		return fmt.Sprintf(`SELECT remove_retention_policy('%s', if_exists => true)`, p.table)
+	}
+	return fmt.Sprintf(`SELECT remove_compression_policy('%s', if_exists => true)`, p.table)
+}
+
+func (p historianPolicy) addSQL() string {
+	if p.proc == policyRetention {
+		return fmt.Sprintf(`SELECT add_retention_policy('%s', INTERVAL '%s', if_not_exists => true)`, p.table, p.interval)
+	}
+	return fmt.Sprintf(`SELECT add_compression_policy('%s', INTERVAL '%s', if_not_exists => true)`, p.table, p.interval)
+}
+
+// policiesAsConfiguredSQL returns the ordinal of each wanted policy that is
+// installed exactly as wanted: one job of that kind on that hypertable,
+// scheduled, holding the wanted interval. The extension stores the interval as
+// PostgreSQL prints it, so the wanted one is printed the same way before the
+// comparison ("3 hours" is stored as "03:00:00"). A difference in spelling can
+// only make a policy look changed, which replaces it: the previous behaviour.
+// to_regclass and quote_ident answer NULL for a job with no hypertable instead
+// of raising.
+const policiesAsConfiguredSQL = `
+SELECT w.ord::int
+  FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+       WITH ORDINALITY AS w(tbl, proc, key, every, ord)
+ CROSS JOIN LATERAL (
+       SELECT count(*) AS jobs,
+              count(*) FILTER (WHERE j.scheduled
+                                 AND j.config->>w.key = w.every::interval::text) AS as_wanted
+         FROM timescaledb_information.jobs j
+        WHERE j.proc_name = w.proc
+          AND to_regclass(quote_ident(j.hypertable_schema) || '.' || quote_ident(j.hypertable_name))
+              = to_regclass(w.tbl)) installed
+ WHERE installed.jobs = 1 AND installed.as_wanted = 1`
+
+// policiesAsConfigured reports, by index into policies, which are already
+// installed as wanted.
+func policiesAsConfigured(ctx context.Context, tx pgx.Tx, policies []historianPolicy) (map[int]bool, error) {
+	tables := make([]string, len(policies))
+	procs := make([]string, len(policies))
+	keys := make([]string, len(policies))
+	intervals := make([]string, len(policies))
+	for i, p := range policies {
+		tables[i], procs[i], keys[i], intervals[i] = p.table, p.proc, p.intervalKey(), p.interval
+	}
+	rows, err := tx.Query(ctx, policiesAsConfiguredSQL, tables, procs, keys, intervals)
+	if err != nil {
+		return nil, err
+	}
+	ordinals, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, err
+	}
+	current := make(map[int]bool, len(ordinals))
+	for _, ord := range ordinals {
+		current[ord-1] = true
+	}
+	return current, nil
 }
 
 // Idle-recovery probe budgets. idleHealthPingTO bounds one probe (the
