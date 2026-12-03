@@ -1,4 +1,5 @@
 #include "ota_download.h"
+#include "update_memory.h"
 #include "../../../../common/endpoint_fallback.h"
 #include "sdkconfig.h"
 #include "nvf_board.h"
@@ -89,14 +90,14 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
         .event_handler=header,.user_data=&encoded,
         .url = url, .crt_bundle_attach = esp_crt_bundle_attach,
         .transport_type = HTTP_TRANSPORT_OVER_SSL, .disable_auto_redirect = true,
-        .timeout_ms = 10000, .buffer_size = 4096,
+        .timeout_ms = 10000, .buffer_size = 1024,
     };
     ota_deadlines deadlines;
     deadlines_start(&deadlines);
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) return ESP_ERR_NO_MEM;
     esp_http_client_set_header(client,"Accept-Encoding","identity");
-    uint8_t *buffer = malloc(4096);
+    uint8_t *buffer = nvf_update_alloc(4096);
     esp_ota_handle_t handle = 0;
     mbedtls_sha256_context sha; mbedtls_sha256_init(&sha);
     esp_err_t err = buffer ? esp_http_client_open(client, 0) : ESP_ERR_NO_MEM;

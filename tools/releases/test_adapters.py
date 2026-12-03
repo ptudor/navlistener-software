@@ -408,6 +408,36 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual(candidate.channel_value("lab")["release_sequence"], 7)
                 self.assertEqual(candidate.channel_value("stable")["release_sequence"], 0)
 
+            # A second privately prepared common build extends each track's own
+            # history. Refuse a pending Trusted build that names other bytes.
+            successor = state / "transactions/8"
+            successor.mkdir()
+            (successor / 'notes.md').write_bytes(notes)
+            unsigned = bytearray(Path(tx['build']['image']['path']).read_bytes())
+            unsigned[48:63] = b'1.0.0+8.def5678'
+            revision8 = 'def5678' + '0' * 33
+            build = dict(tx['build'])
+            for name, data in {'image': unsigned, 'provenance': encoded(dict(provenance,
+                    source_revision=revision8, unsigned_image_sha256=digest(unsigned)))}.items():
+                artifact = successor / name
+                artifact.write_bytes(data)
+                build[name] = {'path': str(artifact), 'sha256': digest(data)}
+            next_tx = dict(sequence=8, supersedes=7, version='1.0.0', revision=revision8, phase='built',
+                           common_application=identity, notes_sha256=digest(notes), build=build,
+                           prepared_from_timestamp=tx['prepared_from_timestamp'], previous_timestamp=None)
+            prior = release.load_transaction(trusted_state / 'transactions/7', trusted_signers)
+            with contextlib.redirect_stdout(io.StringIO()):
+                release.finish(successor, next_tx, opened, open_signers, open_root, prepare_only=True)
+                with patch.object(release, 'git', side_effect=['8','1.0.0','']), self.assertRaisesRegex(ValueError,'different common'):
+                    release.adopt_common(8, open_path, trusted, trusted_signers, bootstrap, {'7': dict(prior, image_sha256='0'*64)})
+                with patch.object(release, 'git', side_effect=['8','1.0.0','']):
+                    release.adopt_common(8, open_path, trusted, trusted_signers, bootstrap, {'7': prior})
+            release.require_common_peer(next_tx, opened)
+            next_trusted = Repository(trusted_state / 'transactions/8/candidate', trusted_signers)
+            next_trusted.load(bootstrap)
+            self.assertEqual(next_trusted.channel_value('lab')['release_sequence'], 8)
+            self.assertEqual(json.loads(next_trusted.target_bytes('releases','releases/7.json'))['sha256'], digest(image))
+
     def test_prepare_release_checks_the_local_inventory_before_publication(self):
         config_path = self.release_config(open_approved=False, publish_command=None)
         config, signers, root = release.configuration(config_path, prepare_only=True)

@@ -287,8 +287,19 @@ def adopt_common(number, peer_config, config, signers, bootstrap, transactions):
             return
     else:
         superseded = {str(t["supersedes"]) for t in transactions.values() if "supersedes" in t}
-        if any(t["phase"] != "complete" and name not in superseded for name, t in transactions.items()):
-            raise ValueError("finish the current Trusted transaction first")
+        pending = {name for name, t in transactions.items() if t["phase"] != "complete" and name not in superseded}
+        predecessor = origin.get("supersedes")
+        base_timestamp = digest((root / "repository/metadata/timestamp.json").read_bytes())
+        if pending:
+            if not predecessor or pending != {str(predecessor)} or git("tag", "--list", TAGS["trusted"].format(predecessor)):
+                raise ValueError("finish the current Trusted transaction first")
+            # Extend Trusted's own verified graph. The other track can only
+            # supersede the same common application that Trusted authorized.
+            old = transactions[str(predecessor)]
+            peer_old = load_transaction(source.parent / str(predecessor), peer_keys)
+            if any(old.get(k) != peer_old[k] for k in ("sequence", "revision", "image_sha256", "common_application")):
+                raise ValueError("the two prepared predecessors name different common applications")
+            prepared_predecessor(directory.parent / str(predecessor), signers, base_timestamp)
         directory.mkdir(parents=True, exist_ok=True)
         notes = (source / "notes.md").read_bytes()
         if digest(notes) != origin["notes_sha256"]:
@@ -297,8 +308,9 @@ def adopt_common(number, peer_config, config, signers, bootstrap, transactions):
         immutable(directory / "signed-image.bin", data)
         tx = {k: origin[k] for k in ("sequence", "version", "revision", "notes_sha256", "image_sha256",
                                      "firmware_key_id", "common_application")}
-        tx.update(phase="signed", previous_timestamp=None,
-                  prepared_from_timestamp=digest((root / "repository/metadata/timestamp.json").read_bytes()), build={})
+        tx.update(phase="signed", previous_timestamp=None, prepared_from_timestamp=base_timestamp, build={})
+        if pending:
+            tx["supersedes"] = predecessor
         for name in ("image", "elf", "licenses", "provenance"):
             item = origin["build"][name]
             contents = Path(item["path"]).read_bytes()

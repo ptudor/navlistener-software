@@ -54,7 +54,7 @@ CONFIG_MCPWM_ISR_CACHE_SAFE=y
 
 # N16R8 has 8 MiB octal PSRAM. Put eligible Wi-Fi and lwIP allocations in
 # PSRAM so TCP can queue packets without exhausting the internal heap that
-# Wi-Fi DMA and hardware AES need. The network allocators fall back to
+# Wi-Fi DMA needs. The network allocators fall back to
 # internal RAM when PSRAM is absent. Task stacks stay internal.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
@@ -67,6 +67,10 @@ CONFIG_NVF_SPOOL_PSRAM=y
 # Put large TLS allocations in PSRAM when available. Small crypto allocations
 # normally stay internal. The allocator also supports operation without PSRAM.
 CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
+# The S3 AES accelerator needs temporary DMA-capable buffers for TLS records
+# in PSRAM. Concurrent collector and OTA sessions can exhaust that internal
+# pool. Software AES encrypts and authenticates the same TLS records in place.
+CONFIG_MBEDTLS_HARDWARE_AES=n
 
 # NVF_MANIFEST_FACTORY_INIT is deliberately absent: programming a blank manifest
 # EEPROM is a manufacturing step, enabled explicitly for that one build.
