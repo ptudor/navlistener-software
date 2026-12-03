@@ -304,22 +304,30 @@ static bool partition_hash(const esp_partition_t *slot,size_t length,uint8_t out
     if(ok)ok=mbedtls_sha256_finish(&hash,out)==0;
     mbedtls_sha256_free(&hash);return ok;
 }
-static bool verify_boot_signature(const esp_partition_t *slot,const nvf_update_release_t *release) {
-    if(release->length<8192 || release->length%4096 || release->length>slot->size)return false;
-    uint32_t padded=(uint32_t)release->length-4096;uint8_t image_hash[32],artifact_hash[32];
-    if(!partition_hash(slot,release->length,artifact_hash) || memcmp(artifact_hash,release->hash,32) ||
-       !partition_hash(slot,padded,image_hash))return false;
-    ets_secure_boot_sig_block_t *block=nvf_update_alloc(sizeof *block);if(!block)return false;
-    bool valid=false;
+static unsigned stored_artifact_error(const esp_partition_t *slot,const nvf_update_release_t *release) {
+    if(!slot)return UP_STORAGE;
+    if(release->length<8192 || release->length%4096 || release->length>slot->size)return UP_ARTIFACT;
+    uint8_t actual[32];
+    if(!partition_hash(slot,release->length,actual) || memcmp(actual,release->hash,sizeof actual))
+        return UP_STORAGE;
+    return UP_OK;
+}
+static unsigned verify_stored_release(const esp_partition_t *slot,const nvf_update_release_t *release) {
+    unsigned error=stored_artifact_error(slot,release);
+    if(error!=UP_OK)return error;
+    uint32_t padded=(uint32_t)release->length-4096;uint8_t image_hash[32];
+    if(!partition_hash(slot,padded,image_hash))return UP_STORAGE;
+    ets_secure_boot_sig_block_t *block=nvf_update_alloc(sizeof *block);if(!block)return UP_STORAGE;
+    error=UP_ARTIFACT;
     for(unsigned i=0;i<3;i++) {
-        if(esp_partition_read(slot,padded+i*sizeof *block,block,sizeof *block)!=ESP_OK)break;
+        if(esp_partition_read(slot,padded+i*sizeof *block,block,sizeof *block)!=ESP_OK){error=UP_STORAGE;break;}
         uint8_t key_hash[32],verified[32];
         if(block->magic_byte!=0xe7 || block->version!=2 ||
            esp_rom_crc32_le(0,(uint8_t*)block,offsetof(ets_secure_boot_sig_block_t,block_crc))!=block->block_crc ||
            memcmp(block->image_digest,image_hash,32)||!sha256(&block->key,sizeof block->key,key_hash)||memcmp(key_hash,release->boot_key,32))continue;
-        if(ets_rsa_pss_verify(&block->key,block->signature,image_hash,verified)){valid=true;break;}
+        if(ets_rsa_pss_verify(&block->key,block->signature,image_hash,verified)){error=UP_OK;break;}
     }
-    free(block);return valid;
+    free(block);return error;
 }
 static bool stage(uint64_t sequence) {
     unsigned attempt=record.status.retry;
@@ -328,7 +336,8 @@ static bool stage(uint64_t sequence) {
     nvf_update_release_t *release=&record.status.available;
     if(!sequence && (!release->sequence || release->sequence<=record.status.running))return true;
     if(!release->sequence || release->sequence<=record.status.running || (sequence && sequence!=release->sequence)){failure(UP_INELIGIBLE,false);return false;}
-    nvf_ota_request_t request;char hex[65];nvf_ota_hex(release->hash,32,hex);
+    nvf_ota_request_t request = {.expected_length = release->length};
+    char hex[65];nvf_ota_hex(release->hash,32,hex);
     const char *name=strrchr(release->artifact,'/');if(!name){failure(UP_META_INVALID,false);return false;}
     int n=snprintf(request.url,sizeof request.url,REPO_URL "targets/%.*s/%s.%s",checked_host,nvf_update_profile_name(hooks.device.profile),(int)(name-release->artifact),release->artifact,hex,name+1);
     if(n<0 || n>=(int)sizeof request.url){failure(UP_META_INVALID,false);return false;}
@@ -336,9 +345,16 @@ static bool stage(uint64_t sequence) {
     if(!persist())return false;
     esp_err_t err=nvf_ota_stage(&request,public_repository,progress,NULL);
     if(is_cancelled()){record.status.state=UP_IDLE;record.status.received=0;persist();return false;}
-    if(err!=ESP_OK){record.status.retry=attempt;failure(stage_error(err),true);return false;}
     const esp_partition_t *slot=esp_ota_get_next_update_partition(NULL);
-    if(!slot || !verify_boot_signature(slot,release)){failure(UP_ARTIFACT,false);return false;}
+    if(err!=ESP_OK){
+        unsigned reason=stage_error(err);
+        // ESP-IDF validates flash after the received stream has passed SHA-256.
+        if(err==ESP_ERR_OTA_VALIDATE_FAILED && stored_artifact_error(slot,release)==UP_STORAGE)reason=UP_STORAGE;
+        record.status.retry=attempt;failure(reason,true);return false;
+    }
+    unsigned verify_error=verify_stored_release(slot,release);
+    if(is_cancelled()){record.status.state=UP_IDLE;record.status.received=0;persist();return false;}
+    if(verify_error!=UP_OK){record.status.retry=attempt;failure(verify_error,verify_error==UP_STORAGE);return false;}
     record.status.staged=*release;record.staged_address=slot->address;record.status.state=UP_STAGED;
     journal_event(JOURNAL_OTA_READY,0);return persist();
 }
@@ -367,7 +383,9 @@ static bool install(uint64_t sequence,bool discard,bool automatic) {
     // The slot no longer holds the verified image (a direct service image was written over
     // it, or the flash changed): forget the record, so the retry downloads the release again
     // and does not find it staged and fail here for good.
-    if(!slot || slot->address!=record.staged_address || !verify_boot_signature(slot,&saved)){forget_staged();failure(UP_ARTIFACT,true);return false;}
+    unsigned verify_error=slot && slot->address==record.staged_address ? verify_stored_release(slot,&saved) : UP_STORAGE;
+    if(is_cancelled())return false;
+    if(verify_error!=UP_OK){forget_staged();failure(verify_error,true);return false;}
     record.status.state=UP_WAITING_SAFE;publish();
     if(!discard && (!hooks.durable_link || !hooks.durable_link())){failure(UP_DURABILITY,false);record.status.state=UP_WAITING_SAFE;persist();return false;}
     if(!nvf_update_pause_for_reboot(&hooks,discard,is_cancelled,report_quiescing)){

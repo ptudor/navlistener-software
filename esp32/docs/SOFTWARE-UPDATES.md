@@ -286,7 +286,9 @@ protocol counters.
 
 ### Download and stage
 
-Download streams the content-addressed application into the inactive OTA slot.
+The updater checks the response length against the signed release manifest and
+validates the application header. It erases the image range in the inactive OTA
+slot before writing the first byte, then streams the application into that range.
 The updater validates size bounds, the complete artifact SHA-256, the ESP image
 metadata, project and board markers, and the Secure Boot signature. It then
 records the staged release but does **not** call `esp_ota_set_boot_partition()`.
@@ -967,7 +969,7 @@ code, and are never reused. CLI and app strings use stable names such as
 | Metadata | bad signature, replay, malformed, expired | Reject, journal, and retry only after new metadata |
 | Eligibility | wrong board, old updater, rollout excluded | Do not download; report exact reason |
 | Artifact | size, hash, image marker, Secure Boot signature | Forget the staged release, retain the current app and download again on the retry ladder |
-| Storage | OTA write, NVS state, insufficient partition, memory exhausted during a check | Retry with backoff. Only an update record or boot data that cannot be written stops automatic attempts and returns the device to Manual |
+| Storage | OTA write or flash readback mismatch, NVS state, insufficient partition, memory exhausted during a check | Retry with backoff. Only an update record or boot data that cannot be written stops automatic attempts and returns the device to Manual |
 | Safety | spool not drained, collector unavailable | Resume collection and wait |
 | Trial | crash, watchdog, health failure | Bootloader rollback and report restored version |
 

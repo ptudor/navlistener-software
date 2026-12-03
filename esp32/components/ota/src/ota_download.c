@@ -104,7 +104,9 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
     if (err != ESP_OK) { *retry = buffer != NULL; goto done; }
     int64_t length = esp_http_client_fetch_headers(client);
     if (esp_http_client_get_status_code(client) != 200 || length < NVF_OTA_PREFIX_SIZE ||
-        length > (int64_t)slot->size || encoded || esp_http_client_is_chunked_response(client)) {
+        length > (int64_t)slot->size ||
+        (request->expected_length && (uint64_t)length != request->expected_length) ||
+        encoded || esp_http_client_is_chunked_response(client)) {
         *retry = true; err = ESP_ERR_INVALID_SIZE; goto done;
     }
     size_t prefix = 0;
@@ -118,9 +120,14 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
                                  esp_app_get_description()->project_name)) {
         *retry = true; err = ESP_ERR_INVALID_VERSION; goto done;
     }
-    // Sequential erase bounds flash pauses instead of erasing the entire slot at once.
-    err = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    // Finish all erases in the image range before programming any of its bytes.
+    if (!yield_to_collection(progress, context, 0, length, &deadlines)) { err = ESP_ERR_INVALID_STATE; goto done; }
+    int64_t erase_started = esp_timer_get_time();
+    err = esp_ota_begin(slot, (size_t)length, &handle);
     if (err != ESP_OK) goto done;
+    int64_t erase_elapsed = esp_timer_get_time() - erase_started;
+    deadlines.stall += erase_elapsed;
+    deadlines.transfer += erase_elapsed;
     if (mbedtls_sha256_starts(&sha, 0)) { err = ESP_FAIL; goto done; }
     int64_t received = 0;
     size_t n = prefix;

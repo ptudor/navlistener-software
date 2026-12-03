@@ -16,6 +16,10 @@ NEW, PENDING, VALID, INVALID, ABORTED = range(5)
 TABLE_OFFSET = 0x10000
 
 
+class FlashReadbackError(ValueError):
+    pass
+
+
 def selection(data):
     """Return the active OTA slot, next sequence and inactive selector sector."""
     candidates = []
@@ -90,7 +94,19 @@ def program(chip, address, data, *, existing=None):
                 write(address + offset, expected)
         if read_back(chip, address, len(data)) == data:
             return
-    raise ValueError(f"USB flash readback failed at {address:#x}")
+    raise FlashReadbackError(f"USB flash readback failed at {address:#x}")
+
+
+def write_erase_first(rom, address, data):
+    # FLASH_BEGIN in the ESP32-S3 ROM completes the entire erase before FLASH_DATA.
+    block = rom.FLASH_WRITE_SIZE
+    if rom.IS_STUB or address % SECTOR or not data or len(data) % SECTOR or len(data) % block:
+        raise ValueError("erase-first recovery requires the ROM loader and a sector-aligned image")
+    rom.flash_begin(len(data), address)
+    for offset in range(0, len(data), block):
+        rom.flash_block(data[offset:offset + block], offset // block, timeout=30)
+    if rom.flash_md5sum(address, len(data)) != hashlib.md5(data).hexdigest():
+        raise FlashReadbackError(f"ROM flash verification failed at {address:#x}")
 
 
 def main():
@@ -114,7 +130,6 @@ def main():
             image[-SECTOR + 1216:] != b"\xff" * (SECTOR - 1216)):
         raise ValueError("expected a universal field application with one Secure Boot v2 RSA signature")
     import espsecure
-    import esptool
     with args.public_key.open("rb") as key:
         espsecure.verify_signature_v2(argparse.Namespace(hsm=False, keyfile=key, datafile=io.BytesIO(image)))
 
@@ -122,14 +137,24 @@ def main():
     import gen_esp32part as gen
     gen.offset_part_table = TABLE_OFFSET
     table = gen.PartitionTable.from_csv((Path(__file__).resolve().parents[1] / "partitions-s3.csv").read_text())
+    original = install(args.port, mac, image, version, table)
+    if original is not None:
+        print("Readback differed after sector repair. Retrying with the ESP32-S3 ROM.", flush=True)
+        install(args.port, mac, image, version, table, retry_selector=original, erase_first=True)
+        install(args.port, mac, image, version, table, retry_selector=original)
+
+
+def install(port, mac, image, version, table, *, retry_selector=None, erase_first=False):
+    import esptool
+
     expected_table = table.to_binary()
-    rom = esptool.detect_chip(args.port, 115200)
+    rom = esptool.detect_chip(port, 115200)
     try:
         if rom.CHIP_NAME != "ESP32-S3" or bytes(rom.read_mac()).hex() != mac:
             raise ValueError("USB chip identity differs from the selected receiver")
         if rom.get_secure_boot_enabled() or rom.get_flash_encryption_enabled():
             raise ValueError("USB installation requires Open hardware with Secure Boot and flash encryption off")
-        chip = rom.run_stub()
+        chip = rom if erase_first else rom.run_stub()
         chip.change_baud(460800)
         chip.flash_spi_attach(0)
         detected = esptool.detect_flash_size(chip)
@@ -140,22 +165,33 @@ def main():
             raise ValueError("the receiver does not have the supported layout-3 partition table")
         otadata = table["otadata"]
         original = chip.read_flash(otadata.offset, otadata.size)
+        if retry_selector is not None and original != retry_selector:
+            raise ValueError("boot selection changed during USB recovery")
         active, seq, selector = selection(original)
         header = chip.read_flash(table[active].offset, 320)
         running = descriptor(header)
-        if header == image[:320] and chip.read_flash(table[active].offset, len(image)) == image:
+        if header == image[:320] and read_back(chip, table[active].offset, len(image)) == image:
             print(f"{version} already verified in {active}.")
             return
         dest = table[f"ota_{(seq - 1) % 2}"]
         if len(image) > dest.size or dest.name == active:
             raise ValueError("the signed image does not fit an inactive slot")
         print(f"Installing {version} in {dest.name}. Current application {running} in {active}.", flush=True)
-        existing = None
-        if chip.read_flash(dest.offset, 320) == image[:320]:
-            # Resume an interrupted installation of this exact build. Each
-            # byte is still checked before writing the trial selector.
-            existing = read_back(chip, dest.offset, len(image))
-        program(chip, dest.offset, image, existing=existing)
+        if erase_first:
+            write_erase_first(rom, dest.offset, image)
+            return
+        if retry_selector is not None:
+            # This fresh connection follows a hardware reset after the ROM write.
+            if read_back(chip, dest.offset, len(image)) != image:
+                raise FlashReadbackError(f"USB flash readback failed after ROM recovery at {dest.offset:#x}")
+        else:
+            existing = None
+            if chip.read_flash(dest.offset, 320) == image[:320]:
+                existing = read_back(chip, dest.offset, len(image))
+            try:
+                program(chip, dest.offset, image, existing=existing)
+            except FlashReadbackError:
+                return original
         sector = trial_entry(seq)
         program(chip, otadata.offset + selector * SECTOR, sector)
         print("Application verified and selected for a trial boot. Check the reported version and confirmation after reboot.")

@@ -321,6 +321,7 @@ static esp_err_t update_post(httpd_req_t *req)
         return error_response(req, "409 Conflict", "firmware not confirmed or an update is already active");
     nvf_ota_request_t *request = malloc(sizeof *request);
     if (!request) return ESP_ERR_NO_MEM;
+    request->expected_length = 0;
     if (!nvf_ota_parse_request(body, req->content_len, request->url, request->hash)) {
         free(request); return error_response(req, "400 Bad Request", "expected SHA-256, newline, HTTPS URL");
     }

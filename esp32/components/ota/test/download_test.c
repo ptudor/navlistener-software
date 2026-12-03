@@ -15,6 +15,7 @@ static size_t offset, written;
 static int selected, begun, ended, aborted, complete, chunked, http_status;
 static int short_read, fail_write, fail_end, steps, cut_at;
 static int64_t reported_length, fake_time;
+static int64_t erase_cost;
 static bool slow;
 static int64_t read_cost;      // extra clock per data read: a slower link than `slow`
 static int stall_reads;        // socket timeouts (10 s, no data) delivered once the body is under way
@@ -30,7 +31,7 @@ const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *
 const esp_partition_t *esp_ota_get_boot_partition(void) { return &running; }
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
 esp_err_t esp_ota_begin(const esp_partition_t *p,size_t n,esp_ota_handle_t *h)
-{ assert(p == &slot && n == OTA_WITH_SEQUENTIAL_WRITES); boundary(); written=0; begun++; *h = 1; return ESP_OK; }
+{ assert(p == &slot && n == sizeof image); boundary(); fake_time+=erase_cost; written=0; begun++; *h = 1; return ESP_OK; }
 esp_err_t esp_ota_write(esp_ota_handle_t h,const void *data,size_t n)
 {
     assert(h == 1 && begun && written+n <= sizeof flash); boundary();
@@ -95,6 +96,7 @@ static void reset(void)
     offset=written=0; fake_time=1000; slow=false; read_cost=0; stall_reads=0; pressure_cost=0; progress_calls=0;
     encoded_response=false; selected=begun=ended=aborted=0; complete=1; chunked=0; http_status=200;
     short_read=fail_write=fail_end=steps=cut_at=attempts=primary_failure=0; reported_length=sizeof image; slot.subtype=16;
+    request.expected_length=sizeof image; erase_cost=0;
     memset(image,0,sizeof image); memset(flash,0xee,sizeof flash);
     image[0]=0xe9; image[1]=1; image[12]=9;
     memcpy(image+32,"\x32\x54\xcd\xab",4); strcpy((char*)image+80,"navfeeder-esp");
@@ -130,6 +132,9 @@ int main(void)
     nvf_board_set_device(NVF_BOARD_ID_NEO, "gnss-color-neo");
     reset(); reported_length=0x400001; assert(nvf_ota_download(&request) != ESP_OK && !begun);
     reset(); reported_length=200; assert(nvf_ota_download(&request) != ESP_OK && !begun);
+    reset(); reported_length--; assert(nvf_ota_stage(&request,true,NULL,NULL) == ESP_ERR_INVALID_SIZE && !begun);
+    reset(); request.expected_length=0; assert(nvf_ota_download(&request) == ESP_OK && selected);
+    reset(); erase_cost=35000000; assert(nvf_ota_stage(&request,true,NULL,NULL) == ESP_OK && ended && !selected);
     reset(); http_status=302; assert(nvf_ota_download(&request) != ESP_OK && !begun);
     reset(); chunked=1; assert(nvf_ota_download(&request) != ESP_OK && !begun);
     reset(); encoded_response=true; assert(nvf_ota_download(&request) != ESP_OK && !begun);

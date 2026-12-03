@@ -71,10 +71,14 @@ python esp32/tools/usb_update.py --port "$PORT" --mac "$MCU_MAC" \
 ```
 
 The tool checks the device identity, Open security state and partition table.
-It writes and reads back the inactive application slot before selecting a trial
-boot. A reset during an unconfirmed trial lets the bootloader recover. The
-factory app, credentials and hardware enrollment remain available. Read
-`commission report` and `update status` over USB after the board restarts.
+It reads back the inactive application before selecting a trial boot. If a
+sector repair fails verification, the ESP32-S3 ROM erases the complete image
+range before programming it. The tool then resets the chip and compares every
+byte with the signed image over a fresh connection. A reset during an
+unconfirmed trial lets the bootloader recover. Allow the receiver to finish
+startup before reopening a USB console that resets the chip on connection.
+Use `commission report` and `update status` to verify the running build and
+enrollment. The factory recovery image and device credentials are preserved.
 
 **Initial USB baseline.** From `esp32/`, in the pinned ESP-IDF environment, set
 `OPEN_BUILD` to the saved open baseline build directory and `PORT` to the

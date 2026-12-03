@@ -1,9 +1,13 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+import hashlib
 import struct
+import sys
+from types import SimpleNamespace
 import zlib
 
-from usb_update import ABORTED, ERASED, INVALID, NEW, PENDING, SECTOR, VALID, program, selection, trial_entry
+from usb_update import (ABORTED, ERASED, INVALID, NEW, PENDING, SECTOR, VALID,
+                        FlashReadbackError, install, program, selection, trial_entry, write_erase_first)
 
 
 class USBUpdateTests(unittest.TestCase):
@@ -20,6 +24,52 @@ class USBUpdateTests(unittest.TestCase):
         self.assertEqual(selection(self.entry(3, ERASED) + self.entry(2, VALID)), ("ota_0", 4, 1))
         for rejected in (ABORTED, INVALID):
             self.assertEqual(selection(self.entry(1, VALID) + self.entry(2, rejected)), ("ota_0", 2, 1))
+
+    def test_rom_erases_the_whole_range_before_any_data_and_checks_the_result(self):
+        data = bytes(range(256)) * (2 * SECTOR // 256)
+        rom = Mock(IS_STUB=False, FLASH_WRITE_SIZE=1024)
+        rom.flash_md5sum.return_value = hashlib.md5(data).hexdigest()
+        write_erase_first(rom, 0x820000, data)
+        rom.flash_begin.assert_called_once_with(len(data), 0x820000)
+        self.assertEqual(rom.method_calls[0][0], "flash_begin")
+        self.assertEqual(b"".join(c.args[0] for c in rom.flash_block.call_args_list), data)
+        self.assertEqual([c.args[1] for c in rom.flash_block.call_args_list], list(range(8)))
+        rom.flash_md5sum.return_value = "0" * 32
+        with self.assertRaises(FlashReadbackError):
+            write_erase_first(rom, 0x820000, data)
+
+    def test_recovery_checks_boot_selection_and_every_byte_before_selecting(self):
+        selector = bytes(trial_entry(1))
+        valid = bytearray(selector)
+        struct.pack_into("<I", valid, 24, VALID)
+        original = bytes(valid) + b"\xff" * SECTOR
+        entries = {
+            "otadata": SimpleNamespace(name="otadata", offset=0x18000, size=2 * SECTOR),
+            "ota_0": SimpleNamespace(name="ota_0", offset=0x420000, size=0x400000),
+            "ota_1": SimpleNamespace(name="ota_1", offset=0x820000, size=0x400000),
+        }
+        table = Mock()
+        table.to_binary.return_value = b"layout"
+        table.__getitem__ = Mock(side_effect=entries.__getitem__)
+        rom = Mock(CHIP_NAME="ESP32-S3")
+        rom.read_mac.return_value = bytes.fromhex("010203040506")
+        rom.get_secure_boot_enabled.return_value = rom.get_flash_encryption_enabled.return_value = False
+        chip = rom.run_stub.return_value
+        chip.read_flash.side_effect = [b"layout", original, b"active"]
+        tool = Mock()
+        tool.detect_chip.return_value = rom
+        tool.detect_flash_size.return_value = "16MB"
+        tool.flash_size_bytes.return_value = 16 * 1024 * 1024
+        image = b"x" * SECTOR
+        with patch.dict(sys.modules, esptool=tool), patch("usb_update.descriptor", return_value="active"), \
+                patch("usb_update.read_back", return_value=b"y" * SECTOR), patch("usb_update.program") as write:
+            with self.assertRaisesRegex(FlashReadbackError, "after ROM recovery"):
+                install("port", "010203040506", image, "next", table, retry_selector=original)
+            write.assert_not_called()
+            chip.read_flash.side_effect = [b"layout", original]
+            with self.assertRaisesRegex(ValueError, "boot selection changed"):
+                install("port", "010203040506", image, "next", table, retry_selector=b"changed")
+            write.assert_not_called()
 
     def test_unconfirmed_or_corrupted_boot_state_refuses_another_update(self):
         blank = b"\xff" * SECTOR
