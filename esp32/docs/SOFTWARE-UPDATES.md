@@ -320,8 +320,9 @@ transfer, and time spent paused for spool pressure counts against neither:
 
 The image download starts on the hostname that supplied the verified metadata.
 A field receiver can have collector and firmware TLS sessions active together.
-The ESP32-S3 uses software AES for these sessions and places the image transfer
-buffer in PSRAM when available, preserving internal DMA memory for Wi-Fi.
+The ESP32-S3 uses software AES for these sessions. The image transfer buffer
+and TLS allocations, including certificate parsing during each handshake,
+prefer PSRAM to keep internal DMA memory available for Wi-Fi.
 A failed transfer retries from byte zero on the other public hostname.
 A configured enterprise mirror retries on its own hostname. If both public
 names or the enterprise mirror are unavailable, the device saves its next

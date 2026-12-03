@@ -434,16 +434,14 @@ static void confirm_startup(void)
 }
 
 #if defined(CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC) && defined(CONFIG_SPIRAM)
-// The 16 KiB TLS receive record and certificate parsing compete with Wi-Fi for
-// contiguous internal RAM. Prefer PSRAM for large buffers and keep the small
-// allocations internal when possible. Either heap can service a fallback.
+// Concurrent handshakes allocate many small certificate and crypto objects.
+// Keep internal RAM available for Wi-Fi DMA throughout the handshake.
 static void *tls_calloc(size_t count, size_t size)
 {
     if (count && size > SIZE_MAX / count) return NULL;
     const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     const uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-    if (count * size >= 1024) return heap_caps_calloc_prefer(count, size, 2, external, internal);
-    return heap_caps_calloc_prefer(count, size, 2, internal, external);
+    return heap_caps_calloc_prefer(count, size, 2, external, internal);
 }
 #endif
 

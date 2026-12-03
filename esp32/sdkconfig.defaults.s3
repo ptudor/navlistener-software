@@ -64,8 +64,8 @@ CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_NVF_SPOOL_PSRAM=y
 
-# Put large TLS allocations in PSRAM when available. Small crypto allocations
-# normally stay internal. The allocator also supports operation without PSRAM.
+# Prefer PSRAM for TLS allocations, including small objects used by the
+# certificate parser. Internal RAM is the fallback when PSRAM is unavailable.
 CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
 # The S3 AES accelerator needs temporary DMA-capable buffers for TLS records
 # in PSRAM. Concurrent collector and OTA sessions can exhaust that internal
