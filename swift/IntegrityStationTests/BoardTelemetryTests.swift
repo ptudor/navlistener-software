@@ -161,17 +161,17 @@ enum BoardFixture {
         try JSONDecoder().decode(BoardUpdate.self, from: Data("{\(fields)}".utf8))
     }
     let trusted = try update(#""security_flags":31,"trust_profile":"trusted""#)
-    #expect(trusted.trackDescription == "Trusted" && !trusted.isOpenTrack && !trusted.isDevelopmentDevice)
-    // An unlocked board on the open track is where it belongs, not a warning.
+    #expect(trusted.reportedProfileDescription == "Trusted" && !trusted.reportsOpenProfile && !trusted.isDevelopmentDevice)
+    // An unlocked board reporting the Open hardware profile has no security drift.
     let open = try update(#""security_flags":16,"trust_profile":"open""#)
-    #expect(open.trackDescription == "Open" && open.isOpenTrack && !open.isDevelopmentDevice)
+    #expect(open.reportedProfileDescription == "Open" && open.reportsOpenProfile && !open.isDevelopmentDevice)
     let unlocked = try update(#""security_flags":16,"trust_profile":"trusted""#)
-    #expect(!unlocked.isOpenTrack && unlocked.isDevelopmentDevice)
+    #expect(!unlocked.reportsOpenProfile && unlocked.isDevelopmentDevice)
     let bench = try update(#""security_flags":16,"trust_profile":"test""#)
-    #expect(bench.trackDescription == "Test" && bench.isDevelopmentDevice)
+    #expect(bench.reportedProfileDescription == "Test" && bench.isDevelopmentDevice)
     // Firmware and collectors that predate the report keep the original behavior.
     for legacy in [#""security_flags":16"#, #""security_flags":16,"trust_profile":"unreported""#] {
         let value = try update(legacy)
-        #expect(value.trackDescription == nil && !value.isOpenTrack && value.isDevelopmentDevice)
+        #expect(value.reportedProfileDescription == nil && !value.reportsOpenProfile && value.isDevelopmentDevice)
     }
 }

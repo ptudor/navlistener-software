@@ -2933,17 +2933,17 @@
         }
       }
     },
-    "update.track": {
+    "update.profile": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Release track"
+            "value": "Reported hardware profile"
           }
         }
       }
     },
-    "update.track.trusted": {
+    "update.profile.trusted": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -2953,7 +2953,7 @@
         }
       }
     },
-    "update.track.open": {
+    "update.profile.open": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -2963,7 +2963,7 @@
         }
       }
     },
-    "update.track.test": {
+    "update.profile.test": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -2978,7 +2978,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open device: unlocked hardware following the open release track."
+            "value": "The receiver reports an unlocked ESP32."
           }
         }
       }
@@ -3248,7 +3248,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Collector evidence for this receipt. The firmware-reported release track is separate."
+            "value": "The collector assigns this status from the hardware evidence for this session."
           }
         }
       }

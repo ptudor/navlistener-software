@@ -119,8 +119,8 @@ acceptance response only records that a command entered the queue.
 For field commissioning after the Lab and Canary trials, set the paired
 device to `--mode install --channel stable` and read the policy back. Stable
 promotion can then expand from 1% to 10% to 100% using the tested image.
-Monitor rollbacks and time to confirmation. Plan to run the track's
-`make release-refresh-online` weekly and monitor its timestamp expiry.
+Monitor rollbacks and time to confirmation. Run `make release-refresh-online`
+for the shared field catalog before its timestamp expires.
 Devices require fresh metadata even when the firmware stays on the same release.
 
 ## Store the test setup once
@@ -143,7 +143,7 @@ Run setup once; it refuses to overwrite existing keys or state. Keep the
 whole key folder together. It contains `signers.json`, clearly named
 `TEST-ONLY-…` keys, and a warning marker. `trust-root.json` in the state folder
 contains public keys and may be embedded in an explicitly selected test build.
-The trusted and open entry points reject this test configuration. A test setup
+The field release tooling rejects this test configuration. A test setup
 whose root lacks the `x_navlisten_profile` marker cannot be loaded; create
 fresh key and state folders.
 
@@ -484,15 +484,18 @@ python3 esp32/tools/ota.py --device DEVICE update --key-file PRIVATE_PAIRING_KEY
 python3 esp32/tools/ota.py --device DEVICE set-policy --key-file PRIVATE_PAIRING_KEY --mode download --channel lab
 ```
 
-Download, install and cancel are also separate commands. `service-recovery`
-is the explicit attended image/URL path. It does not consult the repository, so
-it applies no release sequence, withdrawal or channel: the pairing key alone
-selects the image. A trusted board still boots only an image signed by a fused
-Secure Boot key; an open board checks only that the image is built for it. It is
-also the one way to replace a release that can no longer reach a collector, since
-unattended installation waits for an acknowledged, empty queue. An install that discards backlog
-requires the explicit `--discard-backlog` option; the response reports records
-present when producers paused. Use normal safe install for unattended devices.
+Download, install and cancel are also separate commands. For attended recovery
+without a collector connection, `service-recovery` uses a paired operator's
+explicit image URL and SHA-256 in place of catalog discovery. Use a signed
+artifact on an authorized firmware host. On both hardware profiles the common
+application verifies the image signature before selecting the new slot. An
+Open ESP32 takes the signing-key digest from the running signed app. A Trusted
+ESP32 takes it from eFuse and also verifies the signature at boot.
+
+Direct recovery requires `--acknowledge-reboot-and-backlog-loss`. For a staged
+catalog release, an attended `install --discard-backlog` reports the records
+still queued when producers paused. Automatic installation waits for durable
+collector acknowledgments and an empty queue.
 
 Collector controls are opt-in. `[updates]` requires an absolute `state_file`,
 the absolute `repository_path` of the field catalog, and
@@ -545,8 +548,8 @@ safe reboot and when each role in the field catalog
 expires (`navlistener_update_metadata_expiry_timestamp_seconds{track,role}`,
 checked at startup and every six hours, with a log line 90 days before an
 offline role expires and a week before an online one). Drift is raised when security flags contradict the reported hardware profile:
-a trusted build that is not fully locked, or an open or test build on a locked
-chip. On a collector that verifies commissioning evidence it is also raised when
+a receiver reporting Trusted with incomplete hardware protections, or a locked
+chip reporting Open or Test. On a collector that verifies commissioning evidence it is also raised when
 a device reports `trusted` while the session's verified `hardware_trust` is not
 `trusted`; a collector that pins no manufacturer keys cannot tell and does not
 raise it for that reason. An unlocked open device is expected and does not raise

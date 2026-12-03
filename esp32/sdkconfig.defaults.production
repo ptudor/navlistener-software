@@ -1,6 +1,6 @@
-# Apply only for production release builds. Do not flash this bootloader onto
-# an unlocked board: first boot can irreversibly change chip security eFuses.
-# Signing happens outside the build; no private-key path belongs in sdkconfig.
+# Bootloader profile for attended Trusted commissioning. Its first boot can
+# permanently enable Secure Boot and flash encryption. Field OTA releases use
+# sdkconfig.defaults.common and carry only the externally signed application.
 CONFIG_SECURE_BOOT=y
 CONFIG_SECURE_BOOT_V2_ENABLED=y
 CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y

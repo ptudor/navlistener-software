@@ -1,8 +1,7 @@
-"""Disposable release-track signer configurations for the host tests.
+"""Disposable signer configurations for the host tests.
 
-The production and open tracks refuse test keys, so these fixtures create
-encrypted private keys and sign through file_signer.py exactly as an operator's
-offline file adapter would. Nothing here is a default or a reusable key.
+The field catalog requires production-format signer configurations. These
+fixtures create temporary encrypted keys and use the same file signer.
 """
 import os
 from pathlib import Path
@@ -20,7 +19,7 @@ ADAPTER = str(Path(__file__).with_name("file_signer.py"))
 
 
 def init_release_keys(directory: Path, profile: str):
-    """Return a signers.json for one release track; the caller exports the passphrase."""
+    """Create a signer configuration for the requested catalog profile."""
     directory.mkdir(mode=0o700, parents=True)
     passphrase = os.urandom(24).hex()
     encryption = serialization.BestAvailableEncryption(passphrase.encode())

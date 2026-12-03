@@ -49,7 +49,7 @@ struct BoardTelemetryView: View {
             MetricRow(label: "update.state", value: update.stateDescription)
             MetricRow(label: "update.mode", value: update.mode?.capitalized ?? StationFormat.unknown)
             MetricRow(label: "update.channel", value: update.channel?.capitalized ?? StationFormat.unknown)
-            if let track = update.trackDescription { MetricRow(label: "update.track", value: track) }
+            if let profile = update.reportedProfileDescription { MetricRow(label: "update.profile", value: profile) }
             MetricRow(label: "update.running", value: update.runningRelease ?? StationFormat.unknown)
             MetricRow(label: "update.available", value: update.availableRelease ?? StationFormat.unknown)
             if let staged = update.stagedRelease, staged != "0" {
@@ -63,7 +63,7 @@ struct BoardTelemetryView: View {
             if let error = update.error, error != "OK" {
                 Text(error).font(.caption.monospaced()).foregroundStyle(StationPalette.warning)
             }
-            if update.isOpenTrack { note("update.open") }
+            if update.reportsOpenProfile { note("update.open") }
             if update.isDevelopmentDevice { note("update.development") }
         }
     }

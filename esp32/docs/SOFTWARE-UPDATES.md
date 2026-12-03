@@ -13,8 +13,8 @@ implements signed discovery, staging, local and collector controls, status,
 and release tooling; it does not establish production acceptance of every
 requirement below. In particular:
 
-- Starting with firmware 1.0.0, a supported, identified board with a configured
-  open or trusted release profile starts with automatic installation on Stable
+- Starting with firmware 1.0.0, a supported, identified board running the
+  common field application starts with automatic installation on Stable
   when it has no saved updater record. An upgrade preserves its saved mode,
   including Manual. The protected setup page offers opt-out and postponement.
 - Installation gates spool producers and drains already enqueued records. This
@@ -72,7 +72,7 @@ operator interfaces, and production device security.
 | Reboot follows a short best-effort drain | Receiver pauses and every final sequence receives a durable ACK |
 | Status is local and transient | Local, collector, app, telemetry, and journal share one persisted state |
 | One device at a time | Stable weekly checks, collector hints, cohorts, promotion, and withdrawal |
-| Development security configuration | Separate trusted (fused), open (unfused) and bench test profiles |
+| Development security configuration | One signed field image on Open and Trusted hardware, with a separate bench test profile |
 
 Layout 3 uses 4 MiB OTA slots and a 4 MiB immutable factory slot. The
 first production baseline still requires an attended full-device flash because
@@ -900,9 +900,9 @@ the collector is older than the firmware, not that telemetry was lost.
 Collector storage retains transitions rather than every repeated status sample.
 It exposes current state to the operator API and metrics for check failures,
 download failures, staged age, install delay, trial rollback, version adoption,
-the reported hardware profile, and security-profile drift. Drift means security flags that
-contradict the reported hardware profile: a trusted build that is not fully locked, or an
-open or test build on a locked chip. An unlocked open device is not drifting.
+the reported hardware profile, and security-profile drift. Drift is reported
+when a receiver claims Trusted with incomplete hardware protections, or a
+locked chip reports Open or Test.
 
 The local service evolves without removing current pairing, and every mutation
 remains authenticated. JSON uses UTF-8, rejects duplicate or unknown members,

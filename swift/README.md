@@ -58,7 +58,7 @@ remains available alongside the native chart. Missing historian support appears
 as an explicit unavailable response.
 
 Live and historical samples show collector `hardware_trust` independently of
-the firmware-reported track. Shared status/freshness rules and palette decisions
+the hardware profile reported by the firmware. Shared status/freshness rules and palette decisions
 are recorded in the [station presentation contract](../docs/STATION-PRESENTATION.md).
 Integrity Station keeps its name and native typography. The **My fleets** tab
 signs in to the Django owner portal with the same account

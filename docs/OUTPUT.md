@@ -396,7 +396,7 @@ in the authorized `/gnss/api/v2/updates` response, again beside the
 device-reported `status` rather than within it. A reconnect whose evidence
 verifies differently is recorded as a transition even when the device's report
 is unchanged. `navlistener_update_security_drift` is also raised, on a collector
-that verifies evidence, for a device reporting the trusted track whose session
+that verifies evidence, for a device reporting the Trusted hardware profile whose session
 did not verify as `trusted`. See [ObserverDetails](OBSERVER-TELEMETRY.md) for field definitions,
 cadence, replay caveats and bounded live retention. With the historian enabled,
 samples also persist privately in `observer_samples`. The authenticated

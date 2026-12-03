@@ -854,9 +854,9 @@ administrative identity and never changes receiver capability/liveness counts.
 `hardware_trust` is `none`, `open`, `test` or `trusted`: what the collector
 verified from the hardware evidence of the session that delivered the sample
 ([commissioning](COMMISSIONING.md)). It is the one field of a sample the device
-did not write. Everything under `details`, including `details.update.trust_profile`,
-is the device's own account; a device that reports the trusted track in a sample
-whose `hardware_trust` is not `trusted` has not proved it. The value is `none`
+did not write. The device supplies everything under `details`, including
+`details.update.trust_profile`. Display Trusted hardware only when the
+collector verified `hardware_trust=trusted` for that session. The value is `none`
 for software feeders, for a collector that pins no manufacturer keys, and for
 evidence that failed verification.
 

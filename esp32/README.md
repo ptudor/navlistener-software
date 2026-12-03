@@ -946,12 +946,13 @@ for interpretation, retrieval and the limits of the available counters.
 
 ## Firmware updates (ESP32-S3)
 
-USB works on an unlocked bench board with both network links disconnected. For a
-board that will also test field updates, flash the open-track build with its
-public trust root and layout 3 rollback bootloader. The observer can then fetch
-signed releases over Wi-Fi or Ethernet and stage them in its inactive OTA slot.
-The factory image stays available for recovery. Follow the [bench-to-field test
-procedure](docs/UPDATE-OPERATIONS.md#test-an-automatic-update-on-one-board).
+On a commissioned, unlocked ESP32-S3 with layout 3, the USB installer can
+install the signed field application with Wi-Fi and Ethernet disconnected.
+Open and Trusted receivers use that same application and the same catalog at
+`/firmware/v1/` on `firmware.intsat.net` and `firmware.intsat.space`.
+Once online, the receiver authenticates with its ATECC certificate and stages
+updates in the inactive OTA slot. The factory image stays available for
+recovery. Follow the [bench-to-field test procedure](docs/UPDATE-OPERATIONS.md#test-an-automatic-update-on-one-board).
 
 ### Pair an update credential
 
@@ -993,15 +994,15 @@ the new boot slot.
 
 ### Attended direct-image recovery
 
-Serve the application binary (not a merged flash image) at a direct HTTPS URL
-with a trusted certificate, `200 OK` and a fixed Content-Length. Redirects and
-chunked downloads are rejected. Keep the matching binary locally:
+Use the signed application binary and its exact artifact URL on a public
+firmware host or the receiver's configured mirror. The host must request the
+receiver's client certificate and return `200 OK` with a fixed Content-Length.
+Set `SIGNED_IMAGE` to the matching local file and `ARTIFACT_URL` to its HTTPS URL.
 
 ```sh
 python3 tools/ota.py --device observer.example.invalid service-recovery \
   --key-file /path/to/private/observer-ota.key \
-  --image build/s3-layout3/navfeeder-esp.bin \
-  --url https://firmware.example.invalid/navfeeder-esp.bin \
+  --image "$SIGNED_IMAGE" --url "$ARTIFACT_URL" \
   --acknowledge-reboot-and-backlog-loss
 ```
 

@@ -38,8 +38,8 @@ key generation (checked with `nm` on the open-profile build).
 
 The commands exist only on the USB Serial/JTAG console. No HTTP, BLE, SoftAP or
 GNF1 path reaches them. A locked unit cannot be reflashed over USB, so the
-release firmware carries them (`CONFIG_NVF_COMMISSION_CONSOLE`, required by
-`tools/production_profile.py` for both release tracks).
+common field firmware carries them. Its build checks require
+`CONFIG_NVF_COMMISSION_CONSOLE`.
 
 Send one line per command. The reply starts with `NVF-COMMISSION-`. A successful
 CSR reply also prints the PEM request on the following lines.
@@ -138,7 +138,7 @@ Refused unless all of the following hold:
 1. Secure Boot is enabled and flash encryption is in release mode. A
    test-profile build may opt out with `CONFIG_NVF_MCU_KEY_UNLOCKED_TEST`; that
    still burns a key block permanently, and the resulting key says nothing about
-   what firmware runs on the board. Both release tracks forbid the option.
+   what firmware runs on the board. The common field application forbids this option.
 2. The chip has no usable or restorable key: no key that is ready, no burned
    Digital Signature block awaiting its ciphertext (`orphaned`; use `restore`),
    and no burned block whose self-test has yet to complete. A block recorded as a
