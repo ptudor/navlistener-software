@@ -12,9 +12,9 @@ all: build/policy_test build/download_test build/update_state_test build/update_
 build/policy_test: policy_test.c ../src/ota_policy.c ../include/ota_policy.h ../include/nvf_board.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I../include policy_test.c ../src/ota_policy.c -o $@
-build/download_test: download_test.c ../src/ota_download.c ../src/ota_policy.c ../src/nvf_board.c ../include/nvf_board.h ../../../../common/endpoint_fallback.h $(wildcard stubs/*.h stubs/*/*.h)
+build/download_test: download_test.c ../src/ota_https.c ../src/ota_download.c ../src/ota_policy.c ../src/nvf_board.c ../include/nvf_board.h ../include/ota_https.h ../../../../common/endpoint_fallback.h $(wildcard stubs/*.h stubs/*/*.h)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Istubs -I../include download_test.c ../src/ota_download.c ../src/ota_policy.c ../src/nvf_board.c -o $@
+	$(CC) $(CFLAGS) -Istubs -I../include download_test.c ../src/ota_https.c ../src/ota_download.c ../src/ota_policy.c ../src/nvf_board.c -o $@
 tuf-client: build/update_tuf_test
 build/update_drain_test: update_drain_test.c ../src/update_drain.c ../include/update_runtime.h $(wildcard stubs/*.h)
 	@mkdir -p build

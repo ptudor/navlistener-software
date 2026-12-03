@@ -1,6 +1,8 @@
 // GPS operational mTLS. NVS holds public leaves. Every private-key operation
 // goes to the already-generated observer slot 0 on the board's shared I2C bus.
 #include "observer_tls.h"
+#include "ota_https.h"
+#include "mcu_identity_core.h"
 #include "board.h"
 #include "esp_crt_bundle.h"
 #include "esp_partition.h"
@@ -137,7 +139,7 @@ static size_t cert_length(const unsigned char *record, unsigned i)
 // predecessor binds it to the currently installed generation.
 #define TRIAL_CAP (1 + 2 * RECORD_CAP)
 static pthread_mutex_t records_mutex = PTHREAD_MUTEX_INITIALIZER;
-static bool selected_trial;
+
 
 static size_t generation_size(const uint8_t *p, size_t n)
 {
@@ -283,30 +285,39 @@ bool observer_tls_stage(const char *station, char *certificates)
     return store_certificates(station, certificates, true);
 }
 
-static slot_key_t client_key;
-static mbedtls_x509_crt client_cert, server_ca;
-static bool attached;
+typedef struct {
+    slot_key_t key;
+    mbedtls_x509_crt cert, server_ca;
+    bool attached, trial;
+} tls_identity_t;
 
-// ESP-TLS passes the live mbedTLS configuration to its trust-bundle hook before
-// ssl_setup. Install the same server trust as the bearer client and the slot-0
-// client identity together. IDF 5.5 does not propagate the hook's return code,
-// so the pusher also requires a successful CertificateVerify before sending HELLO.
-static esp_err_t attach_credentials(void *config)
+// The collector and OTA worker can handshake concurrently. Each owns its parsed
+// leaf and proof flag. The board driver serializes slot-0 operations on I2C.
+static tls_identity_t collector_identity, firmware_identity;
+
+static void release_identity(tls_identity_t *identity)
 {
-    mbedtls_ssl_config *conf = config;
-    mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-    if (server_ca.raw.p) mbedtls_ssl_conf_ca_chain(conf, &server_ca, NULL);
-    else if (esp_crt_bundle_attach(conf) != ESP_OK) return ESP_FAIL;
-    attached = !mbedtls_ssl_conf_own_cert(conf, &client_cert, &client_key.key);
-    return attached ? ESP_OK : ESP_FAIL;
+    mbedtls_x509_crt_free(&identity->cert);
+    mbedtls_x509_crt_free(&identity->server_ca);
+    mbedtls_pk_free(&identity->key.key);
+    identity->key.signed_digest = identity->attached = identity->trial = false;
 }
 
-int observer_tls_prepare(const char *station, const char *ca, unsigned preferred, esp_tls_cfg_t *cfg)
+static esp_err_t attach_identity(mbedtls_ssl_config *conf, tls_identity_t *identity)
 {
-    mbedtls_x509_crt_free(&client_cert);
-    mbedtls_x509_crt_free(&server_ca);
-    mbedtls_pk_free(&client_key.key);
-    client_key.signed_digest = attached = false;
+    mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    if (identity->server_ca.raw.p) mbedtls_ssl_conf_ca_chain(conf, &identity->server_ca, NULL);
+    else if (esp_crt_bundle_attach(conf) != ESP_OK) return ESP_FAIL;
+    identity->attached = !mbedtls_ssl_conf_own_cert(conf, &identity->cert, &identity->key.key);
+    return identity->attached ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t attach_collector(void *conf) { return attach_identity(conf, &collector_identity); }
+static esp_err_t attach_firmware(void *conf) { return attach_identity(conf, &firmware_identity); }
+
+static int prepare_identity(tls_identity_t *identity, const char *station, const char *ca, unsigned preferred)
+{
+    release_identity(identity);
     nvs_handle_t h;
     esp_err_t err = nvs_open_from_partition("update_meta", "gps_mtls", NVS_READONLY, &h);
     if (err == ESP_ERR_NVS_NOT_FOUND) return 0;
@@ -319,21 +330,17 @@ int observer_tls_prepare(const char *station, const char *ca, unsigned preferred
     uint8_t *record = load_record(h, &size);
     nvs_close(h);
     int count = -1;
-    selected_trial = false;
     const uint8_t *first, *previous;
     if (generations(record, size, &first, &first_size, &previous)) {
-        selected_trial = previous && !(preferred & 2);
-        const uint8_t *generation = previous && !selected_trial ? previous : first;
+        identity->trial = previous && !(preferred & 2);
+        const uint8_t *generation = previous && !identity->trial ? previous : first;
         size_t a = cert_length(generation, 0), b = cert_length(generation, 1);
         bool alt = b && (preferred & 1);
         int choices = previous ? 4 : (b ? 2 : 1);
         count = -choices;
-        if (slot_key(&client_key) &&
-            checked_leaf(&client_cert, generation + HEADER + (alt ? a : 0), alt ? b : a, station, &client_key) &&
-            (!ca || !mbedtls_x509_crt_parse(&server_ca, (const unsigned char *)ca, strlen(ca) + 1))) {
-            cfg->cacert_buf = NULL;
-            cfg->cacert_bytes = 0;
-            cfg->crt_bundle_attach = attach_credentials;
+        if (slot_key(&identity->key) &&
+            checked_leaf(&identity->cert, generation + HEADER + (alt ? a : 0), alt ? b : a, station, &identity->key) &&
+            (!ca || !mbedtls_x509_crt_parse(&identity->server_ca, (const unsigned char *)ca, strlen(ca) + 1))) {
             count = choices;
         }
     }
@@ -341,13 +348,39 @@ int observer_tls_prepare(const char *station, const char *ca, unsigned preferred
     return count;
 }
 
-bool observer_tls_proved(void) { return attached && client_key.signed_digest; }
+int observer_tls_prepare(const char *station, const char *ca, unsigned preferred, esp_tls_cfg_t *cfg)
+{
+    int count = prepare_identity(&collector_identity, station, ca, preferred);
+    if (count > 0) {
+        cfg->cacert_buf = NULL;
+        cfg->cacert_bytes = 0;
+        cfg->crt_bundle_attach = attach_collector;
+    }
+    return count;
+}
+
+bool observer_tls_proved(void) { return collector_identity.attached && collector_identity.key.signed_digest; }
+
+int nvf_ota_tls_prepare(unsigned choice, esp_err_t (**attach)(void *))
+{
+    observer_board_identity_t board = {0};
+    observer_board_identity(&board);
+    if (!board.board_valid || !board.atecc_valid) return 0;
+    char station[NVF_BOARD_OBSERVER_SIZE];
+    nvf_commission_observer_id(board.board_uid, station);
+    int count = prepare_identity(&firmware_identity, station, NULL, choice);
+    if (count > 0) *attach = attach_firmware;
+    return count;
+}
+
+bool nvf_ota_tls_proved(void) { return firmware_identity.attached && firmware_identity.key.signed_digest; }
+void nvf_ota_tls_release(void) { release_identity(&firmware_identity); }
 
 // Called only after this exact leaf has authenticated and the collector accepted
 // HELLO. Permit the retirement poll only after durable local promotion.
 bool observer_tls_confirm(void)
 {
-    if (!selected_trial) return true;
+    if (!collector_identity.trial) return true;
     bool ok = false;
     pthread_mutex_lock(&records_mutex);
     nvs_handle_t h;
@@ -368,6 +401,6 @@ bool observer_tls_confirm(void)
         nvs_close(h);
     }
     pthread_mutex_unlock(&records_mutex);
-    if (ok) selected_trial = false;
+    if (ok) collector_identity.trial = false;
     return ok;
 }

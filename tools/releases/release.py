@@ -21,7 +21,7 @@ from tuf.api.serialization.json import JSONSerializer
 from repository import (Repository, Signers, THRESHOLDS, CHANNELS, RELEASE_PROFILES, OFFLINE_ROLES, RENEWABLE, WARNING_DAYS,
                         atomic, immutable, encoded, digest, init_test_keys)
 from firmware_signing import board_family, sign_image, verify_image, key_id, keys as firmware_keys
-from publisher import ORIGINS, fetch, publish, verify_public
+from publisher import ORIGINS, OriginReader, publish, verify_public
 
 SOURCE = Path(__file__).resolve().parents[2]
 # The offline ceremonies: the only transactions that may start from a repository
@@ -135,6 +135,7 @@ def configuration(path, *, prepare_only=False):
     signers = Signers(Path(config["signers"]), profile=track)
     firmware_keys(signers.config, True)
     config["origins"] = ORIGINS[track]
+    config["read_origin"] = OriginReader(config.get("origin_client"))
     adapters = ("build_command",) if prepare_only else ("build_command", "publish_command")
     for name in adapters:
         if not command_available(config.get(name)):
@@ -290,11 +291,11 @@ def prepared_predecessor(directory, signers, base_timestamp):
     return candidate
 
 
-def public_timestamp(origins):
+def public_timestamp(origins, read):
     values = []
     for origin in origins:
         try:
-            values.append(digest(fetch(origin, "metadata/timestamp.json")))
+            values.append(digest(read(origin, "metadata/timestamp.json")))
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
@@ -537,7 +538,7 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             if "common_application" in tx:
                 require_common_peer(tx, config)
             if "prepared_from_timestamp" in tx:
-                previous = public_timestamp(config["origins"])
+                previous = public_timestamp(config["origins"], config["read_origin"])
                 if previous is not None and previous != tx["prepared_from_timestamp"]:
                     raise ValueError("public timestamp differs from the base of the prepared release")
                 tx["previous_timestamp"] = previous
@@ -559,7 +560,7 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
         targets = list(repository.metadata["releases"].signed.targets)
         def committed():
             tx["phase"] = "published"; save_transaction(directory, tx, signers)
-        publish(config["publish_command"], config["track"], files, tx["previous_timestamp"], bootstrap, targets, committed)
+        publish(config["publish_command"], config["track"], files, tx["previous_timestamp"], bootstrap, targets, committed, read=config["read_origin"])
         # Bring the local cache to the verified public commit without changing
         # or deleting historical immutable objects.
         for name, data in files.items():
@@ -729,7 +730,7 @@ def main():
             firmware = dict(signers.config)
             if "common_application" in config:
                 firmware["common_image_signers"] = common_application(config)[1]
-            verify_public(config["origins"], bootstrap, [f"releases/{args.release}.json"], firmware); print("Both public origins passed TUF, image signature, provenance, license and release-note verification."); return
+            verify_public(config["origins"], bootstrap, [f"releases/{args.release}.json"], firmware, read=config["read_origin"]); print("Both public origins passed TUF, image signature, provenance, license and release-note verification."); return
         pending = [name for name, tx in transactions.items() if tx["phase"] != "complete" and name not in superseded]
         if predecessor is not None:
             if pending != [str(predecessor)] or int((SOURCE / "BUILD_NUMBER").read_text()) != predecessor:
@@ -765,7 +766,7 @@ def main():
         if args.command == "dry-run":
             print(f"The {config['track']} track preflight passed. No number reserved, signer called, build run, source pushed or file published."); return
         cached = state / "repository/metadata/timestamp.json"
-        previous = None if prepare_only else public_timestamp(config["origins"])
+        previous = None if prepare_only else public_timestamp(config["origins"], config["read_origin"])
         if previous is not None and digest(cached.read_bytes()) != previous:
             raise ValueError("local repository cache differs from public timestamp; reconcile it before reserving a version")
         if args.command == "release":

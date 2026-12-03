@@ -2,6 +2,7 @@
 // The transport, digest primitive and flash are deterministic facades; this
 // tests state transitions, not physical flash electronics or TLS cryptography.
 #include "ota_download.h"
+#include "ota_https.h"
 #include "nvf_board.h"
 #include "idf.h"
 #include <assert.h>
@@ -43,19 +44,38 @@ esp_err_t esp_ota_end(esp_ota_handle_t h)
 esp_err_t esp_ota_abort(esp_ota_handle_t h) { assert(h == 1); aborted++; return ESP_OK; }
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
 { assert(p == &slot && ended && complete && !memcmp(flash,image,sizeof image)); boundary(); selected=1; boundary(); return ESP_OK; }
-int esp_crt_bundle_attach(void *p) { (void)p; return 0; }
+static const char *configured_mirror="example.invalid";
+static int credential_choices=1, missing_proof, closed, requests, rejected_choice=-1;
+static unsigned prepared_choice;
+static esp_http_client_config_t current_config;
+static int mock_attach(void *p) { (void)p; return ESP_OK; }
+int nvf_ota_tls_prepare(unsigned choice, esp_err_t (**attach)(void *))
+{ prepared_choice=choice; *attach=mock_attach; return credential_choices; }
+bool nvf_ota_tls_proved(void) { return !missing_proof; }
+void nvf_ota_tls_release(void) {}
+esp_err_t nvf_update_get_mirror(char *host,size_t cap)
+{ assert(strlen(configured_mirror)<cap);strcpy(host,configured_mirror);return ESP_OK; }
+esp_err_t esp_http_client_close(esp_http_client_handle_t h) { (void)h;closed=1;return ESP_OK; }
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *c)
 {
     assert(c->disable_auto_redirect && c->transport_type == HTTP_TRANSPORT_OVER_SSL && c->crt_bundle_attach);
-    attempts++; offset=0;
-    if(encoded_response){esp_http_client_event_t e={HTTP_EVENT_ON_HEADER,"Content-Encoding","gzip",c->user_data};c->event_handler(&e);}
+    assert(c->crt_bundle_attach==mock_attach && c->tls_version==ESP_HTTP_CLIENT_TLS_VER_TLS_1_2);
+    current_config=*c;closed=0;attempts++; offset=0;
+    if(encoded_response){esp_http_client_event_t e={HTTP_EVENT_ON_HEADER,"Content-Encoding","gzip",c->user_data,(void*)1};c->event_handler(&e);}
     if (primary_failure) assert(attempts<=2 && !strcmp(c->url,expected_urls[attempts-1]));
     return (void*)1;
 }
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t h,const char *name,const char *value)
 { (void)h;assert(!strcmp(name,"Accept-Encoding") && !strcmp(value,"identity"));return ESP_OK; }
 esp_err_t esp_http_client_open(esp_http_client_handle_t h,int n)
-{ (void)h;(void)n; boundary(); return primary_failure == 1 && attempts == 1 ? ESP_FAIL : ESP_OK; }
+{
+    (void)n; boundary();
+    if ((primary_failure == 1 && attempts == 1) || (int)prepared_choice==rejected_choice) return ESP_FAIL;
+    esp_http_client_event_t event={.event_id=HTTP_EVENT_ON_CONNECTED,.user_data=current_config.user_data,.client=h};
+    current_config.event_handler(&event);
+    if (closed) return ESP_FAIL;
+    ++requests;return ESP_OK;
+}
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h) { (void)h; return reported_length; }
 int esp_http_client_get_status_code(esp_http_client_handle_t h)
 { (void)h; return primary_failure == 2 && attempts == 1 ? 503 : http_status; }
@@ -101,7 +121,7 @@ static void reset(void)
     image[0]=0xe9; image[1]=1; image[12]=9;
     memcpy(image+32,"\x32\x54\xcd\xab",4); strcpy((char*)image+80,"navfeeder-esp");
     memcpy(image+288,"NVFOTA1",8); image[296]=2;image[297]=image[298]=1;image[300]=3;
-    strcpy(request.url,"https://example.invalid/app.bin");
+    strcpy(request.url,*configured_mirror ? "https://example.invalid/app.bin" : "https://firmware.intsat.net/app.bin");
     rehash();
 }
 static void rehash(void)
@@ -151,6 +171,7 @@ int main(void)
     reset(); stall_reads=4; assert(nvf_ota_download(&request) == ESP_ERR_TIMEOUT && aborted == 1 && !selected && attempts == 1);
     // A timed-out attempt on a published origin is repeated once, from byte zero, on the
     // secondary origin, which here stalls the same way.
+    configured_mirror="";
     reset(); stall_reads=8; strcpy(request.url,"https://firmware.intsat.net/firmware/trusted/v1/app.bin");
     assert(nvf_ota_download(&request) == ESP_ERR_TIMEOUT && aborted == 2 && !selected && attempts == 2);
     // A pause for spool pressure longer than the stall deadline, on every read of a slow
@@ -188,6 +209,18 @@ int main(void)
     assert(nvf_ota_download(&request) != ESP_OK && attempts == 1 && !selected);
     reset(); strcpy(request.url,"https://firmware.intsat.net/app.bin"); request.hash[0]^=1;
     assert(nvf_ota_download(&request) != ESP_OK && attempts == 2 && !selected && aborted == 2);
+    configured_mirror="example.invalid";
+    reset(); requests=0;credential_choices=0;
+    assert(nvf_ota_download(&request)!=ESP_OK && !attempts && !requests && !begun);
+    reset(); credential_choices=1;missing_proof=1;
+    assert(nvf_ota_download(&request)!=ESP_OK && !requests && !begun && !selected);
+    reset(); missing_proof=0;strcpy(request.url,"https://example.invalid.attacker.invalid/image.bin");
+    assert(nvf_ota_download(&request)!=ESP_OK && !attempts && !requests);
+    reset(); strcpy(request.url,"https://example.invalid@third.invalid/image.bin");
+    assert(nvf_ota_download(&request)!=ESP_OK && !attempts && !requests);
+    reset(); credential_choices=2;rejected_choice=0;
+    assert(nvf_ota_download(&request)==ESP_OK && attempts==2 && requests==1 && selected);
+    rejected_choice=-1;credential_choices=1;
     for (int i=1;i<=boundaries;i++) {
         reset(); cut_at=i;
         if (setjmp(reboot) == 0) (void)nvf_ota_download(&request);

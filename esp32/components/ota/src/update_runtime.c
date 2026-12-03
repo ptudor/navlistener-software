@@ -16,7 +16,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
-#include "esp_crt_bundle.h"
+#include "ota_https.h"
 #include "esp_flash_encrypt.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -80,7 +80,6 @@ static esp_err_t init_encrypted_store(const char *label) {
 }
 #endif
 
-static const char *const public_hosts[]={"firmware.intsat.net","firmware.intsat.space"};
 #define REPO_URL "https://%s/firmware/%s/v1/"
 typedef struct {
     uint32_t magic,version;
@@ -174,25 +173,18 @@ static bool verify(const char *pem,const uint8_t *sig,size_t n,const void *data,
         mbedtls_pk_verify(&key,MBEDTLS_MD_SHA256,hash,sizeof hash,sig,n)==0;
     mbedtls_pk_free(&key);return ok;
 }
-static esp_err_t response_header(esp_http_client_event_t *event) {
-    if(event->event_id==HTTP_EVENT_ON_HEADER && !strcasecmp(event->header_key,"Content-Encoding") &&
-       strcasecmp(event->header_value,"identity"))*(bool*)event->user_data=true;
-    return ESP_OK;
-}
 static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t *length) {
     (void)context;
     char url[384];if(snprintf(url,sizeof url,REPO_URL "%s",checked_host,nvf_update_profile_name(hooks.device.profile),path)>=(int)sizeof url)return UP_META_INVALID;
-    bool encoded=false;
-    esp_http_client_config_t cfg={.event_handler=response_header,.user_data=&encoded,.url=url,.crt_bundle_attach=esp_crt_bundle_attach,.transport_type=HTTP_TRANSPORT_OVER_SSL,
-        .disable_auto_redirect=true,.timeout_ms=10000,.buffer_size=2048};
-    esp_http_client_handle_t client=esp_http_client_init(&cfg);if(!client)return UP_STORAGE;
+    nvf_ota_https_t connection={0};
+    esp_err_t opened=nvf_ota_https_open(&connection,url,2048);
+    if(opened!=ESP_OK)return opened==ESP_ERR_NO_MEM ? UP_STORAGE : UP_NETWORK;
+    esp_http_client_handle_t client=connection.client;
     int err=UP_NETWORK;char *data=NULL;size_t received=0;int64_t deadline=esp_timer_get_time()+30000000;
-    esp_http_client_set_header(client,"Accept-Encoding","identity");
-    if(esp_http_client_open(client,0)!=ESP_OK)goto done;
     int64_t size=esp_http_client_fetch_headers(client);int status=esp_http_client_get_status_code(client);
     if(status==404){err=UP_NOT_FOUND;goto done;}
     if(status!=200 || size<=0 || size>(int64_t)limit || esp_http_client_is_chunked_response(client))goto done;
-    if(encoded)goto done;
+    if(connection.encoded)goto done;
     data=nvf_update_alloc((size_t)size+1);if(!data){err=UP_STORAGE;goto done;}
     while(received<(size_t)size) {
         if(is_cancelled()||esp_timer_get_time()>deadline)goto done;
@@ -202,7 +194,7 @@ static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t
     if(!esp_http_client_is_complete_data_received(client))goto done;
     data[received]=0;*bytes=data;*length=received;data=NULL;err=UP_OK;
 done:
-    free(data);esp_http_client_cleanup(client);return err;
+    free(data);nvf_ota_https_close(&connection);return err;
 }
 static const nvf_tuf_io_t io={.fetch=fetch,.sha256=sha256,.public_key=public_key,.verify=verify,.save=save_trust};
 static void forget_staged(void) {
@@ -237,12 +229,12 @@ static bool check(void) {
     if(nvf_update_get_mirror(checked_host,sizeof checked_host)!=ESP_OK){failure(UP_STORAGE,true);return false;}
     public_repository=!checked_host[0];
     unsigned first=esp_random() & 1u;
-    if(public_repository)strcpy(checked_host,public_hosts[first]);
+    if(public_repository)strcpy(checked_host,nvf_ota_public_hosts[first]);
     int err=nvf_tuf_refresh(&record.trust,record.status.channel,&device,&release,&io);
     // A transport success with stale/corrupt content also gets a second origin.
     // Its metadata must independently pass the complete trust chain.
     if(public_repository && err && err/1000!=3 && err!=UP_STORAGE && !is_cancelled()) {
-        strcpy(checked_host,public_hosts[1u-first]);
+        strcpy(checked_host,nvf_ota_public_hosts[1u-first]);
         err=nvf_tuf_refresh(&record.trust,record.status.channel,&device,&release,&io);
     }
     if(err){

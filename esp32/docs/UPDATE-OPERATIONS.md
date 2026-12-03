@@ -229,10 +229,19 @@ hostnames equal priority. Each check starts on a randomly selected host and
 retries the full verification on its peer if necessary. An image download
 starts on the host that supplied the verified metadata.
 
+Both firmware hostnames require mutual TLS. The device presents its enrolled
+operational leaf and signs the handshake with ATECC slot 0. The collector and
+firmware connections can run concurrently. The updater tries the alternate
+enrolled certificate when an issuer is unavailable. A missing credential or
+a server that omits client authentication stops the transfer before flash is
+written. Commission or renew the receiver's operational certificate before
+its first network update. The attended Open USB installer works offline.
+
 For an enterprise mirror, copy the signed repository to the same track path on
 a dedicated HTTPS hostname. Keep immutable targets and versioned metadata,
 then publish `metadata/timestamp.json` last. The hostname must present a valid
-certificate trusted by the board. On a paired board, `ota.py --device DEVICE
+certificate trusted by the board and require the receiver's operational client
+certificate. On a paired board, `ota.py --device DEVICE
 set-mirror --key-file KEY --host updates.example.com` selects the mirror
 across reboots and firmware updates. Use `--public` in place of `--host` to
 restore the public pair. The embedded signing root and image checks apply on
@@ -261,6 +270,10 @@ fields are:
   "state_dir": "/secure/navlisten/releases",
   "signers": "/secure/navlisten/signers.json",
   "root": "/secure/navlisten/releases/trust-root.json",
+  "origin_client": {
+    "certificate": "/secure/navlisten/origin-reader.crt",
+    "key": "/secure/navlisten/origin-reader.key"
+  },
   "branch": "main",
   "remotes": ["origin", "github"],
   "build_command": ["python3", "/path/to/software/tools/releases/build_idf.py"],

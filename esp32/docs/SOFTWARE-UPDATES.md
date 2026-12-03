@@ -212,9 +212,11 @@ discovery without a polling storm or a new inbound service.
 
 An authenticated channel target contains a rollout salt and percentage. Each
 device computes its cohort locally from the 32-byte salt, its complete 35-byte
-typed board UID, and the eight-byte big-endian release sequence. Devices fetch the same metadata URLs without explicitly
-disclosing the cohort decision; this is traffic minimization, not an anonymity
-claim.
+typed board UID, and the eight-byte big-endian release sequence. Devices fetch
+the same metadata URLs and evaluate the cohort locally. The firmware origin
+authenticates the observer through its operational client certificate. Both
+official hostnames and a configured enterprise mirror must request that
+certificate. The hardware key stays in the receiver.
 
 Lab, Canary, and Stable are channels. Percentage cohorts exist independently
 within each channel. A new release begins at 100% of Lab while Canary and Stable

@@ -133,6 +133,27 @@ class AdapterTests(unittest.TestCase):
     def header(self, path, data, previous=None, track="open"):
         return {"track": track, "path": path, "length": len(data), "sha256": digest(data), "previous_timestamp": previous}
 
+    def test_origin_reads_require_the_verification_identity_and_an_official_hostname(self):
+        from unittest.mock import Mock
+        origin = publisher.ORIGINS["open"][0]
+        path = "metadata/timestamp.json"
+        with self.assertRaisesRegex(ValueError, "authenticated client"):
+            publisher.fetch(origin, path)
+        with self.assertRaisesRegex(ValueError, "origin_client"):
+            publisher.OriginReader(None)(origin, path)
+        reader = publisher.OriginReader({"certificate": "/secure/client.crt", "key": "/secure/client.key"})
+        context = Mock()
+        with patch.object(publisher.ssl, "create_default_context", return_value=context), \
+             patch.object(publisher.urllib.request, "build_opener") as opener, \
+             patch.object(publisher, "fetch", return_value=b"verified") as fetch:
+            with self.assertRaisesRegex(ValueError, "restricted"):
+                reader("https://other.example.invalid/", path)
+            self.assertEqual(reader(origin, path), b"verified")
+            self.assertEqual(reader(publisher.ORIGINS["open"][1], path), b"verified")
+            context.load_cert_chain.assert_called_once_with(Path("/secure/client.crt"), Path("/secure/client.key"))
+            self.assertEqual(opener.call_count, 1)
+            self.assertIs(fetch.call_args.kwargs["opener"], opener.return_value)
+
     def test_origin_immutable_retries_timestamp_compare_and_swap(self):
         root = Path(tempfile.mkdtemp(dir=self.base))
         data = b"image"

@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <time.h>
 #include "esp_app_desc.h"
-#include "esp_crt_bundle.h"
+#include "ota_https.h"
 #include "esp_http_client.h"
 #include "esp_ota_ops.h"
 #include "esp_timer.h"
@@ -21,11 +21,7 @@
 // Download only an app image, with fixed Content-Length and no redirects.
 // Boot selection is attempted only after verification. ESP-IDF checks the complete
 // image again at esp_ota_end; the operator's authenticated SHA-256 binds its bytes.
-static esp_err_t header(esp_http_client_event_t *event) {
-    if(event->event_id==HTTP_EVENT_ON_HEADER && !strcasecmp(event->header_key,"Content-Encoding") &&
-       strcasecmp(event->header_value,"identity"))*(bool*)event->user_data=true;
-    return ESP_OK;
-}
+
 
 // One attempt is bounded two ways. NVF_OTA_STALL_US without a byte declares the link dead
 // (the pusher's OP_DEADLINE_S): the socket's own 10 s timeout delivering nothing is waited
@@ -85,28 +81,20 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
     // station mode; its availability never controls first-boot confirmation.
     for (int i = 0; time(NULL) < 1704067200 && i < 30; i++) vTaskDelay(pdMS_TO_TICKS(1000));
     if (time(NULL) < 1704067200) return ESP_ERR_TIMEOUT;
-    bool encoded=false;
-    esp_http_client_config_t config = {
-        .event_handler=header,.user_data=&encoded,
-        .url = url, .crt_bundle_attach = esp_crt_bundle_attach,
-        .transport_type = HTTP_TRANSPORT_OVER_SSL, .disable_auto_redirect = true,
-        .timeout_ms = 10000, .buffer_size = 1024,
-    };
+    nvf_ota_https_t connection = {0};
     ota_deadlines deadlines;
     deadlines_start(&deadlines);
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client) return ESP_ERR_NO_MEM;
-    esp_http_client_set_header(client,"Accept-Encoding","identity");
     uint8_t *buffer = nvf_update_alloc(4096);
     esp_ota_handle_t handle = 0;
     mbedtls_sha256_context sha; mbedtls_sha256_init(&sha);
-    esp_err_t err = buffer ? esp_http_client_open(client, 0) : ESP_ERR_NO_MEM;
+    esp_err_t err = buffer ? nvf_ota_https_open(&connection, url, 1024) : ESP_ERR_NO_MEM;
+    esp_http_client_handle_t client = connection.client;
     if (err != ESP_OK) { *retry = buffer != NULL; goto done; }
     int64_t length = esp_http_client_fetch_headers(client);
     if (esp_http_client_get_status_code(client) != 200 || length < NVF_OTA_PREFIX_SIZE ||
         length > (int64_t)slot->size ||
         (request->expected_length && (uint64_t)length != request->expected_length) ||
-        encoded || esp_http_client_is_chunked_response(client)) {
+        connection.encoded || esp_http_client_is_chunked_response(client)) {
         *retry = true; err = ESP_ERR_INVALID_SIZE; goto done;
     }
     size_t prefix = 0;
@@ -163,7 +151,7 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
     err = esp_ota_set_boot_partition(slot);
 done:
     if (handle) esp_ota_abort(handle);
-    esp_http_client_cleanup(client);
+    nvf_ota_https_close(&connection);
     mbedtls_sha256_free(&sha); free(buffer);
     return err;
 }

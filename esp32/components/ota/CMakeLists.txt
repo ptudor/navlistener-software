@@ -1,9 +1,9 @@
 idf_component_register(
-    SRCS "src/ota.c" "src/ota_download.c" "src/ota_policy.c" "src/ota_image.c" "src/nvf_board.c"
+    SRCS "src/ota.c" "src/ota_https.c" "src/ota_download.c" "src/ota_policy.c" "src/ota_image.c" "src/nvf_board.c"
          "src/update_json.c" "src/update_tuf.c" "src/update_state.c" "src/update_api.c" "src/update_drain.c" "src/update_runtime.c"
     INCLUDE_DIRS "include"
-    REQUIRES esp_http_server
-    PRIV_REQUIRES app_update esp_http_client mbedtls nvs_flash esp_wifi
+    REQUIRES esp_http_server esp_http_client
+    PRIV_REQUIRES app_update mbedtls nvs_flash esp_wifi
                   esp_timer esp_netif lwip esp_app_format bootloader_support json spool journal mcu_identity
 )
 set(NVF_TUF_ROOT_FILE "" CACHE FILEPATH "External public TUF trust root")

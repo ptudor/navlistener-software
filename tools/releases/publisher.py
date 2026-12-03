@@ -1,6 +1,7 @@
 """Verified static-origin publication, with timestamp as the commit point."""
 import json
 import re
+import ssl
 from pathlib import Path
 import subprocess
 import tempfile
@@ -23,11 +24,33 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise ValueError("firmware origin redirected a signed repository object")
 
-def fetch(origin, path, expected=None):
+class OriginReader:
+    """Read either official HTTPS origin with the release workstation's own identity."""
+    def __init__(self, credentials):
+        self.credentials = credentials
+        self.opener = None
+
+    def __call__(self, origin, path, expected=None):
+        if not any(origin in pair for pair in ORIGINS.values()):
+            raise ValueError("the firmware verification credential is restricted to the configured firmware hostnames")
+        if self.opener is None:
+            if not isinstance(self.credentials, dict) or set(self.credentials) != {"certificate", "key"}:
+                raise ValueError("firmware origin reads require origin_client.certificate and origin_client.key")
+            files = [Path(self.credentials[name]) for name in ("certificate", "key")]
+            if any(not p.is_absolute() or p.resolve().is_relative_to(Path(__file__).resolve().parents[2]) for p in files):
+                raise ValueError("firmware origin credential paths must be absolute and outside the source checkout")
+            context = ssl.create_default_context()
+            context.load_cert_chain(*files)
+            self.opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=context))
+        return fetch(origin, path, expected, opener=self.opener)
+
+def fetch(origin, path, expected=None, *, opener=None):
     if not re.fullmatch(r"(?:metadata|targets)/[A-Za-z0-9._/-]+", path) or ".." in path or "//" in path:
         raise ValueError("invalid public repository object path")
+    if opener is None:
+        raise ValueError("firmware origin reads require an authenticated client")
     request = urllib.request.Request(origin + path, headers={"Accept-Encoding": "identity", "Cache-Control": "no-cache"})
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
+    with opener.open(request, timeout=30) as response:
         if response.status != 200 or response.headers.get("Content-Encoding", "identity").lower() != "identity":
             raise ValueError("origin must serve unmodified identity-encoded bytes")
         size = response.headers.get("Content-Length", "")
@@ -50,23 +73,24 @@ def upload(command, track, path, data, previous_timestamp=None):
         raise ValueError("publisher receipt does not match the uploaded object")
 
 class OriginFetcher(FetcherInterface):
-    def __init__(self, origin):
+    def __init__(self, origin, read):
         self.origin = origin
+        self.read = read
 
     def _fetch(self, url):
         if not url.startswith(self.origin):
             raise ValueError("reference verifier left its configured origin")
         try:
-            yield fetch(self.origin, url[len(self.origin):])
+            yield self.read(self.origin, url[len(self.origin):])
         except urllib.error.HTTPError as error:
             error.close()
             raise DownloadHTTPError("origin request failed", error.code) from error
 
-def verify_public(origins, bootstrap, paths, firmware=None):
+def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
     for origin in origins:
         with tempfile.TemporaryDirectory(prefix="navlisten-public-check-") as temporary:
             updater = Updater(temporary, origin + "metadata/", target_base_url=origin + "targets/", bootstrap=bootstrap,
-                fetcher=OriginFetcher(origin), config=UpdaterConfig(max_root_rotations=32, max_delegations=4,
+                fetcher=OriginFetcher(origin, read or fetch), config=UpdaterConfig(max_root_rotations=32, max_delegations=4,
                 root_max_length=8192, timestamp_max_length=4096, snapshot_max_length=8192, targets_max_length=12288))
             updater.refresh()
             def download(path):
@@ -96,17 +120,18 @@ def verify_public(origins, bootstrap, paths, firmware=None):
                             raise ValueError("public image uses an unconfigured firmware signing key")
                         verify_image(image, key)
 
-def publish(command, track, files, previous_timestamp, bootstrap, targets, checkpoint=lambda: None):
+def publish(command, track, files, previous_timestamp, bootstrap, targets, checkpoint=lambda: None, *, read=None):
+    read = read or fetch
     origins = ORIGINS[track]
     for path, data in sorted(files.items()):
         if path == "metadata/timestamp.json":
             continue
         upload(command, track, path, data)
         for origin in origins:
-            fetch(origin, path, data)
+            read(origin, path, data)
     # Repeatable after a lost receipt: the adapter accepts byte-identical data.
     upload(command, track, "metadata/timestamp.json", files["metadata/timestamp.json"], previous_timestamp)
     checkpoint()
     for origin in origins:
-        fetch(origin, "metadata/timestamp.json", files["metadata/timestamp.json"])
-    verify_public(origins, bootstrap, targets)
+        read(origin, "metadata/timestamp.json", files["metadata/timestamp.json"])
+    verify_public(origins, bootstrap, targets, read=read)

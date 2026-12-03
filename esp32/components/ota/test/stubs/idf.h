@@ -13,6 +13,7 @@
 #define ESP_ERR_INVALID_RESPONSE 5
 #define ESP_ERR_INVALID_VERSION 6
 #define ESP_ERR_INVALID_CRC 7
+#define ESP_ERR_INVALID_ARG 8
 #define ESP_ERR_HTTP_BASE 0x7000
 #define ESP_ERR_HTTP_EAGAIN (ESP_ERR_HTTP_BASE + 7) // esp_http_client_read returns its negative on a timeout with no data
 #define ESP_PARTITION_TYPE_APP 0
@@ -27,11 +28,13 @@ typedef unsigned esp_ota_handle_t;
 typedef struct { char project_name[32]; } esp_app_desc_t;
 typedef void *esp_http_client_handle_t;
 #define HTTP_EVENT_ON_HEADER 1
-typedef struct {int event_id;const char *header_key,*header_value;void *user_data;} esp_http_client_event_t;
+#define HTTP_EVENT_ON_CONNECTED 2
+#define ESP_HTTP_CLIENT_TLS_VER_TLS_1_2 1
+typedef struct {int event_id;const char *header_key,*header_value;void *user_data; esp_http_client_handle_t client;} esp_http_client_event_t;
 typedef struct {
     esp_err_t (*event_handler)(esp_http_client_event_t *);void *user_data;
     const char *url; int (*crt_bundle_attach)(void *);
-    int transport_type; bool disable_auto_redirect; int timeout_ms, buffer_size;
+    int transport_type, tls_version; bool disable_auto_redirect; int timeout_ms, buffer_size;
 } esp_http_client_config_t;
 typedef struct { uint32_t value; } mbedtls_sha256_context;
 const esp_partition_t *esp_ota_get_running_partition(void);
@@ -52,6 +55,7 @@ int esp_http_client_get_status_code(esp_http_client_handle_t);
 bool esp_http_client_is_chunked_response(esp_http_client_handle_t);
 int esp_http_client_read(esp_http_client_handle_t,char *,int);
 bool esp_http_client_is_complete_data_received(esp_http_client_handle_t);
+esp_err_t esp_http_client_close(esp_http_client_handle_t);
 void esp_http_client_cleanup(esp_http_client_handle_t);
 int64_t esp_timer_get_time(void);
 void vTaskDelay(int);
