@@ -390,8 +390,8 @@ bool observer_tls_confirm(void)
         const uint8_t *first, *previous;
         if (generations(record, size, &first, &first_size, &previous) && previous) {
             const size_t a = cert_length(first, 0), b = cert_length(first, 1);
-            const unsigned char *leaf = client_cert.raw.p;
-            size_t n = client_cert.raw.len;
+            const unsigned char *leaf = collector_identity.cert.raw.p;
+            size_t n = collector_identity.cert.raw.len;
             if (n && ((a == n && !memcmp(first + HEADER, leaf, n)) ||
                       (b == n && !memcmp(first + HEADER + a, leaf, n)))) {
                 ok = save_generation(h, "leaves", first, first_size);
