@@ -2,6 +2,7 @@
 // polled (INT# reaches U39, the MCP23008 expander, not an ESP32 pin), no reset GPIO (a TPS3808 supervisor owns
 // RESET#), and 10 MHz SPI until faster rates are qualified on the routed board.
 #include "ethernet.h"
+#include "w5500_spi.h"
 
 #include "driver/spi_master.h"
 #include "esp_check.h"
@@ -43,7 +44,7 @@ bool ethernet_diagnostics(uint16_t *speed_mbps,uint8_t *duplex,uint8_t *autoneg)
 static bool has_pins(const observer_board_t *board)
 { return board->eth_sclk >= 0 && board->eth_cs >= 0 && board->eth_mosi >= 0 && board->eth_miso >= 0; }
 // Waits out the W5500's reset, then takes the SPI bus on the board's Ethernet pins.
-static esp_err_t bus_initialize(const observer_board_t *board, spi_dma_chan_t dma)
+static esp_err_t bus_initialize(const observer_board_t *board)
 {
     int64_t now = esp_timer_get_time();
     if (now < ETH_READY_US) vTaskDelay(pdMS_TO_TICKS((ETH_READY_US - now) / 1000 + 1));
@@ -54,13 +55,13 @@ static esp_err_t bus_initialize(const observer_board_t *board, spi_dma_chan_t dm
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
     };
-    return spi_bus_initialize(ETH_SPI_HOST, &bus, dma);
+    return spi_bus_initialize(ETH_SPI_HOST, &bus, SPI_DMA_DISABLED);
 }
 
 esp_err_t ethernet_identify(const observer_board_t *board)
 {
     if (!has_pins(board)) return ESP_ERR_NOT_SUPPORTED;
-    esp_err_t err = bus_initialize(board, SPI_DMA_DISABLED);
+    esp_err_t err = bus_initialize(board);
     if (err != ESP_OK) { ESP_LOGE(TAG, "W5500 identity read failed: SPI bus %s", esp_err_to_name(err)); return err; }
     const spi_device_interface_config_t device = {
         .mode = 0, .clock_speed_hz = ETH_SPI_HZ, .queue_size = 1, .spics_io_num = board->eth_cs,
@@ -87,7 +88,7 @@ esp_err_t ethernet_identify(const observer_board_t *board)
 esp_err_t ethernet_start(const observer_board_t *board)
 {
     if (!has_pins(board)) return ESP_ERR_NOT_SUPPORTED;
-    ESP_RETURN_ON_ERROR(bus_initialize(board, SPI_DMA_CH_AUTO), TAG, "SPI bus");
+    ESP_RETURN_ON_ERROR(bus_initialize(board), TAG, "SPI bus");
 
     esp_err_t ret = ESP_OK; // set by the ESP_GOTO_ON_* checks
     esp_eth_mac_t *mac = NULL;
@@ -99,10 +100,11 @@ esp_err_t ethernet_start(const observer_board_t *board)
     spi_device_interface_config_t device = {
         .mode = 0,
         .clock_speed_hz = ETH_SPI_HZ,
-        .queue_size = 20,
+        .queue_size = 1,
         .spics_io_num = board->eth_cs,
     };
     eth_w5500_config_t w5500 = ETH_W5500_DEFAULT_CONFIG(ETH_SPI_HOST, &device);
+    w5500_use_spi_fifo(&w5500);
     w5500.int_gpio_num = -1;
     w5500.poll_period_ms = ETH_POLL_MS;
     eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();

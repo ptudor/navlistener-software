@@ -920,6 +920,7 @@ and takes an address by DHCP with the MAC address the eFuse reserves for Etherne
 links up, Ethernet carries the default route; connections already open stay on the link they
 started on, and the WireGuard tunnel moves to the new default route. The observer is online
 while either link has an address. Leave the browser form's SSID empty for a wired-only unit.
+Ethernet moves frames through the SPI hardware FIFO in transfers of up to 64 bytes. This keeps it receiving packets while the updater uses internal RAM for TLS.
 The Wi-Fi station starts even without a network, because
 the radio is the random-number generator's entropy source for TLS. With no network it does
 not scan or associate. A W5500 that does not answer is logged, and the unit carries on over
