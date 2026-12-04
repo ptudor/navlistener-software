@@ -339,7 +339,7 @@ static esp_tls_t *connect_collector(const char *host, const char *verify, unsign
 {
     esp_tls_cfg_t tls_cfg = {
 #if CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768
-        .tls_version = ESP_TLS_VER_TLS_1_3,
+        .tls_version = ESP_TLS_VER_ANY,
 #else
         .tls_version = ESP_TLS_VER_TLS_1_2,
 #endif

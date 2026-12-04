@@ -312,11 +312,15 @@ static void release_identity(tls_identity_t *identity)
 static esp_err_t attach_identity(mbedtls_ssl_config *conf, tls_identity_t *identity)
 {
     mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-#if !CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768
     // Mbed TLS 1.2 signs CertificateVerify with the negotiated suite's PRF hash.
     // The IDF P-256 secure-element driver accepts a 32-byte digest. Advertise
     // SHA-256 suites for either server certificate type when attaching slot 0.
     static const int suites[] = {
+#if CONFIG_MBEDTLS_SSL_PROTO_TLS1_3
+        MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
+        MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
+        MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
+#endif
         MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
         MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
         MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
@@ -324,7 +328,6 @@ static esp_err_t attach_identity(mbedtls_ssl_config *conf, tls_identity_t *ident
         0,
     };
     mbedtls_ssl_conf_ciphersuites(conf, suites);
-#endif
     if (identity->server_ca.raw.p) mbedtls_ssl_conf_ca_chain(conf, &identity->server_ca, NULL);
     else if (esp_crt_bundle_attach(conf) != ESP_OK) return ESP_FAIL;
     identity->attached = !mbedtls_ssl_conf_own_cert(conf, &identity->cert, &identity->key.key);

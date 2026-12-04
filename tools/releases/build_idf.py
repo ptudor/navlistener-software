@@ -11,7 +11,7 @@ import sys
 def run(command, cwd):
     subprocess.run(command, cwd=cwd, check=True, stdout=sys.stderr)
 
-def license_inventory(source, idf, project):
+def license_inventory(source, idf, project, pqc=None):
     notices = {}
     # IDF includes an empty path for its synthetic component. Path("") would
     # scan the publisher's working directory instead of an isolated build input.
@@ -28,6 +28,8 @@ def license_inventory(source, idf, project):
                 name = resolved.relative_to(source).as_posix()
             elif resolved.is_relative_to(idf):
                 name = "esp-idf/" + resolved.relative_to(idf).as_posix()
+            elif pqc and resolved.is_relative_to(pqc):
+                name = "esp-pqc/" + resolved.relative_to(pqc).as_posix()
             else:
                 raise ValueError("license source is outside the pinned build inputs")
             data = path.read_bytes()
@@ -65,23 +67,33 @@ def main():
     revision = subprocess.check_output(["git", "-C", str(idf), "rev-parse", "HEAD"], text=True).strip()
     if revision != pin["esp_idf_revision"]:
         raise ValueError("activate the pinned ESP-IDF checkout before releasing")
+    pqc = Path(os.environ.get("NVF_ESP_PQC_PATH", idf.parent / "esp-pqc")).resolve(strict=True)
+    def pqc_git(*args):
+        return subprocess.check_output(["git", "-C", str(pqc), *args], text=True).rstrip()
+    if (pqc_git("rev-parse", "HEAD") != pin["esp_pqc_revision"] or
+            pqc_git("status", "--porcelain", "--ignore-submodules=none") or
+            any(not line.startswith(" ") for line in pqc_git("submodule", "status", "--recursive").splitlines())):
+        raise ValueError("release requires the pinned, clean esp-pqc checkout with initialized submodules")
     if os.environ.get("ESP_HARDWARE_DISCOVERY_PATH"):
         raise ValueError("release builds refuse local component overrides")
     # CMake and the compiler can spell a symlinked build directory differently.
     # Cover its canonical spelling as well as IDF's own debug-prefix mappings.
-    debug_flags = shlex.quote(f"-fdebug-prefix-map={build}=/IDF_BUILD")
+    debug_flags = shlex.join([f"-fdebug-prefix-map={build}=/IDF_BUILD", f"-ffile-prefix-map={pqc}=/ESP_PQC"])
     path_flags = [argument for language in ("C", "CXX", "ASM")
                   for argument in ("-D", f"CMAKE_{language}_FLAGS={debug_flags}")]
     root_args = ["-D", f"NVF_TUF_ROOT_FILE={request['root']}"]
     run([str(python), str(idf / "tools/idf.py"), "-B", str(build), "-D", f"SDKCONFIG={build}/sdkconfig",
-        "-D", f"SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;{DEFAULTS[profile]}",
+        "-D", f"SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;{DEFAULTS[profile]};sdkconfig.defaults.pqc",
         "-D", "IDF_TARGET=esp32s3", *root_args,
-        "-D", f"NVF_RELEASE_REVISION={request['revision']}", *path_flags, "build"], source / "esp32")
+        "-D", f"NVF_RELEASE_REVISION={request['revision']}", "-D", f"NVF_ESP_PQC_PATH={pqc}", *path_flags, "build"], source / "esp32")
     run([str(python), "tools/production_profile.py", "--profile", profile, str(build / "sdkconfig")], source / "esp32")
     run([str(python), "tools/build_provenance.py", "--build-dir", str(build)], source / "esp32")
     provenance = json.loads((build / "firmware-provenance.json").read_bytes())
     if not provenance["dependencies_lock_matches_pin"] or provenance["hardware_discovery"]["local_override"]:
         raise ValueError("release dependency provenance is not pinned")
+    selected = provenance.get("esp_pqc", {})
+    if selected.get("revision") != pin["esp_pqc_revision"] or selected.get("dirty") is not False:
+        raise ValueError("release build did not select the pinned esp-pqc TLS implementation")
     check_dirty(source, provenance)
     provenance["source_revision"] = request["revision"]
     provenance["trust_profile"] = profile
@@ -90,7 +102,7 @@ def main():
     provenance["unsigned_image_sha256"] = hashlib.sha256((build / "navfeeder-esp.bin").read_bytes()).hexdigest()
     (build / "release-provenance.json").write_text(json.dumps(provenance, sort_keys=True, indent=2) + "\n")
     project=json.loads((build/"project_description.json").read_bytes())
-    (build/"release-licenses.json").write_text(json.dumps(license_inventory(source, idf, project),sort_keys=True)+"\n")
+    (build/"release-licenses.json").write_text(json.dumps(license_inventory(source, idf, project, pqc),sort_keys=True)+"\n")
     print(json.dumps({"image": str(build / "navfeeder-esp.bin"), "elf": str(build / "navfeeder-esp.elf"),
         "provenance": str(build / "release-provenance.json"),"licenses":str(build/"release-licenses.json")}))
 

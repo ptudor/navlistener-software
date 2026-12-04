@@ -164,9 +164,11 @@ target never erases NVS; development builds reprint an existing setup
 credential whenever setup starts. Set `FIRST_BOOT_DIR=/new/private/path` to choose a new capture
 directory explicitly.
 
-### Evaluate hybrid TLS on the ESP32-S3
+### Hybrid TLS on the ESP32-S3
 
-The optional esp-pqc build enables TLS 1.3 for the collector and OTA clients and offers X25519MLKEM768. The station still authenticates with its ECDSA P-256 key in ATECC slot 0. The default firmware uses TLS 1.2. When a station certificate is attached, it selects ECDHE suites with a SHA-256 transcript so the TLS 1.2 CertificateVerify digest fits the IDF slot-0 driver. Espressif designates esp-pqc for evaluation. [Espressif component and example](https://github.com/espressif/esp-pqc)
+Field firmware from release 24 offers TLS 1.3 and TLS 1.2 in one handshake for the collector and firmware origins. The first key share is X25519MLKEM768. Peers can also select classical TLS 1.3 or TLS 1.2. The station uses its ATECC slot-0 ECDSA P-256 key for client authentication. TLS 1.2 uses ECDHE suites with SHA-256 to match the secure-element driver. Espressif designates esp-pqc for evaluation. [Espressif component and example](https://github.com/espressif/esp-pqc)
+
+The release builder expects a clean, recursive esp-pqc checkout beside ESP-IDF or at `NVF_ESP_PQC_PATH`. It verifies the pinned commit and its submodules. Plain SDK development builds use TLS 1.2 unless the esp-pqc profile is selected.
 
 With ESP-IDF v6.0.3 loaded, use a separate build directory and the tested component revision.
 
@@ -1199,7 +1201,7 @@ validation still owed before a production burn; the formats are normative in
   above. Never describe navfeeder-esp as reboot-durable, and never remove the per-boot session
   mint that bounds the loss.
 - **Wire parity** — `gnf1`/`ubx` must stay byte-identical to `../go/internal/wire/wire.go` and
-  `../feeder/navfeeder.c`. TLS 1.2 pinned; nav words big-endian on the wire.
+  `../feeder/navfeeder.c`. See the TLS profiles above. Navigation words use big-endian order on the wire.
 - **Clean-room** — author from the u-blox ICD and our own Apache-2.0 code, using the cited interface specifications.
 
 The pusher reconnects when sent records remain outstanding without durable ACK advancement for 30 seconds. Successful writes and PONGs do not reset this monotonic timer; advancing ACKs and an empty outstanding set do. Reconnect preserves the boot session and replays from the last durable watermark, allowing recovery after the collector discarded a record during a historian outage. This does not extend the RAM-only durability envelope or prevent overflow at arbitrary input rates.
