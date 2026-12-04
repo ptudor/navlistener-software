@@ -46,6 +46,9 @@ esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
 { assert(p == &slot && ended && complete && !memcmp(flash,image,sizeof image)); boundary(); selected=1; boundary(); return ESP_OK; }
 static const char *configured_mirror="example.invalid";
 static int credential_choices=1, missing_proof, closed, requests, rejected_choice=-1;
+// A TLS 1.3 server closes this credential's connection after the handshake, without a response.
+static int refused_choice=-1;
+static bool refuse_all, header_timeout;
 static unsigned prepared_choice;
 static esp_http_client_config_t current_config;
 static int mock_attach(void *p) { (void)p; return ESP_OK; }
@@ -76,7 +79,12 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t h,int n)
     if (closed) return ESP_FAIL;
     ++requests;return ESP_OK;
 }
-int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h) { (void)h; return reported_length; }
+int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h)
+{
+    (void)h;
+    if (refuse_all || (int)prepared_choice==refused_choice) return ESP_FAIL;
+    return header_timeout ? -ESP_ERR_HTTP_EAGAIN : reported_length;
+}
 int esp_http_client_get_status_code(esp_http_client_handle_t h)
 { (void)h; return primary_failure == 2 && attempts == 1 ? 503 : http_status; }
 bool esp_http_client_is_chunked_response(esp_http_client_handle_t h) { (void)h; return chunked; }
@@ -220,7 +228,28 @@ int main(void)
     assert(nvf_ota_download(&request)!=ESP_OK && !attempts && !requests);
     reset(); credential_choices=2;rejected_choice=0;
     assert(nvf_ota_download(&request)==ESP_OK && attempts==2 && requests==1 && selected);
-    rejected_choice=-1;credential_choices=1;
+    // A credential refused only after the handshake gives way to the other one, which is
+    // then preferred. The refused one opened a connection too, so two requests were sent.
+    reset(); requests=0;rejected_choice=-1;
+    int refused=refused_choice=(int)prepared_choice;
+    assert(nvf_ota_download(&request)==ESP_OK && attempts==2 && requests==2 && selected && (int)prepared_choice!=refused);
+    reset(); requests=0;
+    assert(nvf_ota_download(&request)==ESP_OK && attempts==1 && requests==1 && (int)prepared_choice!=refused);
+    refused_choice=-1;
+    // Refused whichever credential is presented: each is tried once and nothing is written.
+    reset(); refuse_all=true;
+    assert(nvf_ota_download(&request)!=ESP_OK && attempts==2 && !begun && !selected);
+    refuse_all=false;
+    // A response that is only slow is no verdict on the credential: no other one is tried.
+    reset();
+    assert(nvf_ota_download(&request)==ESP_OK && attempts==1);
+    unsigned preferred=prepared_choice;
+    reset(); header_timeout=true;
+    assert(nvf_ota_download(&request)!=ESP_OK && attempts==1 && prepared_choice==preferred && !begun && !selected);
+    header_timeout=false;
+    reset();
+    assert(nvf_ota_download(&request)==ESP_OK && attempts==1 && prepared_choice==preferred && selected);
+    credential_choices=1;
     for (int i=1;i<=boundaries;i++) {
         reset(); cut_at=i;
         if (setjmp(reboot) == 0) (void)nvf_ota_download(&request);

@@ -203,7 +203,7 @@ static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t
     if(opened!=ESP_OK)return opened==ESP_ERR_NO_MEM ? UP_STORAGE : UP_NETWORK;
     esp_http_client_handle_t client=connection.client;
     int err=UP_NETWORK;char *data=NULL;size_t received=0;int64_t deadline=esp_timer_get_time()+30000000;
-    int64_t size=esp_http_client_fetch_headers(client);int status=esp_http_client_get_status_code(client);
+    int64_t size=connection.length;int status=esp_http_client_get_status_code(client);
     if(status==404){err=UP_NOT_FOUND;goto done;}
     if(status!=200 || size<=0 || size>(int64_t)limit || esp_http_client_is_chunked_response(client))goto done;
     if(connection.encoded)goto done;

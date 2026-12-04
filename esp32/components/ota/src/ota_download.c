@@ -90,7 +90,7 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
     esp_err_t err = buffer ? nvf_ota_https_open(&connection, url, 1024) : ESP_ERR_NO_MEM;
     esp_http_client_handle_t client = connection.client;
     if (err != ESP_OK) { *retry = buffer != NULL; goto done; }
-    int64_t length = esp_http_client_fetch_headers(client);
+    int64_t length = connection.length;
     if (esp_http_client_get_status_code(client) != 200 || length < NVF_OTA_PREFIX_SIZE ||
         length > (int64_t)slot->size ||
         (request->expected_length && (uint64_t)length != request->expected_length) ||

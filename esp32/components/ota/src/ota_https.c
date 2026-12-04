@@ -70,12 +70,21 @@ esp_err_t nvf_ota_https_open(nvf_ota_https_t *connection, const char *url, int b
         if (!connection->client) { err = ESP_ERR_NO_MEM; break; }
         err = esp_http_client_set_header(connection->client, "Accept-Encoding", "identity");
         if (err == ESP_OK) err = esp_http_client_open(connection->client, 0);
-        if (err == ESP_OK && nvf_ota_tls_proved()) {
-            preferred_credential = choice;
-            return ESP_OK;
+        if (err == ESP_OK && !nvf_ota_tls_proved()) err = ESP_FAIL;
+        if (err == ESP_OK) {
+            // A TLS 1.3 server judges the client certificate after this side's handshake has
+            // finished, so a refused credential shows as a connection that closes before any
+            // response. Prefer a credential only once its response headers have arrived. A
+            // response that is merely slow says nothing about the credential.
+            connection->length = esp_http_client_fetch_headers(connection->client);
+            if (connection->length >= 0) {
+                preferred_credential = choice;
+                return ESP_OK;
+            }
+            err = connection->length == -ESP_ERR_HTTP_EAGAIN ? ESP_ERR_TIMEOUT : ESP_FAIL;
         }
-        if (err == ESP_OK) err = ESP_FAIL;
         nvf_ota_https_close(connection);
+        if (err == ESP_ERR_TIMEOUT) return err;
     }
     nvf_ota_https_close(connection);
     return err;

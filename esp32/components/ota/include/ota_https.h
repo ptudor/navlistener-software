@@ -9,9 +9,12 @@
 typedef struct {
     esp_http_client_handle_t client;
     bool encoded;
+    int64_t length; // the response's Content-Length, or 0 when it carries none
 } nvf_ota_https_t;
 
 extern const char *const nvf_ota_public_hosts[2];
+// Opens the connection, sends the request and reads the response headers. Read the status
+// from the client and the length from the connection; do not fetch the headers again.
 esp_err_t nvf_ota_https_open(nvf_ota_https_t *connection, const char *url, int buffer_size);
 void nvf_ota_https_close(nvf_ota_https_t *connection);
 
