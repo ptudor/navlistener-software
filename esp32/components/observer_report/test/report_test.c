@@ -5,7 +5,7 @@
 #include <string.h>
 int main(int argc, char **argv)
 {
-    assert(argc == 8);
+    assert(argc == 9);
     observer_report_t r = {.uptime_ms=1000000, .event_count=3, .event_ms=999000,
         .reason=8, .event_flags=1, .event_states=6,
         .environment={7,7,2550,4212,2500,5000,100000},
@@ -224,6 +224,33 @@ int main(int argc, char **argv)
     assert(observer_report_encode(actual,sizeof actual,&withheld)==rtc_count);
     static const uint8_t withheld_tail[]={0x1a,0,5, 1,1,0, 0,0};
     assert(!memcmp(actual+rtc_count-sizeof withheld_tail,withheld_tail,sizeof withheld_tail));
+    // The backup's verdict (tag 27) closes a report from a board whose RTC has been read: the
+    // same report, its backup proven by the power loss of 2026-11-21 23:17 to 23:22 UTC.
+    observer_report_t v=k;
+    v.rtc_backup=(report_rtc_backup_t){.present=true,.state=2,.down_utc=1795303020,.up_utc=1795303320};
+    f=fopen(argv[8],"r"); assert(f); size_t backup_count=0;
+    while (fscanf(f,"%2x",&byte)==1) { assert(backup_count<sizeof expected); expected[backup_count++]=byte; }
+    fclose(f);
+    assert(backup_count==rtc_count+21);
+    assert(observer_report_encode(actual,sizeof actual,&v)==backup_count && !memcmp(actual,expected,backup_count));
+    assert(!observer_report_encode(actual,backup_count-1,&v)); // one byte short of the room it needs
+    // Unproven and lost carry no loss; a board without an RTC sends no tag at all.
+    v.rtc_backup=(report_rtc_backup_t){.present=true,.state=3};
+    assert(observer_report_encode(actual,sizeof actual,&v)==backup_count);
+    static const uint8_t lost_tail[]={0x1b,0,18, 1,3, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0};
+    assert(!memcmp(actual+backup_count-sizeof lost_tail,lost_tail,sizeof lost_tail));
+    // A change of verdict is due as a change, as is a new proof replacing an old one.
+    p=(report_policy_t){0}; observer_report_sent(&p,&v); v.uptime_ms+=60000;
+    assert(!observer_report_due(&p,&v));
+    v.rtc_backup.state=1;
+    assert(observer_report_due(&p,&v)==REPORT_CHANGE);
+    observer_report_sent(&p,&v); v.uptime_ms+=60000;
+    v.rtc_backup=(report_rtc_backup_t){.present=true,.state=2,.down_utc=1795303020,.up_utc=1795303320};
+    assert(observer_report_due(&p,&v)==REPORT_CHANGE);
+    observer_report_sent(&p,&v); v.uptime_ms+=60000; v.rtc_backup.up_utc+=600;
+    assert(observer_report_due(&p,&v)==REPORT_CHANGE);
+    observer_report_sent(&p,&v); v.uptime_ms+=60000; v.rtc_backup=(report_rtc_backup_t){0};
+    assert(observer_report_due(&p,&v)==REPORT_CHANGE && observer_report_encode(actual,sizeof actual,&v)==rtc_count);
     p=(report_policy_t){0}; observer_report_sent(&p,&k);
     k.uptime_ms+=60000; k.rtc_temperature.centi_c+=25;
     assert(!observer_report_due(&p,&k)); // one 0.25 C step rides along

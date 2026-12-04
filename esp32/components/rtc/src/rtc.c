@@ -5,6 +5,7 @@
 #include "rtc_discipline.h"
 #include "rtc_max31328.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -68,13 +69,15 @@ static bool service_save(void *ctx,rtc_service_record_t *r)
     nvs_close(nvs);return err==ESP_OK;
 }
 void observer_rtc_select(observer_rtc_part_t selected) { part = selected; }
-// What the MCP79412's power-fail records have shown of its backup supply (rtc_policy.h).
-// The proof is kept as the raw record that showed it, in "nvf_rtc"/"proof", in the layout of
-// "last_pfail": version 1, RTCSEC..RTCYEAR as found, PWRDNMIN..PWRUPMTH. The board task
-// owns it; another task takes a copy.
+// What the RTC has shown of its backup supply (rtc_policy.h), kept in "nvf_rtc". An MCP79412's
+// proof is the raw record that showed it, "proof", in the layout of "last_pfail": version 1,
+// RTCSEC..RTCYEAR as found, PWRDNMIN..PWRUPMTH. "armed" and "lost" are one byte each, 1 when
+// set. The board task owns them all; another task takes a copy.
 #define PFAIL_RECORD 16
 static portMUX_TYPE backup_lock = portMUX_INITIALIZER_UNLOCKED;
 static observer_rtc_backup_t backup;
+static rtc_backup_record_t backup_record;
+static rtc_power_loss_t backup_loss; // the loss that proved the backup, while it is proven
 static bool backup_loaded;
 // Since this start: PWRFAIL has been read set, and the clock read stopped while it was.
 static bool power_failed, stopped_on_backup;
@@ -86,54 +89,105 @@ observer_rtc_backup_t observer_rtc_backup(void)
     portEXIT_CRITICAL(&backup_lock);
     return copy;
 }
-static void backup_set(bool proven, const rtc_power_loss_t *loss)
+static void backup_publish(void)
 {
     portENTER_CRITICAL(&backup_lock);
-    backup = (observer_rtc_backup_t){.tracked = true, .proven = proven};
-    if (proven) backup.loss = *loss;
+    backup = (observer_rtc_backup_t){.tracked = true, .proven = backup_record.proven,
+                                     .state = rtc_backup_state(&backup_record)};
+    if (backup_record.proven) backup.loss = backup_loss;
     portEXIT_CRITICAL(&backup_lock);
 }
 static void backup_load(void)
 {
     if (backup_loaded) return;
     backup_loaded = true;
-    uint8_t record[PFAIL_RECORD]; size_t size = sizeof record;
-    rtc_power_loss_t loss = {0}; nvs_handle_t nvs;
+    uint8_t record[PFAIL_RECORD], flag; size_t size = sizeof record;
+    nvs_handle_t nvs;
     esp_err_t err = nvs_open("nvf_rtc", NVS_READONLY, &nvs);
-    if (err == ESP_OK) { err = nvs_get_blob(nvs, "proof", record, &size); nvs_close(nvs); }
-    const bool proven = err == ESP_OK && size == sizeof record && record[0] == 1 &&
-                        rtc_power_loss(record + 1, record + 8, &loss) && rtc_backup_proof(record + 1, &loss);
-    if (!proven && err != ESP_ERR_NVS_NOT_FOUND)
+    if (err == ESP_OK) {
+        backup_record.armed = nvs_get_u8(nvs, "armed", &flag) == ESP_OK && flag == 1;
+        backup_record.lost = nvs_get_u8(nvs, "lost", &flag) == ESP_OK && flag == 1;
+        // Only an MCP79412 records a loss it counted through.
+        err = part == OBSERVER_RTC_MCP79412 ? nvs_get_blob(nvs, "proof", record, &size) : ESP_ERR_NVS_NOT_FOUND;
+        nvs_close(nvs);
+    }
+    backup_record.proven = err == ESP_OK && size == sizeof record && record[0] == 1 &&
+                           rtc_power_loss(record + 1, record + 8, &backup_loss) && rtc_backup_proof(record + 1, &backup_loss);
+    if (!backup_record.proven && err != ESP_ERR_NVS_NOT_FOUND)
         ESP_LOGW(TAG, "saved backup proof not usable (%s); the backup counts as not proven",
                  err == ESP_OK ? "the record does not decode" : esp_err_to_name(err));
-    backup_set(proven, &loss);
 }
-// A proof that no longer holds is erased before the clock is set or armed again, so that a
-// failed erase cannot leave it standing beside a clock that has since lost its time.
-static bool backup_withdraw(const char *why)
+// A loss is recorded, and any proof erased, before the clock is set or armed again: a failed
+// write must not leave a proof standing beside a clock that has since lost its time, and once
+// the clock is set the part no longer shows what happened to it.
+static bool backup_lose(const char *why)
 {
     nvs_handle_t nvs;
     esp_err_t err = nvs_open("nvf_rtc", NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
         err = nvs_erase_key(nvs, "proof");
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_set_u8(nvs, "lost", 1);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "backup loss could not be recorded; RTC left as it is: %s", esp_err_to_name(err));
+        return false;
+    }
+    char when[96];
+    if (backup_record.proven && rtc_power_loss_text(&backup_loss, when, sizeof when))
+        ESP_LOGW(TAG, "backup no longer proven: %s; the proof of %s is withdrawn", why, when);
+    else ESP_LOGW(TAG, "backup did not hold: %s", why);
+    backup_record.proven = false; backup_record.lost = true;
+    backup_publish();
+    return true;
+}
+// A recorded loss stands until something later says otherwise. What says so is named in the log.
+static void backup_forget_loss(const char *why)
+{
+    if (!backup_record.lost) return;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("nvf_rtc", NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_erase_key(nvs, "lost");
         if (err == ESP_OK) err = nvs_commit(nvs);
         nvs_close(nvs);
     }
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGE(TAG, "backup proof could not be withdrawn; RTC left as it is: %s", esp_err_to_name(err));
-        return false;
+        ESP_LOGW(TAG, "recorded backup loss could not be cleared (%s); it stands", esp_err_to_name(err));
+        return;
     }
-    char when[96];
-    rtc_power_loss_text(&backup.loss, when, sizeof when);
-    ESP_LOGW(TAG, "backup no longer proven: %s; the proof of %s is withdrawn", why, when);
-    backup_set(false, NULL);
-    return true;
+    ESP_LOGI(TAG, "recorded backup loss no longer stands: %s; the backup is not yet proven", why);
+    backup_record.lost = false;
+    backup_publish();
+}
+// Once in a board's life: the part has been seen running with its backup in place, so one
+// found without its time from here on has lost it.
+static void backup_arm(void)
+{
+    static bool failed;
+    if (backup_record.armed) return;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("nvf_rtc", NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, "armed", 1);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        if (!failed) ESP_LOGW(TAG, "backup watch could not be saved (%s); a lost calendar is not reported until it is", esp_err_to_name(err));
+        failed = true;
+        return;
+    }
+    backup_record.armed = true;
 }
 static void backup_text(char *out, size_t size)
 {
     char when[96];
-    if (backup.proven && rtc_power_loss_text(&backup.loss, when, sizeof when))
+    if (backup_record.proven && rtc_power_loss_text(&backup_loss, when, sizeof when))
         snprintf(out, size, "backup proven by the power loss of %s", when);
+    else if (backup_record.lost)
+        snprintf(out, size, "backup enabled; it did not hold through an earlier power loss, and no later one has proven it");
     else snprintf(out, size, "backup enabled, not yet proven by a power loss");
 }
 static bool read_registers(void *ctx, uint8_t reg, uint8_t *out, size_t length)
@@ -179,6 +233,9 @@ static bool save_power_failure(void *ctx, const uint8_t calendar[7], const uint8
     if (err == ESP_OK) {
         err = nvs_set_blob(nvs, "last_pfail", record, sizeof record);
         if (err == ESP_OK && proof) err = nvs_set_blob(nvs, "proof", record, sizeof record);
+        // A loss counted through answers an earlier one that was not. Should the erase fail,
+        // the proof still outranks the older record (rtc_backup_state).
+        if (err == ESP_OK && proof) (void)nvs_erase_key(nvs, "lost");
         if (err == ESP_OK) err = nvs_commit(nvs);
         nvs_close(nvs);
     }
@@ -194,7 +251,8 @@ static bool save_power_failure(void *ctx, const uint8_t calendar[7], const uint8
     }
     rtc_power_loss_text(&loss, when, sizeof when);
     if (proof) {
-        backup_set(true, &loss);
+        backup_loss = loss; backup_record.proven = true; backup_record.lost = false;
+        backup_publish();
         ESP_LOGI(TAG, "power loss recorded, %s: the clock counted through it, which proves the backup", when);
     } else if (loss.up - loss.down < RTC_BACKUP_PROOF_S)
         ESP_LOGI(TAG, "power loss recorded, %s: too short to prove the backup, which takes more than a minute", when);
@@ -228,15 +286,17 @@ static void mcp79412_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss
     if (!(regs[3] & 0x10)) stopped_on_backup = false;
     else { power_failed = true; if (!running) stopped_on_backup = true; }
     telemetry.flags = mcp79412_flags(regs);
-    // A proof stands only while the part keeps what earned it. VBATEN reads clear only after
-    // a power-on reset, when main power and the backup were lost together; a clock stopped
-    // with a power failure on record went over to its backup and did not keep counting.
-    // Either must be read twice running, with a weekday the part can hold: a bus held low
-    // reads as zeros, and one bad read is not grounds for erasing anything.
-    if (!backup.proven || !(regs[3] & 7) || ((regs[3] & 8) && !stopped_on_backup)) lost_polls = 0;
+    // A backup that did not carry the clock is recorded while the part still shows it, and a
+    // proof stands only while the part keeps what earned it. VBATEN reads clear only after a
+    // power-on reset, when main power and the backup were lost together; a clock stopped with
+    // a power failure on record went over to its backup and did not keep counting. Either
+    // must be read twice running, with a weekday the part can hold: a bus held low reads as
+    // zeros, and one bad read is not grounds for recording or erasing anything.
+    if (!rtc_backup_loss_matters(&backup_record) || !rtc_backup_loss_shown(regs[3], stopped_on_backup)) lost_polls = 0;
     else if (++lost_polls < 2 ||
-             !backup_withdraw(regs[3] & 8 ? "the clock was found stopped with a power failure on record"
-                                          : "the RTC was found reset, as after losing main power and its backup together")) {
+             !backup_lose(regs[3] & 8 ? "the clock was found stopped with a power failure on record"
+                                      : "the RTC was found reset, as after losing main power and its backup together: "
+                                        "no cell, a spent one or an open holder")) {
         candidate = (rtc_candidate_t){0};
         if (lost_polls >= 2) next_poll = now + 30000;
         return;
@@ -244,6 +304,7 @@ static void mcp79412_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss
     if (!retry_initialization && running) {
         telemetry.flags |= 16; telemetry.epoch = epoch;
         if (!rtc_enable_backup(&io)) { ESP_LOGW(TAG, "battery backup enable failed"); return; }
+        backup_arm();
         const bool taken = !(regs[3] & 0x10) || rtc_take_power_failure(&io);
         if (!taken) ESP_LOGW(TAG, "power-fail record not taken; it stays on the RTC and is tried again");
         if (report_state != RUNNING) {
@@ -374,8 +435,12 @@ report_rtc_temperature_t observer_rtc_temperature(void)
     }
     return temperature;
 }
+// A reset button reads as a power-on too (rtc_policy.h).
+static bool power_on_start(void)
+{ const esp_reset_reason_t why = esp_reset_reason(); return why == ESP_RST_POWERON || why == ESP_RST_BROWNOUT; }
 static void max31328_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss, int64_t now)
 {
+    static bool judged; // the backup's verdict has been taken from this start's first complete read
     if (now < MAX31328_RECOVERY_MS) return;
     next_poll = now + 1000;
     if (!attach(bus, MAX31328_ADDRESS, now)) return;
@@ -396,8 +461,27 @@ static void max31328_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss
     // failed switchover, shows as OSF and leaves the oscillator-running flag clear.
     bool oscillator = !(state[0] & MAX31328_EOSC) && !(state[1] & MAX31328_OSF);
     telemetry.flags = 1 | (oscillator ? 2 : 0) | 4;
-    if (!retry_initialization && max31328_running(regs, state[0], state[1], &epoch)) {
+    const bool retained = !retry_initialization && max31328_running(regs, state[0], state[1], &epoch);
+    if (!judged) {
+        char why[192];
+        switch (rtc_backup_start_read(&backup_record, retained, state[1] & MAX31328_OSF, power_on_start())) {
+        case RTC_BACKUP_NOW_LOST:
+            snprintf(why, sizeof why, "the %s was found with its oscillator-stop flag set, as after losing main power and "
+                     "its backup together: no cell, a spent one, an open holder or a failed switch-over", tcxo_name());
+            // Recorded before the clock is set again and the flag cleared; tried again if it cannot be.
+            if (!backup_lose(why)) { candidate = (rtc_candidate_t){0}; next_poll = now + 30000; return; }
+            break;
+        case RTC_BACKUP_NOW_UNPROVEN:
+            snprintf(why, sizeof why, "the %s kept its calendar across a power-on", tcxo_name());
+            backup_forget_loss(why);
+            break;
+        default: break;
+        }
+        judged = true;
+    }
+    if (retained) {
         telemetry.flags |= 16; telemetry.epoch = epoch;
+        backup_arm();
         if (report_state != RUNNING)
             ESP_LOGI(TAG, "%s running calendar retained (UTC epoch=%lld); no oscillator stop recorded",
                      tcxo_name(), (long long)epoch);
@@ -437,7 +521,7 @@ static void max31328_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss
 
 void observer_rtc_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss, int64_t now)
 {
-    if (part == OBSERVER_RTC_MCP79412) backup_load();
+    if (part != OBSERVER_RTC_NONE) backup_load();
     int64_t qualified;
     bool gnss_ready=rtc_gnss_candidate(&service_candidate,gnss,now,&qualified);
     // Repeated snapshots do not add samples, but a fully qualified fresh
@@ -466,6 +550,8 @@ void observer_rtc_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss, i
             else if(result.result==RTC_SERVICE_WRITE_FAILED || result.result==RTC_SERVICE_OSF_STUCK || (result.result==RTC_SERVICE_AUDIT_FAILED && result.written_epoch)) {
                 report_state=result.result==RTC_SERVICE_OSF_STUCK?UNUSABLE:WAITING;retry_initialization=true;
             }
+            // A declared battery service answers a recorded loss: the new cell is unproven, not lost.
+            if(result.result==RTC_SERVICE_OK && req.battery_service) backup_forget_loss("an operator declared a battery service");
             candidate=(rtc_candidate_t){0};next_poll=0;
             telemetry=(report_rtc_t){0}; // never reuse pre-service calendar evidence
         } else { result.completed_ms=now;result.audit_complete=true;if(!service_save(NULL,&result)){result.audit_complete=false;result.result=RTC_SERVICE_AUDIT_FAILED;} }
@@ -475,4 +561,5 @@ void observer_rtc_poll(i2c_master_bus_handle_t bus, const gnss_status_t *gnss, i
     if (!bus || now < next_poll) return;
     if (part == OBSERVER_RTC_MCP79412) mcp79412_poll(bus, gnss, now);
     else if (part == OBSERVER_RTC_MAX31328 || part == OBSERVER_RTC_DS3231M) max31328_poll(bus, gnss, now);
+    if (!backup.tracked && (telemetry.flags & 1)) backup_publish();
 }

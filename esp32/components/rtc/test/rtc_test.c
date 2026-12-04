@@ -474,6 +474,46 @@ static void take_test(void)
     const uint8_t weekday = f.regs[3] & 7; f.day_rolls_on_save = true;
     assert(rtc_take_power_failure(&io) && (f.regs[3] & 7) == weekday % 7 + 1 && (f.regs[3] & 0x18) == 8);
 }
+// What the backup has shown: the verdict a record gives, and the reads that change it.
+static void backup_verdict_test(void)
+{
+    rtc_backup_record_t r = {0};
+    assert(rtc_backup_state(&r) == RTC_BACKUP_UNPROVEN);
+    r.lost = true; assert(rtc_backup_state(&r) == RTC_BACKUP_LOST);
+    r.proven = true; assert(rtc_backup_state(&r) == RTC_BACKUP_PROVEN); // a proof outranks an older loss
+    assert(!strcmp(rtc_backup_state_name(RTC_BACKUP_UNPROVEN), "unproven") &&
+           !strcmp(rtc_backup_state_name(RTC_BACKUP_PROVEN), "proven") &&
+           !strcmp(rtc_backup_state_name(RTC_BACKUP_LOST), "lost") &&
+           !rtc_backup_state_name(RTC_BACKUP_UNTRACKED) && !rtc_backup_state_name(RTC_BACKUP_LOST + 1));
+    // An MCP79412's RTCWKDAY. A running part with its backup enabled shows nothing; VBATEN
+    // clear is the reset state, and a stop with a power failure on record is a backup that
+    // did not keep the clock counting. A weekday of zero is a failed read.
+    assert(!rtc_backup_loss_shown(0x2b, false) && !rtc_backup_loss_shown(0x3b, false));
+    assert(rtc_backup_loss_shown(0x01, false) && rtc_backup_loss_shown(0x23, false));
+    assert(rtc_backup_loss_shown(0x1b, true) && rtc_backup_loss_shown(0x11, true));
+    assert(!rtc_backup_loss_shown(0x00, false) && !rtc_backup_loss_shown(0x18, true) && !rtc_backup_loss_shown(0x08, false));
+    // A part that was never set has nothing to lose; one that was has, once; a proof always has.
+    r = (rtc_backup_record_t){0}; assert(!rtc_backup_loss_matters(&r));
+    r.armed = true; assert(rtc_backup_loss_matters(&r));
+    r.lost = true; assert(!rtc_backup_loss_matters(&r));
+    r.proven = true; assert(rtc_backup_loss_matters(&r));
+    r = (rtc_backup_record_t){.proven = true}; assert(rtc_backup_loss_matters(&r));
+    // A DS3231M or MAX31328 at the first complete read of a start. Stopped after having been
+    // set is a loss, recorded once; stopped on a part never set is its power-on state.
+    r = (rtc_backup_record_t){0};
+    assert(rtc_backup_start_read(&r, false, true, true) == RTC_BACKUP_UNCHANGED);
+    r.armed = true;
+    assert(rtc_backup_start_read(&r, false, true, true) == RTC_BACKUP_NOW_LOST);
+    assert(rtc_backup_start_read(&r, false, true, false) == RTC_BACKUP_NOW_LOST);
+    assert(rtc_backup_start_read(&r, true, false, true) == RTC_BACKUP_UNCHANGED); // nothing was on record
+    r.lost = true;
+    assert(rtc_backup_start_read(&r, false, true, true) == RTC_BACKUP_UNCHANGED);
+    // A calendar kept across a power-on answers the earlier loss. One kept across a restart
+    // that never took the supply away says nothing, and neither does an invalid calendar.
+    assert(rtc_backup_start_read(&r, true, false, true) == RTC_BACKUP_NOW_UNPROVEN);
+    assert(rtc_backup_start_read(&r, true, false, false) == RTC_BACKUP_UNCHANGED);
+    assert(rtc_backup_start_read(&r, false, false, true) == RTC_BACKUP_UNCHANGED);
+}
 static void square_test(void)
 {
     fake_t f; rtc_io_t io=fake_io(&f); uint8_t control,trim;
@@ -500,7 +540,7 @@ static void square_test(void)
 int main(void)
 {
     calendar_test(); gnss_test(); trusted_utc_test(); io_test(); square_test();service_test();
-    power_loss_test(); take_test();
-    puts("RTC calendar, GNSS qualification, trusted UTC, power-loss record and I2C fault tests passed");
+    power_loss_test(); take_test(); backup_verdict_test();
+    puts("RTC calendar, GNSS qualification, trusted UTC, power-loss record, backup verdict and I2C fault tests passed");
     return 0;
 }

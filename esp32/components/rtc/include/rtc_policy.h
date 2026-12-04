@@ -29,6 +29,39 @@ bool rtc_backup_proof(const uint8_t calendar[7], const rtc_power_loss_t *loss);
 // "2026-11-21 22:40 to 22:43 UTC (3 min)"; the second date is written when it differs.
 // Returns the length written, and nothing for a loss outside 2000..2099.
 size_t rtc_power_loss_text(const rtc_power_loss_t *loss, char *out, size_t size);
+// What a board's backup supply has shown, from the latest loss of main power its RTC gave
+// evidence about. No board can measure its cell, so this is all there is to report. The
+// values are tag 27's (docs/OBSERVER-TELEMETRY.md):
+// - unproven: no loss has shown anything either way;
+// - proven: the clock counted through a loss (rtc_backup_proof), which only an MCP79412
+//   records;
+// - lost: the clock came back from a loss without its time, so nothing carried it: no cell,
+//   a spent one or an open holder.
+typedef enum { RTC_BACKUP_UNTRACKED, RTC_BACKUP_UNPROVEN, RTC_BACKUP_PROVEN, RTC_BACKUP_LOST } rtc_backup_state_t;
+// The verdict as it is kept. `armed` says this firmware has seen the part running with its
+// backup in place: only then has a part found without its time lost anything, and one that
+// was never set has not.
+typedef struct { bool armed, proven, lost; } rtc_backup_record_t;
+rtc_backup_state_t rtc_backup_state(const rtc_backup_record_t *record);
+const char *rtc_backup_state_name(rtc_backup_state_t state); // "unproven", "proven", "lost"; NULL untracked
+// Whether an MCP79412's RTCWKDAY shows that its backup did not carry it: VBATEN clear, which
+// it is only after a power-on reset, when main power and the backup were lost together; or
+// the clock read stopped while a power failure was on record, so it went over to its backup
+// and did not keep counting. A weekday the part cannot hold is a failed read (a bus held low
+// reads as zeros) and shows nothing.
+bool rtc_backup_loss_shown(uint8_t weekday, bool stopped_on_backup);
+// Whether such a read would change the record: there is a proof to withdraw, or a backup that
+// was in place and is not already recorded lost.
+bool rtc_backup_loss_matters(const rtc_backup_record_t *record);
+// A DS3231M or MAX31328 keeps no record of a power loss, so it is judged once a start, on the
+// first complete read. `stopped` is its oscillator-stop flag and `retained` a validated
+// running calendar. Found stopped after this firmware had set it, it lost main power and its
+// backup together. Found retained at a start the MCU reports as a power-on, it kept its time
+// across one, and an earlier loss no longer stands; that is not a proof, because the part
+// cannot say how long power was away and a reset button reads as a power-on too.
+typedef enum { RTC_BACKUP_UNCHANGED, RTC_BACKUP_NOW_LOST, RTC_BACKUP_NOW_UNPROVEN } rtc_backup_change_t;
+rtc_backup_change_t rtc_backup_start_read(const rtc_backup_record_t *record, bool retained, bool stopped,
+                                          bool power_on);
 // At least three fresh, advancing UTC solutions spanning two seconds, with valid position/date/time, resolved
 // seconds and <=100 ms reported uncertainty. Not authenticated or PPS-qualified.
 bool rtc_gnss_candidate(rtc_candidate_t *candidate, const gnss_status_t *gnss,

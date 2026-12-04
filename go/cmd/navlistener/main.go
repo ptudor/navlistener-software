@@ -1250,6 +1250,9 @@ func detectEvents(live *state.Store, det *detect.Detector, audienceKey string, r
 	// (spoofing_suspected, station_assurance) evaluated from each station's checks.
 	events = append(events, det.TickStations(now, live.FeedStationRF(now))...)
 	events = append(events, det.TickIntegrity(now, live.FeedStationIntegrity(now))...)
+	// Board health (rtc_backup) from each station's latest board report. Board reports
+	// are private, so a public view has none and raises nothing here.
+	events = append(events, det.TickBoards(now, live.FeedBoardHealth(now))...)
 	// Station liveness (station_offline, regression fix/regression fix) reads the unfiltered
 	// per-station age map — retained state, not the staleness-filtered RF view.
 	// Private audiences see every input a station produces, so a station that

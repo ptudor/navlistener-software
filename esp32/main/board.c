@@ -1133,6 +1133,12 @@ static void report_poll(const gnss_status_t *status, int64_t now, uint8_t expect
     report.event_count = status->event_count; report.event_ms = status->event_ms;
     report.event_flags = status->event_flags; report.event_states = status->event_states;
     report.rtc = observer_rtc_status();
+    // Tag 27: what the RTC has shown of its backup. A board without an RTC sends none.
+    const observer_rtc_backup_t backup = observer_rtc_backup();
+    report.rtc_backup = (report_rtc_backup_t){.present = backup.tracked, .state = (uint8_t)backup.state};
+    if (backup.tracked && backup.proven) {
+        report.rtc_backup.down_utc = (uint64_t)backup.loss.down; report.rtc_backup.up_utc = (uint64_t)backup.loss.up;
+    }
     report.reason = observer_report_due(&report_policy, &report);
     if(requested)report.reason|=REPORT_CHANGE;
     if (!report.reason) return;

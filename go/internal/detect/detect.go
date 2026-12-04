@@ -50,8 +50,8 @@ type Detector struct {
 // tickFamily identifies one classifier family's round counter. The key spaces are
 // disjoint by construction: SV/xsig/SBAS subjects and metrics from Tick, the four
 // RF metrics from TickStations, "offline" from TickStationLiveness, and
-// "cap_lost:*"/"cap_impossible" from TickCapabilities, and the independent
-// reference-orbit metric from TickOrbitReference.
+// "cap_lost:*"/"cap_impossible" from TickCapabilities, the independent
+// reference-orbit metric from TickOrbitReference, and "rtc_backup" from TickBoards.
 type tickFamily int
 
 const (
@@ -61,6 +61,7 @@ const (
 	familyCapability
 	familyStationIntegrity
 	familyOrbitReference
+	familyStationBoard
 	numFamilies
 )
 
@@ -140,6 +141,9 @@ func (d *Detector) policy(fam tickFamily) dwellPolicy {
 	case familyOrbitReference:
 		return dwellPolicy{onset: d.debounce, clear: d.debounce,
 			nominal: map[string]string{"reference_orbit": "ok", "reference_almanac": "ok"}}
+	case familyStationBoard:
+		return dwellPolicy{onset: d.debounce, clear: d.debounce,
+			nominal: map[string]string{"rtc_backup": "ok"}}
 	}
 	return dwellPolicy{onset: d.debounce, clear: d.debounce}
 }

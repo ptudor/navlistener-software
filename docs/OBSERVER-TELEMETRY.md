@@ -205,8 +205,9 @@ The M9's "no spoofing indicated" state is not proof of authentic reception; see
   invented ambient temperature. There is no additional enclosure/site calibration.
 - RTC flags and calendar describe the last hardware read, whose uptime is included.
   Battery backup enabled does not prove a battery is installed or retention works.
-  The firmware's proof of a working backup, a power loss the clock counted through,
-  is in its log and its `rtc status`, not in this report.
+  What the RTC has shown of its backup, a power loss the clock counted through or one it
+  came back from without its time, is the separate [RTC backup](#rtc-backup-tag-27-version-1)
+  component.
   RTC time is not used for GNF1 timestamps. The GNSS-only initialization policy stays.
 - ATECC revision, lock state and RNG screening are boot diagnostics, with their
   check uptime. A screening pass is not entropy certification. Repeating output
@@ -219,8 +220,10 @@ The M9's "no spoofing indicated" state is not proof of authentic reception; see
   it never replaces the authenticated station identity.
 - Spool allocation, queue/drop counters and free heap are sampled at report time.
   These counters describe the RAM buffer, not collector delivery or persistence.
-  Battery presence, RTC factory EUI and ATECC serial are not measured by this
-  report version. The separate timing component below measures pulse inputs.
+  Battery presence and voltage are not measured by any board: the RTC backup component
+  reports what a loss of main power showed, and nothing between losses. RTC factory EUI
+  and ATECC serial are not in this report version. The separate timing component below
+  measures pulse inputs.
 
 Sensor failures clear that sample's validity and values. Other sensors continue.
 Listed environmental sensors retry failed identification/configuration on later
@@ -378,6 +381,7 @@ invalid lengths/enums/ranges, and trailing partial TLVs are rejected.
 | 24 SHT3x | 7 | The SHT3x humidity sensor beside the HDC (the P3's SHT35); layout below |
 | 25 HIH8121 | 8 | The HIH8121 humidity sensor beside the HDC; layout below |
 | 26 RTC temperature | 5 | The DS3231M's (or MAX31328's) own temperature; layout below |
+| 27 RTC backup | 18 | What the RTC has shown of its backup supply; layout below |
 
 Environment mask bits 0/1/2 identify MCP/HDC/BMP respectively; the BMP is the part
 tag 15 names, which on the ZED/X20 is the BMP581. Valid requires
@@ -761,6 +765,38 @@ is therefore withheld while that flag is set, unless the previous reading this b
 readings beyond are reported as read. A withheld or failed reading is zero, served as `null`.
 A report is due when the state or validity changes, or the reading moves 0.5 °C, as for tag 1.
 
+## RTC backup (tag 27, version 1)
+
+No board can measure its RTC's backup cell. What a board can report is what the RTC showed at
+the latest loss of main power it has evidence about, and tag 27 carries that verdict in each
+environmental report once the RTC has been read. A board without an RTC sends no tag 27. A
+collector that does not know the tag skips it, so this firmware needs no collector upgrade
+first; the verdict is simply not served until the collector has one.
+
+| Offset | Meaning |
+|---:|---|
+| 0 | Version U8 = 1 |
+| 1 | State U8: unproven=1, proven=2, lost=3 |
+| 2 | Power-down U64, Unix seconds: when main power was lost, for the loss that proved the backup; zero unless proven |
+| 10 | Power-up U64, Unix seconds: when it returned; zero unless proven |
+
+- **Unproven:** no loss has shown anything either way. This is the state of a new board, and of
+  a board that has never lost main power for long enough to tell.
+- **Proven:** the clock counted through a loss of main power. Only an MCP79412 records one, and
+  its record must span at least two minutes; the two times bound that loss, on whole minutes
+  of the RTC's own calendar, between 2000 and 2099.
+- **Lost:** the clock came back from a loss of main power without its time, after this firmware
+  had set it. Nothing carried it: no cell, a spent one or an open holder (and on a DS3231M or
+  MAX31328, a supply that fell too fast for the switch to the cell).
+
+The verdict is a dated fact about one loss, kept across restarts, and it stands until later
+evidence answers it. A lost backup becomes proven when a later loss is counted through, and
+unproven when an operator records a battery service or, on a DS3231M or MAX31328, when the
+calendar is kept across a power-on. The rules, and what the verdict does not show, are in the
+[RTC service guide](../esp32/docs/RTC-SERVICE.md#backup-proof). A station that never loses
+power never tests its cell, and a cell that has died since its proof is found out at the next
+loss. A report is due when the state or the proving loss changes.
+
 ## Timing component (tag 8, version 1)
 
 S3 firmware sends a timing-only record once per second, with reason `check-in`
@@ -829,7 +865,9 @@ temperature, separate from `environment`. P3 boards also add `sht3x` (tag 24) an
 HIH8121 a `status` (`fresh`, `stale`, `command_mode` or `unused`) while it answers. Boards
 whose RTC is a DS3231M or MAX31328 add `rtc_temperature` (tag 26): `state` (`answering` or
 `not_answering`) and nullable `temperature_c`, the RTC's own reading, separate from
-`environment`.
+`environment`. Boards with an RTC add `rtc_backup` (tag 27): `state` (`unproven`, `proven` or
+`lost`) and nullable `power_down_unix_seconds` and `power_up_unix_seconds`, set only when
+proven. The collector raises the `rtc_backup` event from it ([INTEGRITY.md §5](INTEGRITY.md)).
 Component health and identifiers appear under `rtc`, `atecc`, `eeprom`,
 `resources`, `receiver`, and `firmware`. `humidity_heater` carries tag 10:
 `state`, `trusted_utc`, `last_run_readable`, `runs_since_boot`,

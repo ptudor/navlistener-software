@@ -105,6 +105,26 @@ size_t rtc_power_loss_text(const rtc_power_loss_t *loss, char *out, size_t size)
                            s[0] / 3600, s[0] / 60 % 60, until, s[1] / 3600, s[1] / 60 % 60, length);
     return n < 0 ? 0 : (size_t)n < size ? (size_t)n : size - 1;
 }
+rtc_backup_state_t rtc_backup_state(const rtc_backup_record_t *r)
+{ return r->proven ? RTC_BACKUP_PROVEN : r->lost ? RTC_BACKUP_LOST : RTC_BACKUP_UNPROVEN; }
+const char *rtc_backup_state_name(rtc_backup_state_t state)
+{
+    switch (state) {
+    case RTC_BACKUP_UNPROVEN: return "unproven";
+    case RTC_BACKUP_PROVEN: return "proven";
+    case RTC_BACKUP_LOST: return "lost";
+    default: return NULL;
+    }
+}
+bool rtc_backup_loss_shown(uint8_t weekday, bool stopped_on_backup)
+{ return (weekday & 7) && (!(weekday & 8) || stopped_on_backup); }
+bool rtc_backup_loss_matters(const rtc_backup_record_t *r)
+{ return r->proven || (r->armed && !r->lost); }
+rtc_backup_change_t rtc_backup_start_read(const rtc_backup_record_t *r, bool retained, bool stopped, bool power_on)
+{
+    if (stopped) return r->armed && !r->lost ? RTC_BACKUP_NOW_LOST : RTC_BACKUP_UNCHANGED;
+    return retained && r->lost && power_on ? RTC_BACKUP_NOW_UNPROVEN : RTC_BACKUP_UNCHANGED;
+}
 static uint32_t le32(const uint8_t *p)
 { return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 bool rtc_gnss_candidate(rtc_candidate_t *c, const gnss_status_t *s, int64_t now, int64_t *epoch)

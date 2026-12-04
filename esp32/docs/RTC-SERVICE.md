@@ -134,8 +134,9 @@ rtc: power loss recorded, 2026-11-21 22:32 to 22:33 UTC (1 min): too short to pr
 rtc: running calendar retained (UTC epoch=1795301907); backup enabled, not yet proven by a power loss
 ```
 
-`rtc status` gives it as `backup`: `proven`, with `power_down_epoch` and `power_up_epoch`
-(both null until there is a proof). The member is null on a part that keeps no such record.
+`rtc status` gives it as `backup`: its `state` (`unproven`, `proven` or `lost`, below),
+`proven`, and `power_down_epoch` and `power_up_epoch` (both null until there is a proof). The
+member is null on a board without an RTC and until the RTC has been read.
 
 A proof is withdrawn when the part shows that its backup has since failed: VBATEN reads
 clear, which it does only after a power-on reset, when main power and the backup were lost
@@ -146,6 +147,48 @@ erased before the clock is set again, and if it cannot be erased the set waits.
 To prove a board at the bench, fit the cell, let the clock be set from a fix, take the power
 away for three minutes or more, and restore it. The first lines of the next boot say what the
 part recorded.
+
+### A backup that did not hold
+
+The same two signs are recorded on a board that has no proof to withdraw. Once the firmware
+has seen the part running with its backup enabled, it keeps a mark (`nvf_rtc/armed`), and a
+part found reset or stopped after that has lost what it was given: its backup did not carry
+it through a loss of main power. The loss is kept as `nvf_rtc/lost`, saved before the clock is
+set again, and the verdict is then `lost`:
+
+```
+rtc: backup did not hold: the RTC was found reset, as after losing main power and its backup together: no cell, a spent one or an open holder
+rtc: initialized from GNSS UTC (epoch=1795303366); oscillator advancing; backup enabled; it did not hold through an earlier power loss, and no later one has proven it
+```
+
+A part that was never set carries no mark, so a new board's first power-up is not a loss. The
+verdict has three states, and each is a statement about the latest loss of main power the part
+gave evidence about:
+
+| State | Meaning | Ends when |
+|---|---|---|
+| `unproven` | No loss has shown anything either way | a loss is counted through, or the clock comes back from one without its time |
+| `proven` | The clock counted through a loss of at least two stamp minutes (MCP79412 only) | the part is later found reset or stopped |
+| `lost` | The clock came back from a loss without its time | a later loss is counted through (`proven`), or an operator records a battery service (`unproven`) |
+
+A recorded loss stands across restarts: a restart that never took the supply away says
+nothing about the cell. On an MCP79412 it ends with a proof, so after fitting a cell the bench
+procedure above clears it, or `rtc battery <reason>` (or a time-setting reason that begins
+`battery:`) returns it to `unproven` at once. A loss shorter than two stamp minutes leaves it
+standing, as it proves nothing either way.
+
+The DS3231M and the MAX31328 keep no record of a power loss, so they have no `proven` state.
+They are judged once a start, on the first complete read. One found with its oscillator-stop
+flag set, after this firmware had set it, is `lost`. One found with its calendar kept at a
+start the MCU reports as a power-on returns from `lost` to `unproven`: it kept its time across
+that power-on. This is weaker than a proof. The part cannot say how long power was away, and
+a reset button reads as a power-on too, so a clear may be followed by another loss at the next
+real outage.
+
+The verdict goes to the collector as tag 27 of the board report
+([OBSERVER-TELEMETRY.md](../../docs/OBSERVER-TELEMETRY.md#rtc-backup-tag-27-version-1)),
+which raises the `rtc_backup` event when a station's backup is lost and clears it when the
+loss is answered.
 
 What this does not show:
 
@@ -160,7 +203,10 @@ What this does not show:
   behind, which shows as the step when the system clock is promoted from the RTC to GNSS
   (`rtc status`, journal event 11).
 - The DS3231M and the MAX31328 keep no record of a power loss, so there is no proof for them:
-  a calendar they lose shows as their oscillator-stop flag.
+  a calendar they lose shows as their oscillator-stop flag, and one they keep across a
+  power-on shows only that they kept it.
+- A `lost` verdict does not say which part of the backup failed, and it cannot tell a board
+  that was never given a cell from one whose cell is spent.
 
 ## Rate discipline
 

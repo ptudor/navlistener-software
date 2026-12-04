@@ -194,7 +194,9 @@ on each update(metric_value):
 60 s debounce, and the return to `ok` after `StationClearDwell` (5 min). Their first observation
 seeds silently only when it is `ok`. A degraded first observation starts the machine at
 `unknown` and confirms after the onset window with `old_value` `unknown`, so a station that is
-already jammed when it (or the collector) starts still raises its event. The SV, SBAS,
+already jammed when it (or the collector) starts still raises its event. The board machine
+(`rtc_backup`) seeds the same way, with the 60 s debounce in both directions: its input is
+the board's own kept verdict, which does not flicker. The SV, SBAS,
 liveness and capability machines keep the symmetric window and silent first seed above.
 
 `classify` applies §2's thresholds with **hysteresis** where a metric is continuous (e.g. SISA
@@ -238,6 +240,7 @@ The baseline vocabulary and severities below are **verified against intsat's shi
 | `barometric_height_consistency` | regional-weather-corrected barometric height and synchronized GNSS height change among `consistent`, `inconsistent`, `diverged` and `unknown` | 1 on inconsistent/diverged or ambiguous/fault/stale context; 0 on consistent. Only qualified inconsistency enters fusion |
 | `station_rf_degraded` | one station RF metric departs its baseline, a Septentrio front end's gain rises 4 dB above its baseline (less power arriving: the antenna path), or every signal's C/N₀ drops with a quiet front end; early warning, not an attack claim. For a Septentrio station `params.gain_cut_db` and `params.gain_rise_db` give the largest cut and rise, and `params.gain_cut_front_end` and `params.gain_rise_front_end` the front end showing each. `params.baseline_relearned` on a clear of this event, or on a clear or an easing of `jamming_detected`, means a baseline was learned again in the last ten minutes: the self-healing hold accepted the level as the station's normal, and the departure did not go away (`DEFENSE-PNT.md §2`) | 1; 0 on clear |
 | `antenna_fault` | receiver antenna status reports open/short or equivalent confirmed fault | 1; 0 on clear |
+| `rtc_backup` | a station's board reports that its RTC came back from a loss of main power without its time (`lost`), so its backup supply did not carry it: no cell, a spent one or an open holder. It returns to `ok` when the board reports the loss answered: by a later loss the clock counted through (`params.backup` `proven`, with `params.power_down` and `params.power_up`), by an operator's battery service, or by a DS3231M or MAX31328 keeping its calendar across a power-on (`params.backup` `unproven`). No board measures its cell, so nothing is learned between losses ([RTC service](../esp32/docs/RTC-SERVICE.md#backup-proof)). Raised from board reports, which only private audiences receive | 1; 0 on clear |
 | `capability_signal_lost` | a demonstrated `(gnssId,sigId)` is unseen past `CapSignalLostAfter` while its station remains alive | 1 |
 | `capability_impossible` | an observed signal lies outside the station's declared tudorgps capability set | 2 |
 | `ura_alert` | GPS/QZSS URA-alert flag transition : LNAV HOW bit 18 / CNAV bit 38 — the SV's own "use at own risk" declaration (IS-GPS-200N §20.3.3.2, a §6.4.6.3 marginal condition) | 1 on raise, 0 on clear |

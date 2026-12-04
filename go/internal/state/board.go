@@ -211,6 +211,40 @@ func (s *Store) applyBoard(f *ingest.RawFrame) {
 	old.latest = &sample
 }
 
+// boardStaleAfter is how long a board report speaks for its board: its check-in is five
+// minutes, so two may be missed.
+const boardStaleAfter = 11 * time.Minute
+
+// StationBoardHealth is what a station's latest board report says of hardware that no GNSS
+// input covers, for the board-health classifier (detect.TickBoards).
+type StationBoardHealth struct {
+	// RTCBackup is the RTC's own evidence about its backup supply; nil from a board
+	// whose firmware does not report it.
+	RTCBackup *ingest.BoardRTCBackup
+}
+
+// FeedBoardHealth returns the board health of every station with a fresh board report.
+// A station whose reports have stopped is not listed, so its classifier holds: a board
+// that has gone quiet has not recovered.
+func (s *Store) FeedBoardHealth(now time.Time) map[string]StationBoardHealth {
+	s.rfMu.Lock()
+	defer s.rfMu.Unlock()
+	out := make(map[string]StationBoardHealth, len(s.boards))
+	for id, st := range s.boards {
+		if st.latest == nil || now.Sub(st.latest.ReceivedAt) > boardStaleAfter ||
+			(st.latest.SampleTime != nil && now.Sub(*st.latest.SampleTime) > boardStaleAfter) {
+			continue
+		}
+		health := StationBoardHealth{}
+		if backup := st.latest.Details.RTCBackup; backup != nil {
+			copy := *backup
+			health.RTCBackup = &copy
+		}
+		out[id] = health
+	}
+	return out
+}
+
 // FeedStationBoards returns private board context. It does not influence GNSS
 // liveness, satellite counts, constellation confidence, or detector thresholds;
 // only its pulse timing and receiver spoofing state feed the station integrity
@@ -225,8 +259,8 @@ func (s *Store) FeedStationBoards(now time.Time) map[string]StationBoard {
 		stale := func(sample *BoardSample, after time.Duration) bool {
 			return sample == nil || now.Sub(sample.ReceivedAt) > after || (sample.SampleTime != nil && now.Sub(*sample.SampleTime) > after)
 		}
-		out[id] = StationBoard{Latest: st.latest, Stale: stale(st.latest, 11*time.Minute), LastInterference: st.event,
-			Network: st.network, NetworkStale: stale(st.network, 11*time.Minute),
+		out[id] = StationBoard{Latest: st.latest, Stale: stale(st.latest, boardStaleAfter), LastInterference: st.event,
+			Network: st.network, NetworkStale: stale(st.network, boardStaleAfter),
 			Reception: st.reception, ReceptionStale: stale(st.reception, 15*time.Second), ReceptionEvents: append([]BoardSample(nil), st.receptionEvents...), Snapshot: st.snapshot,
 			ReceptionPower: st.receptionPower, ReceptionPowerStale: stale(st.receptionPower, 15*time.Second),
 			ReceptionPowerEvents: append([]BoardSample(nil), st.receptionPowerEvents...),

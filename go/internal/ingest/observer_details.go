@@ -43,6 +43,8 @@ type ObserverDetails struct {
 	SHT3x   *BoardExtraHumidity `json:"sht3x,omitempty"`
 	HIH8121 *BoardExtraHumidity `json:"hih8121,omitempty"`
 	RTC     *BoardRTC           `json:"rtc,omitempty"`
+	// RTCBackup is tag 27, present once a board with an RTC has read it.
+	RTCBackup *BoardRTCBackup `json:"rtc_backup,omitempty"`
 	// RTCTemperature is tag 26, present when the manifest lists a DS3231M or MAX31328.
 	RTCTemperature *BoardRTCTemperature `json:"rtc_temperature,omitempty"`
 	ATECC          *BoardATECC          `json:"atecc,omitempty"`
@@ -346,6 +348,11 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 		case 26:
 			var err error
 			if d.RTCTemperature, err = decodeRTCTemperature(v); err != nil {
+				return nil, err
+			}
+		case 27:
+			var err error
+			if d.RTCBackup, err = decodeRTCBackup(v); err != nil {
 				return nil, err
 			}
 		default:

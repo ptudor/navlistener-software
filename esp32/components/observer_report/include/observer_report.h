@@ -116,6 +116,15 @@ typedef struct {
     uint8_t valid;   // 1: measured (requires state 1)
     int16_t centi_c;
 } report_rtc_temperature_t;
+// Tag 27: what the RTC has shown of its backup supply, present on a board with an RTC once it
+// has been read. state: 1 unproven, 2 proven, 3 lost (the RTC component's rtc_backup_state_t).
+// down_utc and up_utc bound the loss of main power that proved it, in UTC seconds; both are
+// zero unless proven.
+typedef struct {
+    bool present;
+    uint8_t state;
+    uint64_t down_utc, up_utc;
+} report_rtc_backup_t;
 typedef struct {
     uint64_t checked_ms;
     uint8_t revision_valid, revision[4], config_lock, data_lock, rng;
@@ -151,6 +160,7 @@ typedef struct {
     report_humidity_extra_t sht3x, hih8121;
     report_rtc_t rtc;
     report_rtc_temperature_t rtc_temperature;
+    report_rtc_backup_t rtc_backup;
     report_crypto_t crypto;
     report_manifest_t manifest;
     report_resources_t resources;

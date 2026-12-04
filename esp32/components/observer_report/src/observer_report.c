@@ -75,6 +75,10 @@ uint8_t observer_report_due(const report_policy_t *p, const observer_report_t *r
     const report_rtc_temperature_t *ka = &p->last.rtc_temperature, *kb = &r->rtc_temperature;
     changed = changed || ka->present != kb->present || ka->state != kb->state || ka->valid != kb->valid ||
         (kb->valid && abs(ka->centi_c - kb->centi_c) >= 50);
+    // The backup's verdict, or the loss that proved it.
+    const report_rtc_backup_t *va = &p->last.rtc_backup, *vb = &r->rtc_backup;
+    changed = changed || va->present != vb->present || va->state != vb->state ||
+        va->down_utc != vb->down_utc || va->up_utc != vb->up_utc;
     return changed ? REPORT_CHANGE : 0;
 }
 void observer_report_sent(report_policy_t *p, const observer_report_t *r)
@@ -85,14 +89,15 @@ size_t observer_report_encode(uint8_t *out, size_t cap, const observer_report_t 
     while (fwlen < 32 && r->firmware[fwlen]) fwlen++;
     // Header 24; six fixed TLVs (14,17,16,40,29,29); firmware TLV; optional heater (58),
     // barometer (10), thermocouple (12), motion (95), humidity-sensor (2), pressure-sensor (2),
-    // rails (27), regulator (23), SHT3x (7), HIH8121 (8) and RTC-temperature (5) TLVs.
+    // rails (27), regulator (23), SHT3x (7), HIH8121 (8), RTC-temperature (5) and
+    // RTC-backup (18) TLVs.
     size_t length = 24 + 18 + 14 + 17 + 16 + 5 + NVF_BOARD_UID_SIZE + 29 + 29 + 3 + fwlen +
                     (r->heater.present ? 3 + 58 : 0) + (r->barometer.present ? 3 + 10 : 0) +
                     (r->thermocouple.present ? 3 + 12 : 0) + (r->motion.present ? 3 + 95 : 0) +
                     (r->humidity.present ? 3 + 2 : 0) + (r->pressure.present ? 3 + 2 : 0) +
                     (r->rails.present ? 3 + 27 : 0) + (r->regulator.present ? 3 + 23 : 0) +
                     (r->sht3x.present ? 3 + 7 : 0) + (r->hih8121.present ? 3 + 8 : 0) +
-                    (r->rtc_temperature.present ? 3 + 5 : 0);
+                    (r->rtc_temperature.present ? 3 + 5 : 0) + (r->rtc_backup.present ? 3 + 18 : 0);
     if (!out || cap < length) return 0;
     memset(out, 0, length);
     out[0] = 1; out[1] = r->reason; gnf1_be64(out+2, r->uptime_ms);
@@ -164,6 +169,8 @@ size_t observer_report_encode(uint8_t *out, size_t cap, const observer_report_t 
       b[0]=1; b[1]=h->state; b[2]=h->valid; b[3]=h->status; gnf1_be16(b+4,h->centi_c); gnf1_be16(b+6,h->centi_rh); }
     if (r->rtc_temperature.present) { TLV(26, 5); const report_rtc_temperature_t *k=&r->rtc_temperature;
       b[0]=1; b[1]=k->state; b[2]=k->valid; gnf1_be16(b+3,k->centi_c); }
+    if (r->rtc_backup.present) { TLV(27, 18); const report_rtc_backup_t *v=&r->rtc_backup;
+      b[0]=1; b[1]=v->state; gnf1_be64(b+2,v->down_utc); gnf1_be64(b+10,v->up_utc); }
 #undef TLV
     return offset;
 }
