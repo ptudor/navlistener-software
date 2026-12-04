@@ -47,7 +47,7 @@ Each record is one atomic NVS blob, with a format version, sequence and CRC.
 The sequence is stored inside the record, avoiding a separately committed queue
 head. Startup scans the bounded key set. NVS handles garbage collection and wear
 distribution; the application never writes a continuous console log.
-[ESP-IDF NVS recovery and storage behavior](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32/api-reference/storage/nvs_flash.html)
+[ESP-IDF NVS recovery and storage behavior](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/storage/nvs_flash.html)
 
 A failed initialization, incompatible record, full store or write error disables
 journaling for that boot and reports an error. **GNSS collection continues.**

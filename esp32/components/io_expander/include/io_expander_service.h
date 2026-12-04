@@ -4,7 +4,7 @@
 // falling edge that reads and logs the alert lines, the panel chain readback, and a status
 // for diagnostics. One mutex guards the state and serializes the expander's transfers, so
 // the interrupt task, the board task and the panel refresh task's readback never interleave
-// them; ESP-IDF 5.5's i2c_master driver serializes transactions on the shared bus across
+// them; ESP-IDF 6.0's i2c_master driver serializes transactions on the shared bus across
 // device handles. Every call is a no-op (false, or an empty status) before io_expander_start.
 #include <stdbool.h>
 #include <stdint.h>

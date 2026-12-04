@@ -156,7 +156,7 @@ OTA/TLS load, full-day operation or absolute frequency accuracy.
 ## References
 
 - [Microchip MCP79410/11/12 datasheet, DS20002266H](https://ww1.microchip.com/downloads/en/DeviceDoc/20002266H.pdf), CONTROL and square-wave/trim sections.
-- [ESP-IDF 5.5 S3 MCPWM capture](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/peripherals/mcpwm.html), capture resolution and cache safety.
-- [ESP-IDF 5.5 S3 pulse counter](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/peripherals/pcnt.html), automatic counter reset at limits.
+- [ESP-IDF 6.0 S3 MCPWM capture](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/peripherals/mcpwm.html), capture resolution and cache safety.
+- [ESP-IDF 6.0 S3 pulse counter](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/peripherals/pcnt.html), automatic counter reset at limits.
 - [u-blox M9 SPG 4.04 interface](https://content.u-blox.com/sites/default/files/u-blox-M9-SPG-4.04_InterfaceDescription_UBX-21022436.pdf), TIM-TP and CFG-MSGOUT.
 - [u-blox SPG 4.04 release notes](https://content.u-blox.com/sites/default/files/GNSS-FW-SPG404_ReleaseNote_UBX-20036165.pdf), §4.2 timing limitation.

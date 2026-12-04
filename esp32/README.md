@@ -1218,7 +1218,7 @@ category with `INTSAT_MOSAIC_P3`, part identification, `eeprom_has_ic_at()` and 
 board templates, whose X20 revision-B list adds the receiver-control MCP23008 at `0x25` to
 the 162mm assembly's DS3231M, interrupt collector and BMP581, whose P3 list
 names both MCP9808s, and whose NEO list takes its barometer, a BMP388 or a BMP384, from the
-batch), with the IDF 5.5.4/ESP32-S3
+batch), with the IDF 6.0.3/ESP32-S3
 resolution committed in `dependencies.lock`. Updating the pin is a deliberate
 source change: review upstream layout changes and run the component's
 `test/host` read/write, page-boundary, interrupted-write, timestamp/footer,
@@ -1259,7 +1259,7 @@ configuration until the first complete save atomically migrates them; loading
 alone never writes storage. Previously mixed legacy credentials cannot be
 reconstructed automatically and should be explicitly reprovisioned.
 
-The storage transaction relies on ESP-IDF 5.5 NVS's alternate blob chunk
+The storage transaction relies on ESP-IDF 6.0 NVS's alternate blob chunk
 versions and final blob-index publication, not on `nvs_commit` rolling back
 failed setters. A failed save can leave the complete old or complete new
 configuration durable. Full flash, write errors and interruptions cannot pair

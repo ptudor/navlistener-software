@@ -59,7 +59,7 @@ esp_err_t pulse_timing_start(void)
         err=pcnt_new_unit(&count,&counters[i]); if (err != ESP_OK) goto failed;
         pcnt_chan_config_t input={.edge_gpio_num=pins[i],.level_gpio_num=-1};
         err=pcnt_new_channel(counters[i],&input,&count_channels[i]); if (err != ESP_OK) goto failed;
-        // The PCB supplies its pull resistors. PCNT enables internal pull-ups by default.
+        // The PCB supplies its pull resistors. Keep the internal ones off.
         gpio_set_pull_mode(pins[i],GPIO_FLOATING);
         err=pcnt_channel_set_edge_action(count_channels[i],PCNT_CHANNEL_EDGE_ACTION_INCREASE,PCNT_CHANNEL_EDGE_ACTION_HOLD);
         if (err != ESP_OK) goto failed;

@@ -1,5 +1,5 @@
 // One NVS blob is the configuration transaction, including the reset marker.
-// ESP-IDF 5.5 NVS writes the alternate blob chunk generation, publishes its
+// ESP-IDF 6.0 NVS writes the alternate blob chunk generation, publishes its
 // index, then retires the old index. Reboot recovery resolves duplicate indices.
 // nvs_commit is NOT a rollback boundary: even a failed set/commit can leave the
 // complete new blob durable. Never split credentials across independently set keys.
