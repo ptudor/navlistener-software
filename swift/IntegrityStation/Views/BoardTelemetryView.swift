@@ -102,6 +102,14 @@ struct BoardTelemetryView: View {
                     MetricRow(label: "board.rtc.backup", value: BoardFormat.flag(rtc.hasFlag(4)))
                     MetricRow(label: "board.rtc.power_fail", value: BoardFormat.flag(rtc.hasFlag(8)))
                     note("board.rtc.note")
+                    if let backup = sample.details?.rtcBackup {
+                        MetricRow(label: "board.rtc.verdict", value: BoardFormat.rtcBackup(backup.state))
+                            .foregroundStyle(backup.isLost ? StationPalette.warning : .primary)
+                        if let loss = backup.provingLoss {
+                            Text(BoardFormat.provedBy(loss)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        note("board.rtc.verdict.note")
+                    }
                 }
             }
             if let chip = sample.details?.atecc {

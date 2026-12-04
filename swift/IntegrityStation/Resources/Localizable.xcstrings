@@ -1843,6 +1843,16 @@
         }
       }
     },
+    "board.rtc.proved_by": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proven by the power loss of %@."
+          }
+        }
+      }
+    },
     "board.rtc.readable": {
       "localizations": {
         "en": {
@@ -1869,6 +1879,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "Real-time clock"
+          }
+        }
+      }
+    },
+    "board.rtc.verdict": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup supply"
+          }
+        }
+      }
+    },
+    "board.rtc.verdict.lost": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Did not hold"
+          }
+        }
+      }
+    },
+    "board.rtc.verdict.note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No board measures its cell. This is what the clock showed at the latest loss of main power; nothing is learned between losses."
+          }
+        }
+      }
+    },
+    "board.rtc.verdict.proven": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proven"
+          }
+        }
+      }
+    },
+    "board.rtc.verdict.unproven": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not yet tested"
           }
         }
       }

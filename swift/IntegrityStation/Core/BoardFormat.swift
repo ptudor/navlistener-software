@@ -45,6 +45,26 @@ enum BoardFormat {
         return date.formatted(date: .abbreviated, time: .standard)
     }
 
+    /// The RTC's verdict on its backup supply. A state this build does not know
+    /// stays visible as sent.
+    static func rtcBackup(_ value: String?) -> String {
+        switch value {
+        case "unproven": String(localized: "board.rtc.verdict.unproven")
+        case "proven": String(localized: "board.rtc.verdict.proven")
+        case "lost": String(localized: "board.rtc.verdict.lost")
+        default: value ?? StationFormat.unknown
+        }
+    }
+
+    /// The sentence naming the loss of main power that proved a backup: its date
+    /// and the two times that bound it, in the reader's own zone.
+    static func provedBy(_ loss: Range<Date>, locale: Locale = .autoupdatingCurrent,
+                         timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        let interval = loss.formatted(Date.IntervalFormatStyle(date: .abbreviated, time: .shortened,
+                                                               locale: locale, timeZone: timeZone))
+        return String(format: String(localized: "board.rtc.proved_by"), interval)
+    }
+
     static func status(_ value: String?) -> String {
         // Unknown future wire values remain visible without guessing their meaning.
         guard let value else { return StationFormat.unknown }

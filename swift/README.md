@@ -9,7 +9,13 @@ Authorized private station details show ESP32-S3 board environment, RAM buffer
 usage and losses, firmware identity, RTC flags, security-chip boot diagnostics,
 manifest EEPROM identity, and GNSS/RTC pulse timing. Temperatures remain separate;
 pressure is local absolute pressure. Pulse periods use the ESP capture clock and
-wrapped RTC/GNSS phase does not measure UTC accuracy.
+wrapped RTC/GNSS phase does not measure UTC accuracy. With the RTC's flags the app
+shows what the RTC has shown of its backup supply: not yet tested by a power loss,
+proven by one (with the loss that proved it), or not held through one. No board
+measures its cell, so this is the board's word about its latest loss of main power.
+A backup that did not hold is also a station condition (`rtc_backup`) until the
+board reports the loss answered; like the environmental conditions it sets station
+health and is not in a notification category.
 
 The detail screen refreshes an available private timing or reception stream once per second
 while active. Other observer polling retains its 30-second cadence. Sensor and

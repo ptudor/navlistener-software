@@ -97,6 +97,7 @@ final class BoardDetails: Codable, Sendable {
     let hih8121: BoardExtraHumidity?
     let rtcTemperature: BoardRTCTemperature?
     let rtc: BoardRTC?
+    let rtcBackup: BoardRTCBackup?
     let atecc: BoardATECC?
     let eeprom: BoardEEPROM?
     let resources: BoardResources?
@@ -114,6 +115,7 @@ final class BoardDetails: Codable, Sendable {
         case humiditySensor = "humidity_sensor"
         case pressureSensor = "pressure_sensor"
         case rtcTemperature = "rtc_temperature"
+        case rtcBackup = "rtc_backup"
         case receptionEvent = "reception_event"
         case uptimeMS = "uptime_ms"
         case eventCount = "event_count"
@@ -312,6 +314,31 @@ struct BoardRTC: Codable, Sendable {
     }
 
     func hasFlag(_ flag: UInt8) -> Bool? { flags.map { $0 & flag == flag } }
+}
+
+/// What the board's RTC has shown of its backup supply at the latest loss of main
+/// power it has evidence about. No board measures its cell, so nothing is learned
+/// between losses. `state` is `unproven`, `proven` or `lost`; the two times bound
+/// the loss that proved the backup and are present only when it is proven.
+struct BoardRTCBackup: Codable, Sendable {
+    let state: String?
+    let powerDownUnixSeconds: UInt64?
+    let powerUpUnixSeconds: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case state
+        case powerDownUnixSeconds = "power_down_unix_seconds"
+        case powerUpUnixSeconds = "power_up_unix_seconds"
+    }
+
+    var isLost: Bool { state == "lost" }
+
+    /// The loss of main power the clock counted through, when the board names one.
+    var provingLoss: Range<Date>? {
+        guard state == "proven", let down = powerDownUnixSeconds, let up = powerUpUnixSeconds, down < up,
+              up < 4_102_444_800 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(down))..<Date(timeIntervalSince1970: TimeInterval(up))
+    }
 }
 
 struct BoardATECC: Codable, Sendable {

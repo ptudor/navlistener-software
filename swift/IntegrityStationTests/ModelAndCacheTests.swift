@@ -83,6 +83,22 @@ func environmentalEventsRemainVisibleStationConditions() throws {
     }
 }
 
+/// A station whose RTC backup did not hold keeps that condition until the board
+/// reports the loss answered; the clear names what answered it and is not active.
+@Test
+func lostRTCBackupIsAStationConditionUntilItIsAnswered() throws {
+    let states = [("lost", "lost", true), ("ok", "proven", false), ("ok", "unproven", false)]
+    for (index, state) in states.enumerated() {
+        let event = try JSONDecoder().decode(GNSSAPIEvent.self, from: Data("""
+        {"id":\(index + 1),"time":"2026-12-04T12:00:00Z","sv":"roof","type":"rtc_backup",
+         "new_value":"\(state.0)","severity":\(state.2 ? 1 : 0),"params":{"station":"roof","backup":"\(state.1)"}}
+        """.utf8))
+        #expect(event.stationID == "roof")
+        #expect(event.isActiveStationCondition == state.2, "\(state.0) \(state.1)")
+        #expect(event.conditionKey == "roof|rtc_backup||")
+    }
+}
+
 @Test
 func collectorEndpointAcceptsOnlyHTTPCollectors() throws {
     let base = try #require(URL(string: "https://collector.invalid/site"))

@@ -24,6 +24,7 @@ enum BoardFixture {
               "wifi_tx_cap_dbm":15,"throttle_changes":3,"throttled_s":90,"throttle_c":65,"full_c":80,"release_c":60},
             "rtc_temperature":{"state":"answering","temperature_c":25.25},
             "rtc":{"flags":31,"unix_seconds":1789387200,"sampled_uptime_ms":119000},
+            "rtc_backup":{"state":"proven","power_down_unix_seconds":1795303020,"power_up_unix_seconds":1795303320},
             "atecc":{"checked_uptime_ms":123,"revision":"00006002","config_lock":"locked",
               "data_lock":"unlocked","rng_screening":"repeating_output"},
             "eeprom":{"action":"use_manifest","board_uid_kind":"serial128","board_uid":"00112233445566778899aabbccddeeff",
@@ -68,6 +69,9 @@ enum BoardFixture {
     #expect(board.latest?.details?.hih8121?.status == "fresh")
     #expect(board.latest?.details?.regulator?.spreaderC == 61.5)
     #expect(board.latest?.details?.rtcTemperature?.temperatureC == 25.25)
+    #expect(board.latest?.details?.rtcBackup?.state == "proven")
+    #expect(board.latest?.details?.rtcBackup?.provingLoss?.lowerBound == Date(timeIntervalSince1970: 1_795_303_020))
+    #expect(board.latest?.details?.rtcBackup?.provingLoss?.upperBound == Date(timeIntervalSince1970: 1_795_303_320))
     #expect(board.latest?.details?.resources?.spoolDroppedRecords == UInt64.max)
     #expect(board.timing?.details?.timing?.rtcMinusGNSSPhaseNS == -125)
     #expect(board.timing?.details?.timing?.gnss?.validHardwarePulses == 9007199254740993)
@@ -76,6 +80,42 @@ enum BoardFixture {
     #expect(board.lastInterference?.before == nil)
     let roundTrip = try JSONDecoder().decode(ObserversPayload.self, from: JSONEncoder().encode(payload))
     #expect(roundTrip.observers?.first?.board?.latest?.sequence == UInt64.max)
+}
+
+/// The RTC's verdict on its backup is the board's own word about one loss of
+/// main power. The app words the three states it knows, shows a state it does
+/// not know as sent, and names a proving loss only when the board gave one.
+@Test func rtcBackupVerdictIsWordedAndNamesOnlyALossTheBoardGave() throws {
+    func backup(_ json: String) throws -> BoardRTCBackup {
+        try JSONDecoder().decode(BoardRTCBackup.self, from: Data(json.utf8))
+    }
+    let lost = try backup(#"{"state":"lost","power_down_unix_seconds":null,"power_up_unix_seconds":null}"#)
+    #expect(lost.isLost && lost.provingLoss == nil)
+    let unproven = try backup(#"{"state":"unproven","power_down_unix_seconds":null,"power_up_unix_seconds":null}"#)
+    #expect(!unproven.isLost && unproven.provingLoss == nil)
+    let proven = try backup(#"{"state":"proven","power_down_unix_seconds":1795303020,"power_up_unix_seconds":1795303320}"#)
+    #expect(!proven.isLost && proven.provingLoss != nil)
+    // Times without a proof, a proof without both times, and times out of order name no loss.
+    #expect(try backup(#"{"state":"lost","power_down_unix_seconds":1795303020,"power_up_unix_seconds":1795303320}"#).provingLoss == nil)
+    #expect(try backup(#"{"state":"proven","power_down_unix_seconds":1795303020}"#).provingLoss == nil)
+    #expect(try backup(#"{"state":"proven","power_down_unix_seconds":1795303320,"power_up_unix_seconds":1795303020}"#).provingLoss == nil)
+    #expect(try backup(#"{"state":"proven","power_down_unix_seconds":1795303020,"power_up_unix_seconds":18446744073709551615}"#).provingLoss == nil)
+    #expect(try backup("{}").state == nil)
+
+    #expect(BoardFormat.rtcBackup("unproven") == "Not yet tested")
+    #expect(BoardFormat.rtcBackup("proven") == "Proven")
+    #expect(BoardFormat.rtcBackup("lost") == "Did not hold")
+    #expect(BoardFormat.rtcBackup("measured") == "measured")
+    #expect(BoardFormat.rtcBackup(nil) == StationFormat.unknown)
+
+    let utc = try #require(TimeZone(identifier: "UTC"))
+    let words = BoardFormat.provedBy(try #require(proven.provingLoss), locale: Locale(identifier: "en_GB"), timeZone: utc)
+    #expect(words.hasPrefix("Proven by the power loss of ") && words.hasSuffix("."), "\(words)")
+    #expect(words.contains("2026") && words.contains("23:17") && words.contains("23:22"), "\(words)")
+
+    // Firmware that does not report the verdict leaves the member absent.
+    let older = try JSONDecoder().decode(BoardDetails.self, from: Data(#"{"rtc":{"flags":23}}"#.utf8))
+    #expect(older.rtc != nil && older.rtcBackup == nil)
 }
 
 @Test func boardFreshnessAgesBothClocksWithoutTrustingUnstampedReplay() throws {
