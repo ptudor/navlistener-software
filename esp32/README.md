@@ -170,6 +170,8 @@ Field firmware from release 24 offers TLS 1.3 and TLS 1.2 in one handshake for t
 
 The release builder expects a clean, recursive esp-pqc checkout beside ESP-IDF or at `NVF_ESP_PQC_PATH`. It verifies the pinned commit and its submodules. Plain SDK development builds use TLS 1.2 unless the esp-pqc profile is selected.
 
+esp-pqc overrides the `mbedtls` component, so that build solves its dependency lock in the build directory (`pqc-dependencies.lock`) instead of reading the committed one. `tools/build_provenance.py` compares the two and warns when any other component resolved differently. The release builder refuses such a build. The profile also needs the checkout: the build stops when `sdkconfig.defaults.pqc` is loaded without `NVF_ESP_PQC_PATH`.
+
 With ESP-IDF v6.0.3 loaded, use a separate build directory and the tested component revision.
 
 ```sh

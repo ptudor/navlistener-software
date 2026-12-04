@@ -1,4 +1,6 @@
-# Evaluation on ESP32-S3. The station certificate and slot-0 key are ECDSA P-256.
+# Hybrid TLS for field builds. Load it with -D NVF_ESP_PQC_PATH naming the pinned esp-pqc
+# checkout (README: Hybrid TLS on the ESP32-S3). The station certificate and slot-0 key
+# are ECDSA P-256, so ML-DSA stays off.
 CONFIG_MBEDTLS_USE_BUNDLED_PQC=y
 CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
 CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768=y

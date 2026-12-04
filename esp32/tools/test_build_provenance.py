@@ -147,6 +147,53 @@ class ProvenanceTests(unittest.TestCase):
                 record(root)
             self.assertFalse((root / 'build/firmware-provenance.json').exists())
 
+    def pqc_fixture(self, root):
+        """An esp-pqc checkout selected for mbedtls, with the lock IDF solves for that build."""
+        self.fixture(root)
+        pqc = root / 'esp-pqc'
+        (pqc / 'components/mbedtls').mkdir(parents=True)
+        description = json.loads((root / 'build/project_description.json').read_text())
+        description['build_component_info'].update({
+            'esp-pqc': {'dir': str(pqc)}, 'mbedtls': {'dir': str(pqc / 'components/mbedtls')}})
+        (root / 'build/project_description.json').write_text(json.dumps(description))
+        (root / 'build/app.bin').write_bytes(b'hybrid firmware')
+        lock = yaml.safe_load((root / 'dependencies.lock').read_text())
+        lock['dependencies']['mbedtls'] = {
+            'dependencies': [], 'source': {'path': '../esp-pqc/components/mbedtls', 'type': 'local'}, 'version': '*'}
+        lock['direct_dependencies'].append('mbedtls')
+        lock['manifest_hash'] = 'f' * 64
+        return lock
+
+    def test_esp_pqc_build_must_resolve_the_committed_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            lock = self.pqc_fixture(root)
+            solved = root / 'build/pqc-dependencies.lock'
+            solved.write_text(yaml.safe_dump(lock))
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = record(root)
+            self.assertTrue(result['esp_pqc']['dependencies_match_committed_lock'])
+            self.assertEqual(result['dependencies_lock_sha256'], hashlib.sha256(solved.read_bytes()).hexdigest())
+            # The registry published a newer release inside the manifest's range.
+            drifted = yaml.safe_load(yaml.safe_dump(lock))
+            drifted['dependencies']['espressif/network_provisioning'].update(version='1.4.1', component_hash='0' * 64)
+            # A registry component took the place of the local override.
+            replaced = yaml.safe_load(yaml.safe_dump(lock))
+            replaced['dependencies']['mbedtls']['source'] = {'registry_url': 'https://components.espressif.com', 'type': 'service'}
+            # The override is absent although CMake selected esp-pqc.
+            missing = yaml.safe_load(yaml.safe_dump(lock))
+            del missing['dependencies']['mbedtls']
+            extra = yaml.safe_load(yaml.safe_dump(lock))
+            extra['dependencies']['espressif/unreviewed'] = {'version': '1.0.0', 'source': {'type': 'service'}}
+            for changed in (drifted, replaced, missing, extra):
+                solved.write_text(yaml.safe_dump(changed))
+                (root / 'build/app.bin').write_bytes(b'hybrid firmware')
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    result = record(root)
+                self.assertFalse(result['esp_pqc']['dependencies_match_committed_lock'])
+                self.assertIn('differ from the committed dependencies.lock', output.getvalue())
+
     def test_firmware_older_than_configuration_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.fixture(Path(temp))

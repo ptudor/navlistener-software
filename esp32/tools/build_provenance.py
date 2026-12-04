@@ -18,6 +18,20 @@ def git(path, *args):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def matches_committed_lock(root, lock):
+    """Whether an esp-pqc build resolved exactly what dependencies.lock records.
+
+    esp-pqc adds its mbedtls override to the resolution, so IDF solves that build's
+    lock afresh in the build directory and never reads the committed one. The
+    override is the only entry the two may differ by.
+    """
+    committed = yaml.safe_load((root / 'dependencies.lock').read_text())
+    resolved = dict(lock['dependencies'])
+    override = resolved.pop('mbedtls', {})
+    return (override.get('source', {}).get('type') == 'local' and
+            resolved == committed['dependencies'] and lock.get('target') == committed.get('target'))
+
+
 def record(root, build_dir='build'):
     root = root.resolve()
     build = (root / build_dir).resolve()
@@ -101,10 +115,15 @@ def record(root, build_dir='build'):
     }
     if pqc:
         changes = git(pqc, 'status', '--porcelain', '--untracked-files=normal')
+        pinned = matches_committed_lock(root, lock)
+        if not pinned:
+            print('WARNING: this build resolved managed components that differ from the committed '
+                  'dependencies.lock. Review the difference and update the lock before releasing.')
         result['esp_pqc'] = {
             'revision': git(pqc, 'rev-parse', 'HEAD'),
             'dirty': None if changes is None else bool(changes),
             'submodules': git(pqc, 'submodule', 'status', '--recursive'),
+            'dependencies_match_committed_lock': pinned,
         }
     destination.write_text(json.dumps(result, indent=2) + '\n')
     print('Firmware provenance:', destination)
