@@ -11,7 +11,8 @@ The first P3 has run this path on a bench, on receiver firmware 1.0.0: over seve
 fix every block passed its CRC and no pulse was missed. The host tests build every block field
 by field from the reference guide's tables; they are not captures. Section 9 lists the
 bring-up checks; the ones that need a collector session, a scope or an induced fault have not
-been run yet.
+been run yet. The [first-unit bench observations](SBF-RECEIVER-OBSERVATIONS.md) record the
+measurements on receiver firmware 1.0.0.
 
 ## 1. When it runs
 
