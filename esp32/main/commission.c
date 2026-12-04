@@ -40,7 +40,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "mbedtls/base64.h"
-#include "mbedtls/md.h"
+#include "psa/crypto.h"
 
 #include "board.h"
 #include "gnf1.h"
@@ -156,7 +156,7 @@ static void report(void)
     bool ready = status.key == NVF_MCU_KEY_READY && n;
     added(&complete, cJSON_AddNumberToObject(json, "mcu_key_alg", ready ? NVF_MCU_KEY_RSA3072_PSS : NVF_MCU_KEY_NONE));
     complete &= add_base64(json, "mcu_public_key_der", scratch, ready ? n : 0);
-    complete &= add_hex(json, "mcu_key_sha256", digest, 32, ready && mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), scratch, n, digest) == 0);
+    complete &= add_hex(json, "mcu_key_sha256", digest, 32, ready && nvf_mcu_identity_key_sha256(digest));
     n = nvf_mcu_identity_ds_context(scratch, NVF_MCU_DS_CONTEXT_MAX);
     complete &= add_base64(json, "ds_context", scratch, ready ? n : 0);
     static const char *const key_states[] = { "absent", "orphaned", "ready", "fault" };

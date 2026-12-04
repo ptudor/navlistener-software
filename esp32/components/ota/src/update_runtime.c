@@ -17,6 +17,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "ota_https.h"
+#include "esp_efuse.h"
 #include "esp_flash_encrypt.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -49,7 +50,7 @@ extern const char nvf_update_root[];
 extern const size_t nvf_update_root_length;
 #if CONFIG_NVF_UPDATE_PROFILE_COMMON
 static unsigned chip_profile(void) {
-    return nvf_update_chip_profile(esp_secure_boot_enabled(),esp_flash_encryption_enabled(),
+    return nvf_update_chip_profile(esp_secure_boot_enabled(),esp_efuse_is_flash_encryption_enabled(),
                                    esp_get_flash_encryption_mode()==ESP_FLASH_ENC_MODE_RELEASE);
 }
 #endif

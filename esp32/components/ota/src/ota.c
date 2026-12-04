@@ -26,7 +26,7 @@
 #include "freertos/task.h"
 #include "setup_ap.h"
 #include "lwip/sockets.h"
-#include "mbedtls/md.h"
+#include "psa/crypto.h"
 #include "nvs.h"
 #include "spool.h"
 #include "journal.h"
@@ -177,9 +177,23 @@ static esp_err_t challenge_get(httpd_req_t *req)
     free(body);
     return err;
 }
+// PSA compares the two codes in constant time.
+static bool request_mac_valid(const uint8_t *message, size_t length, const uint8_t mac[32])
+{
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
+    psa_set_key_algorithm(&attributes, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+    psa_key_id_t key = PSA_KEY_ID_NULL;
+    if (psa_import_key(&attributes, update_key, sizeof update_key, &key) != PSA_SUCCESS) return false;
+    psa_status_t status = psa_mac_verify(key, PSA_ALG_HMAC(PSA_ALG_SHA_256), message, length, mac, 32);
+    psa_destroy_key(key);
+    return status == PSA_SUCCESS;
+}
+
 static bool authenticated(httpd_req_t *req, const char *body, const char *prefix, const char *binding)
 {
-    char provided_nonce[65], signature[65]; uint8_t provided[32], computed[32];
+    char provided_nonce[65], signature[65]; uint8_t provided[32];
     if (!nonce[0] || esp_timer_get_time() >= nonce_deadline ||
         httpd_req_get_hdr_value_str(req, "X-OTA-Nonce", provided_nonce, sizeof provided_nonce) != ESP_OK ||
         httpd_req_get_hdr_value_str(req, "X-OTA-Authorization", signature, sizeof signature) != ESP_OK ||
@@ -192,11 +206,8 @@ static bool authenticated(httpd_req_t *req, const char *body, const char *prefix
     message[n++] = '\n';
     if(binding){size_t b=strlen(binding);if(b>128)return false;memcpy(message+n,binding,b);n+=b;}
     memcpy(message + n, body, req->content_len); n += req->content_len;
-    if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), update_key,
-                        sizeof update_key, (const unsigned char *)message, n, computed)) return false;
-    unsigned diff = 0;
-    for (size_t i = 0; i < sizeof computed; i++) diff |= provided[i] ^ computed[i];
-    return nvf_ota_consume_nonce(nonce, nonce_deadline, provided_nonce, esp_timer_get_time(), diff == 0);
+    return nvf_ota_consume_nonce(nonce, nonce_deadline, provided_nonce, esp_timer_get_time(),
+                                 request_mac_valid((const uint8_t *)message, n, provided));
 }
 
 static void json_u64(cJSON *json, const char *name, uint64_t value)
