@@ -39,7 +39,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "mbedtls/base64.h"
-#include "mbedtls/sha256.h"
+#include "mbedtls/md.h"
 
 #include "board.h"
 #include "gnf1.h"
@@ -76,7 +76,7 @@ static bool add_base64(cJSON *json, const char *name, const uint8_t *in, size_t 
     size_t need = 0;
     char *text = NULL;
     if (!n) return cJSON_AddStringToObject(json, name, "") != NULL;
-    if (mbedtls_base64_encode(NULL, 0, &need, in, n) != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL || !need)
+    if (mbedtls_base64_encode(NULL, 0, &need, in, n) != PSA_ERROR_BUFFER_TOO_SMALL || !need)
         return false;
     if (!(text = malloc(need)) || mbedtls_base64_encode((unsigned char *)text, need, &need, in, n) != 0) {
         free(text);
@@ -94,7 +94,7 @@ static void added(bool *complete, cJSON *item)
 static uint8_t *decode(const char *text, size_t *len)
 {
     size_t n = strlen(text), need = 0;
-    if (mbedtls_base64_decode(NULL, 0, &need, (const unsigned char *)text, n) != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL || !need) return NULL;
+    if (mbedtls_base64_decode(NULL, 0, &need, (const unsigned char *)text, n) != PSA_ERROR_BUFFER_TOO_SMALL || !need) return NULL;
     uint8_t *out = malloc(need);
     if (out && mbedtls_base64_decode(out, need, len, (const unsigned char *)text, n) != 0) { free(out); out = NULL; }
     return out;
@@ -154,7 +154,7 @@ static void report(void)
     bool ready = status.key == NVF_MCU_KEY_READY && n;
     added(&complete, cJSON_AddNumberToObject(json, "mcu_key_alg", ready ? NVF_MCU_KEY_RSA3072_PSS : NVF_MCU_KEY_NONE));
     complete &= add_base64(json, "mcu_public_key_der", scratch, ready ? n : 0);
-    complete &= add_hex(json, "mcu_key_sha256", digest, 32, ready && mbedtls_sha256(scratch, n, digest, 0) == 0);
+    complete &= add_hex(json, "mcu_key_sha256", digest, 32, ready && mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), scratch, n, digest) == 0);
     n = nvf_mcu_identity_ds_context(scratch, NVF_MCU_DS_CONTEXT_MAX);
     complete &= add_base64(json, "ds_context", scratch, ready ? n : 0);
     static const char *const key_states[] = { "absent", "orphaned", "ready", "fault" };
