@@ -1,5 +1,32 @@
 # Unreleased
 
+- A station reports when its RTC's backup did not hold. No board can measure its cell, so
+  the firmware judges it by what a loss of main power showed and keeps the verdict across
+  restarts: `unproven`, `proven` (the clock counted through a loss, which an MCP79412
+  records) or `lost` (the clock came back from one without its time, after the firmware had
+  set it). A part that was never set is not a loss. The verdict rides in a new tag 27 of the
+  board report; a collector that does not know the tag skips it, so this firmware needs no
+  collector upgrade first. The collector serves it as `rtc_backup` in the board's details and
+  raises an `rtc_backup` event while a station's backup is `lost`, in the audiences that
+  receive board reports. The loss is answered by a later loss the clock counts through, by
+  `rtc battery` on the console, or, on a DS3231M or MAX31328, by the calendar being kept
+  across a power-on. That last is weaker than a proof: those parts keep no record of a loss,
+  and a reset button reads as a power-on too (`esp32/docs/RTC-SERVICE.md`, Backup proof).
+  Integrity Station shows the verdict with the board's real-time clock and counts a lost
+  backup among the station's conditions. Tested on built inputs and host tests; no board has
+  yet been taken through a power cut on this firmware.
+- `antenna_fault` is raised for a C/N₀ collapse with no jamming signature, as the event
+  table already said it was. A station that has had five satellites locked and now has none,
+  while its receiver keeps reporting and shows no AGC departure, CW tone or jam flag, has
+  lost its antenna path: the antenna, its cable or its view of the sky, which the event
+  cannot tell apart. Any of those three signs leaves the loss to the jamming and degradation
+  events. The event names its evidence in `cause`: `short` or `open` from the receiver's own
+  supervisor, or `signal_loss`. It applies to stations that report MON-RF bands, and only to
+  one the collector has seen tracking since it started. Tested with built inputs
+  (`go/cmd/stationreplay`); not yet with a recorded disconnection.
+- A `station_rf_degraded` event that includes a Septentrio front end's gain rise says where to
+  look: its message adds that less power is arriving and to check the antenna, its amplifier
+  and its cable, and its parameters carry `antenna_path`.
 - A restart no longer replaces the historian's compression and retention policies when they
   already match the configuration. Every start used to remove and add all ten, which gave each
   job a new id, discarded its run history and made all ten due at once. A server with

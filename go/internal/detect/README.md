@@ -16,11 +16,12 @@ the detector can be tested by handing it a map.
 | `rf.go` | The station RF classifiers: jamming, antenna fault, RF degradation, station offline. |
 | `integrity.go` | `TickIntegrity`: station assurance plus environmental sensor-health and change events from each station's integrity assessment. |
 | `capability.go` | The capability-plausibility classifiers. |
+| `board.go` | `TickBoards`: the board-health classifier, from each station's latest board report. |
 | `*_test.go` | Threshold behavior, debounce, flap suppression, and per-classifier transitions. |
 | `README.md` | This file. |
 
-Imports `internal/state` and `internal/integrity` — and only in that direction. Neither imports
-`detect`.
+Imports `internal/state` and `internal/integrity`, and `internal/ingest` for the names of a
+board report's states — and only in that direction. None of them imports `detect`.
 
 ---
 
@@ -34,6 +35,7 @@ func (d *Detector) TickIntegrity(now, stations map[string]integrity.Assessment) 
 func (d *Detector) TickStationLiveness(now, lastSeen map[string]int) []Event
 func (d *Detector) TickCapabilities(now, reports map[string]state.StationCapReport) []Event
 func (d *Detector) TickOrbitReference(now, comparisons map[string]OrbitReferenceComparison) []Event
+func (d *Detector) TickBoards(now, boards map[string]state.StationBoardHealth) []Event
 func (d *Detector) Reset()
 
 type Event struct {
@@ -90,8 +92,19 @@ neighbouring station's interference (`StationRF.Neighbours`, named in the event)
 it; alone, each is a degradation. A Septentrio station is classified from its front ends
 (`StationRF.FrontEnds`) on dB thresholds: a gain cut of 4 dB stands where the AGC departure
 does and one of 10 dB where the collapse does, while a gain rise of 4 dB, which is less power
-arriving, is only ever a degradation. Such a station has no antenna status, so its
-`antenna` machine is not observed. An event that steps down (a clear, or a jamming claim
+arriving, is only ever a degradation; the event that reports one carries `antenna_path` and
+says to check the antenna, its amplifier and its cable. Such a station has no antenna status,
+so its `antenna` machine is not observed.
+
+`antenna_fault` has two sources, named in the event's `cause`. `short` and `open` are the
+receiver's own supervisor in MON-RF. `signal_loss` is a C/N₀ collapse with no jamming
+signature (`StationRF.SignalsLost`): a station that has had five satellites locked now has
+none, while its bands show no AGC departure, no CW tone and no jam flag. Any of those three
+leaves the loss to the jamming and degradation machines. The supervisor is the stronger
+evidence and names the cause when both stand. The collapse cannot tell a lost antenna from a
+broken cable or a blocked sky, and its message says so.
+
+An event that steps down (a clear, or a jamming claim
 easing from `crit` to `warn`) within two clear dwells of a baseline being learned again
 (`StationRF.BaselineRelearnedAt`) carries `baseline_relearned` and says so in its message:
 it is the self-healing hold accepting the level, not the departure going away. An event that
@@ -106,6 +119,16 @@ altering assurance or producing an attack classification. Barometric height is a
 physics check and exists only for an explicitly qualified installation.
 
 **Capability** (`TickCapabilities`): `capability_impossible`, `capability_signal_lost`.
+
+**Board health** (`TickBoards`): `rtc_backup`, from the verdict a board's RTC keeps about its
+backup supply (`state.FeedBoardHealth`, tag 27 of the board report). It is `lost` while the
+board says its clock came back from a loss of main power without its time, and `ok` otherwise;
+the clear names what answered the loss in `backup` (`proven`, with the loss that proved it, or
+`unproven`). `ok` is the nominal state, so a station first seen `lost` earns its onset from
+`unknown`. A board whose reports have stopped, or whose firmware does not send the verdict,
+is not observed and holds its machine. Board reports are private, so a public view raises
+nothing here. The debounce applies in both directions: the input is the board's own kept
+verdict, which does not flicker.
 
 ---
 

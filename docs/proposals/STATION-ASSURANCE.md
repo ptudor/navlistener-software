@@ -256,6 +256,7 @@ Status values: planned, in progress, done (with commit), deferred (with reason).
 | 2.4 | Durable AGC baseline: longer decimated window, warm-up reported as unavailable, bounded drift rate, checkpoint and restore like the power model | done (`88f9b8a`) |
 | 2.5 | Fixtures for normal sky, receiver and clock resets, slow drift, position and time steps, uniform C/N₀, AGC compression, loss and reacquisition | done (`374f048`, synthetic, `go/cmd/stationreplay/scenarios_test.go`); recorded normal-sky fixtures await bench captures |
 | 2.6 | Self-healing RF baselines: a band or front end held away from its baseline for `rf_baseline_relearn` (a day; `never` keeps a gain cut until the antenna epoch changes) is learned again, the hold counts only time the station was reporting and is checkpointed, the events it clears carry `baseline_relearned`, and the station is marked in the feed and in Integrity Station for 48 hours afterwards | done (`0488852`); the day is a starting value, to be set against how long real interference and real maintenance last at the fleet's stations |
+| 2.7 | Antenna gate: `antenna_fault` from a C/N₀ collapse with no jamming signature, beside the receiver's own short or open report, with the evidence named in `cause`; a Septentrio gain rise marks `station_rf_degraded` with `antenna_path` ([DEFENSE-PNT.md](../DEFENSE-PNT.md) §4) | done (`b663e3c`), on built inputs; a recorded disconnection has not been replayed through it |
 
 ### Phase 3 — richer observables where the hardware has them
 

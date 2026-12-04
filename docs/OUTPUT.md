@@ -354,7 +354,12 @@ sensor's rare condensation-recovery runs and humidity-dwell counters; while its
 regulator's spreader temperature and the Wi-Fi transmit throttle it drives; it is not an
 environmental reading. A P3's `sht3x` and `hih8121` carry its two other humidity sensors, each
 with its own temperature and humidity, apart from `environment`. On a ZED/X20, `rtc_temperature`
-is the DS3231M RTC's own temperature, in 0.25 °C steps. `board.latest` separates collector
+is the DS3231M RTC's own temperature, in 0.25 °C steps. On a board with an RTC, `rtc_backup`
+is what the RTC has shown of its backup supply: `state` is `unproven`, `proven` or `lost`, and
+a proven backup names the loss of main power that proved it in `power_down_unix_seconds` and
+`power_up_unix_seconds`, null otherwise
+([OBSERVER-TELEMETRY.md](OBSERVER-TELEMETRY.md#rtc-backup-tag-27-version-1)). A `lost` backup
+raises the `rtc_backup` event (§3). `board.latest` separates collector
 receipt time from nullable sample UTC and includes boot session/sequence.
 `board.stale` and `board.last_interference` expose freshness and the previous
 report as interference context. `board.timing` carries independently paced GNSS
@@ -592,6 +597,14 @@ named events `event: gnss` (an integrity event, `id:` set), `event: status` (hea
 default every 60 s), `event: resolved`; reconnect via `Last-Event-ID` replays from that id
 (bounded), else the most recent N (default 20). `Content-Type: text/event-stream`,
 `X-Accel-Buffering: no`.
+
+A station event's `params` say what stood behind it, so that a client can word the cause
+itself. `antenna_fault` carries `cause` while it is raised: `short` or `open` from the
+receiver's antenna supervisor, or `signal_loss` when every locked signal went with no
+interference signature. A `station_rf_degraded` that includes a Septentrio front end's gain rise
+carries `antenna_path: true`. `rtc_backup` carries `backup` (`lost`, `proven` or `unproven`),
+and on a clear by proof the `power_down` and `power_up` Unix seconds of the loss that proved it.
+`rtc_backup` is raised from board reports, so it exists only in audiences that receive them.
 
 The query, summary, live detector, SSE ring, and `Last-Event-ID` cursor are all scoped to the
 server-resolved audience. Each audience has an independent monotone sequence. Operator-only
