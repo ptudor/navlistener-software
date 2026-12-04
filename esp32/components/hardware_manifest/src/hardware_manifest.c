@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 
@@ -31,22 +32,43 @@ static hardware_manifest_i2c_t probe_result(esp_err_t err)
            err == ESP_ERR_NOT_FOUND ? HARDWARE_MANIFEST_I2C_NOT_FOUND : HARDWARE_MANIFEST_I2C_FAULT;
 }
 
+typedef struct {
+    uint8_t address;
+    uint16_t reg;
+    const char *operation;
+    esp_err_t status;
+} identity_transfer_t;
+
 static int identity_read(void *ctx, uint8_t address, uint16_t reg, uint8_t address_bytes, uint8_t *out, size_t n)
 {
-    (void)ctx;
-    hardware_manifest_i2c_t probe = probe_result(i2c_master_probe(s_i2c_bus, address, 100));
+    identity_transfer_t *last = ctx;
+    *last = (identity_transfer_t){.address = address, .reg = reg, .operation = "probe",
+                                  .status = i2c_master_probe(s_i2c_bus, address, 100)};
+    hardware_manifest_i2c_t probe = probe_result(last->status);
     hardware_manifest_i2c_t transfer = HARDWARE_MANIFEST_I2C_FAULT, reprobe = HARDWARE_MANIFEST_I2C_FAULT;
     if (probe == HARDWARE_MANIFEST_I2C_OK) {
         const i2c_master_dev_handle_t dev = hardware_manifest_i2c_device(address);
-        if (!dev) return NVF_ID_IO_ERROR;
+        if (!dev) {
+            last->operation = "get device";
+            last->status = ESP_FAIL;
+            return NVF_ID_IO_ERROR;
+        }
         uint8_t pointer[2] = {(uint8_t)(reg >> 8), (uint8_t)reg};
         esp_err_t err = i2c_master_transmit_receive(dev, pointer + (address_bytes == 1), address_bytes, out, n, 100);
+        last->operation = "read";
+        last->status = err;
         // The IDF 6 master reports a refused data byte as INVALID_RESPONSE.
         // Reprobe the shared ID address before accepting a missing strap.
         transfer = err == ESP_OK ? HARDWARE_MANIFEST_I2C_OK :
                    err == ESP_ERR_INVALID_RESPONSE ? HARDWARE_MANIFEST_I2C_TRANSFER_FAILED : HARDWARE_MANIFEST_I2C_FAULT;
-        if (transfer == HARDWARE_MANIFEST_I2C_TRANSFER_FAILED)
-            reprobe = probe_result(i2c_master_probe(s_i2c_bus, address, 100));
+        if (transfer == HARDWARE_MANIFEST_I2C_TRANSFER_FAILED) {
+            esp_err_t retry = i2c_master_probe(s_i2c_bus, address, 100);
+            reprobe = probe_result(retry);
+            if (retry != ESP_OK) {
+                last->operation = "reprobe";
+                last->status = retry;
+            }
+        }
     }
     switch (hardware_manifest_classify_read(probe, transfer, reprobe)) {
     case HARDWARE_MANIFEST_READ_OK: return NVF_ID_READ_OK;
@@ -57,11 +79,26 @@ static int identity_read(void *ctx, uint8_t address, uint16_t reg, uint8_t addre
     return NVF_ID_IO_ERROR;
 }
 
+static void identity_retry(void *ctx)
+{
+    const identity_transfer_t *last = ctx;
+    ESP_LOGW(TAG, "retrying EEPROM identity %s addr=0x%02x reg=0x%04x after %s",
+             last->operation, last->address, last->reg, esp_err_to_name(last->status));
+    vTaskDelay(pdMS_TO_TICKS(20));
+}
+
 esp_err_t hardware_manifest_read_identity(nvf_board_identity_t *out)
 {
     if (!out || !s_i2c_bus) return ESP_ERR_INVALID_STATE;
-    const char *error = nvf_board_discover(identity_read, NULL, s_uid_known ? s_uid : NULL, 0, out);
-    if (error) { memset(out, 0, sizeof(*out)); ESP_LOGE(TAG, "%s", error); return ESP_ERR_INVALID_RESPONSE; }
+    identity_transfer_t last = {0};
+    nvf_identity_reader_t reader = {.read = identity_read, .ctx = &last, .before_retry = identity_retry};
+    const char *error = nvf_board_discover(nvf_identity_read_with_retry, &reader, s_uid_known ? s_uid : NULL, 0, out);
+    if (error) {
+        ESP_LOGE(TAG, "%s (last I2C %s addr=0x%02x reg=0x%04x: %s)", error,
+                 last.operation, last.address, last.reg, esp_err_to_name(last.status));
+        memset(out, 0, sizeof(*out));
+        return ESP_ERR_INVALID_RESPONSE;
+    }
     return ESP_OK;
 }
 

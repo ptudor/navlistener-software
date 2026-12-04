@@ -2,7 +2,7 @@
 // goes to the already-generated observer slot 0 on the board's shared I2C bus.
 #include "observer_tls.h"
 #include "ota_https.h"
-#include "mcu_identity_core.h"
+#include "update_runtime.h"
 #include "board.h"
 #include "esp_crt_bundle.h"
 #include "esp_partition.h"
@@ -385,11 +385,8 @@ bool observer_tls_proved(void) { return collector_identity.key.signed_digest; }
 
 int nvf_ota_tls_prepare(unsigned choice, esp_http_client_config_t *cfg)
 {
-    observer_board_identity_t board = {0};
-    observer_board_identity(&board);
-    if (!board.board_valid || !board.atecc_valid) return 0;
     char station[NVF_BOARD_OBSERVER_SIZE];
-    nvf_commission_observer_id(board.board_uid, station);
+    if (!nvf_update_station_id(station)) return 0;
     int count = prepare_identity(&firmware_identity, station, choice);
     if (count > 0) {
         cfg->client_key = &firmware_identity.client_key;

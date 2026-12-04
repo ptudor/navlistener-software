@@ -61,7 +61,48 @@ static int read_wire(void *ctx, uint8_t address, uint16_t reg, uint8_t width, ui
     }
     return NVF_ID_IO_ERROR;
 }
+typedef struct {
+    bus devices;
+    uint8_t address;
+    unsigned faults, retries;
+    int error;
+} flaky_bus;
+
+static int read_flaky(void *ctx, uint8_t address, uint16_t reg, uint8_t width, uint8_t *out, size_t n) {
+    flaky_bus *b = ctx;
+    if (address == b->address && b->faults) {
+        b->faults--;
+        return b->error;
+    }
+    return read_wire(&b->devices, address, reg, width, out, n);
+}
+
+static void count_retry(void *ctx) { ((flaky_bus *)ctx)->retries++; }
+
+static void test_retry(void) {
+    nvf_board_identity_t out;
+    flaky_bus b = {.devices.model = {3, 0}, .address = 0x51, .error = NVF_ID_IO_ERROR, .faults = 1};
+    nvf_identity_reader_t reader = {.read = read_flaky, .ctx = &b, .before_retry = count_retry};
+    assert(!nvf_board_discover(nvf_identity_read_with_retry, &reader, NULL, 0, &out));
+    assert(out.board_valid && b.retries == 1 && !b.faults);
+
+    // A refused data read outside the manufacturer-code probe also gets one try.
+    reader.retried = false; b.address = 0x58; b.error = NVF_ID_NACK; b.faults = 2;
+    assert(nvf_board_discover(nvf_identity_read_with_retry, &reader, NULL, 0, &out));
+    assert(!out.board_valid && b.retries == 2 && !b.faults);
+
+    // Expected absent addresses and the other strap's manufacturer NACK consume no retry.
+    reader.retried = false;
+    assert(!nvf_board_discover(nvf_identity_read_with_retry, &reader, NULL, 0, &out));
+    assert(out.board_valid && b.retries == 2);
+
+    b.devices.unstable = true;
+    assert(nvf_board_discover(nvf_identity_read_with_retry, &reader, NULL, 0, &out));
+    assert(!out.board_valid && b.retries == 2);
+}
+
 int main(void) {
+    test_retry();
     nvf_board_identity_t out; uint8_t adopted[NVF_BOARD_UID_SIZE];
     bus b={.model={3,0}};
     assert(!nvf_board_discover(read_id,&b,NULL,0,&out));

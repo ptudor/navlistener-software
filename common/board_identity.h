@@ -9,6 +9,29 @@
 #include "board_uid.h"
 enum { NVF_ID_READ_OK = 0, NVF_ID_ABSENT = 1, NVF_ID_NACK = 2, NVF_ID_IO_ERROR = 3 };
 typedef int (*nvf_identity_read_fn)(void *, uint8_t address, uint16_t reg, uint8_t address_bytes, uint8_t *, size_t);
+/* One retry budget for a complete discovery. The platform callback logs the
+ * failed transaction and waits before repeating that same read. */
+typedef struct {
+    nvf_identity_read_fn read;
+    void *ctx;
+    void (*before_retry)(void *);
+    bool retried;
+} nvf_identity_reader_t;
+
+static inline int nvf_identity_read_with_retry(void *ctx, uint8_t address, uint16_t reg,
+        uint8_t width, uint8_t *out, size_t n) {
+    nvf_identity_reader_t *reader = ctx;
+    int status = reader->read(reader->ctx, address, reg, width, out, n);
+    /* A missing strap and the 24CS manufacturer-code NACK during strap
+     * discovery are normal. Preserve the confirmation read and UID checks. */
+    if (!reader->retried && (status == NVF_ID_IO_ERROR || (status == NVF_ID_NACK && address != 0x7c))) {
+        reader->retried = true;
+        reader->before_retry(reader->ctx);
+        return reader->read(reader->ctx, address, reg, width, out, n);
+    }
+    return status;
+}
+
 typedef struct {
     bool board_valid, eeprom_valid;
     uint8_t board_uid[NVF_BOARD_UID_SIZE], board_address;

@@ -507,6 +507,11 @@ static void worker(void *unused) {
         }
     }
 }
+bool nvf_update_station_id(char station[NVF_BOARD_OBSERVER_SIZE])
+{
+    return hooks.device.hardware_known && nvf_uid_observer(hooks.device.board_uid, station);
+}
+
 esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     hardware_profile=nvf_update_profile();
     hooks=*config;hooks.device.profile=nvf_update_catalog(hardware_profile);hooks.device.board_family=nvf_board_device_family();
@@ -634,6 +639,7 @@ void nvf_update_release(void){atomic_store(&busy,false);}
 bool nvf_update_discard_result(uint32_t *count,unsigned timeout){return discard_results && xQueueReceive(discard_results,count,pdMS_TO_TICKS(timeout))==pdTRUE;}
 void nvf_update_discard_response(bool sent){if(discard_replies)xQueueOverwrite(discard_replies,&sent);}
 #else
+bool nvf_update_station_id(char station[NVF_BOARD_OBSERVER_SIZE]){(void)station;return false;}
 esp_err_t nvf_update_start(const nvf_update_hooks_t *h){(void)h;return ESP_ERR_NOT_SUPPORTED;}
 void nvf_update_time_reference(uint64_t utc,int64_t uptime_ms){(void)utc;(void)uptime_ms;}
 bool nvf_update_boot_ready(void){return true;}

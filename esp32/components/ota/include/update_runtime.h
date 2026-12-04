@@ -15,6 +15,8 @@ bool nvf_update_pause_for_reboot(const nvf_update_hooks_t *hooks, bool discard,
                                  bool (*cancelled)(void), void (*quiescing)(void));
 esp_err_t nvf_update_start(const nvf_update_hooks_t *);
 esp_err_t nvf_update_init_default_nvs(void);
+// Name from the manifest verified at boot, for selecting the OTA client leaf.
+bool nvf_update_station_id(char station[NVF_BOARD_OBSERVER_SIZE]);
 // The wall-clock UTC the board trusts (rtc_policy.h: GNSS, else a validated RTC calendar),
 // stamped with the uptime it was read at. Fed on every board pass; the updater prefers it
 // over SNTP for metadata time and scheduling while it is less than a day old.
