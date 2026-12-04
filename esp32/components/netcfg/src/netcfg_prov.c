@@ -15,11 +15,11 @@
 #include "netcfg_prov_payload.h"
 #include "netcfg_tunnel.h"
 #include "sdkconfig.h"
-#include "wifi_provisioning/manager.h"
+#include "network_provisioning/manager.h"
 #if NETCFG_BLE_PROVISIONING
-#include "wifi_provisioning/scheme_ble.h"
+#include "network_provisioning/scheme_ble.h"
 #else
-#include "wifi_provisioning/scheme_softap.h"
+#include "network_provisioning/scheme_softap.h"
 #endif
 
 #ifndef CONFIG_NVF_WIREGUARD
@@ -53,7 +53,7 @@ typedef struct {
     bool restart_scheduled;
     char *salt;
     char *verifier;
-    wifi_prov_security2_params_t security;
+    network_prov_security2_params_t security;
 } prov_context_t;
 
 static prov_context_t context;
@@ -209,11 +209,11 @@ static esp_err_t nav_tunnel_handler(uint32_t session_id,
 }
 #endif
 
-static void provisioning_event(void *user_data, wifi_prov_cb_event_t event,
+static void provisioning_event(void *user_data, network_prov_cb_event_t event,
                                void *event_data)
 {
     (void)user_data;
-    if (event == WIFI_PROV_CRED_RECV) {
+    if (event == NETWORK_PROV_WIFI_CRED_RECV) {
         const wifi_sta_config_t *wifi = event_data;
         if (!wifi) return;
         xSemaphoreTake(context.lock, portMAX_DELAY);
@@ -227,18 +227,18 @@ static void provisioning_event(void *user_data, wifi_prov_cb_event_t event,
         context.wifi_connected = false;
         xSemaphoreGive(context.lock);
         ESP_LOGI(TAG, "received Wi-Fi credentials through encrypted app provisioning");
-    } else if (event == WIFI_PROV_CRED_SUCCESS) {
+    } else if (event == NETWORK_PROV_WIFI_CRED_SUCCESS) {
         xSemaphoreTake(context.lock, portMAX_DELAY);
         context.wifi_connected = true;
         netcfg_prov_status_t status = finish_if_ready();
         xSemaphoreGive(context.lock);
         if (status == NETCFG_PROV_WAITING_FOR_WIFI)
             ESP_LOGI(TAG, "Wi-Fi verified; waiting for nav-config endpoint");
-    } else if (event == WIFI_PROV_CRED_FAIL) {
+    } else if (event == NETWORK_PROV_WIFI_CRED_FAIL) {
         xSemaphoreTake(context.lock, portMAX_DELAY);
         context.wifi_connected = false;
         xSemaphoreGive(context.lock);
-        esp_err_t err = wifi_prov_mgr_reset_sm_state_on_failure();
+        esp_err_t err = network_prov_mgr_reset_wifi_sm_state_on_failure();
         if (err == ESP_OK)
             ESP_LOGW(TAG, "app-provided Wi-Fi credentials did not connect; client may retry");
         else
@@ -249,7 +249,7 @@ static void provisioning_event(void *user_data, wifi_prov_cb_event_t event,
 
 static void cleanup_failed_start(bool manager_initialized)
 {
-    if (manager_initialized) wifi_prov_mgr_deinit();
+    if (manager_initialized) network_prov_mgr_deinit();
     (void)esp_wifi_stop();
     free(context.salt);
     free(context.verifier);
@@ -285,26 +285,26 @@ esp_err_t netcfg_prov_start(const netcfg_setup_credentials_t *credentials,
         cleanup_failed_start(false);
         return err == ESP_OK ? ESP_ERR_INVALID_SIZE : err;
     }
-    context.security = (wifi_prov_security2_params_t) {
+    context.security = (network_prov_security2_params_t) {
         .salt = context.salt,
         .salt_len = SECURITY2_SALT_LEN,
         .verifier = context.verifier,
         .verifier_len = (uint16_t)verifier_len,
     };
 
-    wifi_prov_mgr_config_t manager_config = {
+    network_prov_mgr_config_t manager_config = {
 #if NETCFG_BLE_PROVISIONING
-        .scheme = wifi_prov_scheme_ble,
-        .scheme_event_handler = WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM,
+        .scheme = network_prov_scheme_ble,
+        .scheme_event_handler = NETWORK_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM,
 #else
-        .scheme = wifi_prov_scheme_softap,
-        .scheme_event_handler = WIFI_PROV_EVENT_HANDLER_NONE,
+        .scheme = network_prov_scheme_softap,
+        .scheme_event_handler = NETWORK_PROV_EVENT_HANDLER_NONE,
 #endif
         .app_event_handler = {
             .event_cb = provisioning_event,
             .user_data = NULL,
         },
-        .wifi_prov_conn_cfg = {
+        .network_prov_wifi_conn_cfg = {
             .wifi_conn_attempts = 3,
         },
     };
@@ -317,10 +317,10 @@ esp_err_t netcfg_prov_start(const netcfg_setup_credentials_t *credentials,
 #else
     // The endpoints are registered on the setup portal's server, beside the browser form,
     // and the scheme raises the AP named and keyed like the one the caller configured.
-    wifi_prov_scheme_softap_set_httpd_handle(portal);
+    network_prov_scheme_softap_set_httpd_handle(portal);
     const char *service_key = credentials->password;
 #endif
-    err = wifi_prov_mgr_init(manager_config);
+    err = network_prov_mgr_init(manager_config);
     if (err != ESP_OK) {
         cleanup_failed_start(false);
         return err;
@@ -335,22 +335,22 @@ esp_err_t netcfg_prov_start(const netcfg_setup_credentials_t *credentials,
     const char *capabilities[] = { "nav-config-v1", "nav-identity-v1" };
 #endif
     const uint8_t capability_count = sizeof capabilities / sizeof capabilities[0];
-    if ((err = wifi_prov_mgr_set_app_info("navfeeder", "1", capabilities, capability_count)) != ESP_OK ||
-        (err = wifi_prov_mgr_endpoint_create(NAV_CONFIG_ENDPOINT)) != ESP_OK ||
-        (err = wifi_prov_mgr_endpoint_create(NAV_IDENTITY_ENDPOINT)) != ESP_OK ||
+    if ((err = network_prov_mgr_set_app_info("navfeeder", "1", capabilities, capability_count)) != ESP_OK ||
+        (err = network_prov_mgr_endpoint_create(NAV_CONFIG_ENDPOINT)) != ESP_OK ||
+        (err = network_prov_mgr_endpoint_create(NAV_IDENTITY_ENDPOINT)) != ESP_OK ||
 #if CONFIG_NVF_WIREGUARD
-        (err = wifi_prov_mgr_endpoint_create(NAV_TUNNEL_ENDPOINT)) != ESP_OK ||
+        (err = network_prov_mgr_endpoint_create(NAV_TUNNEL_ENDPOINT)) != ESP_OK ||
 #endif
-        (err = wifi_prov_mgr_disable_auto_stop(1000)) != ESP_OK ||
-        (err = wifi_prov_mgr_start_provisioning(WIFI_PROV_SECURITY_2,
+        (err = network_prov_mgr_disable_auto_stop(1000)) != ESP_OK ||
+        (err = network_prov_mgr_start_provisioning(NETWORK_PROV_SECURITY_2,
                                                 &context.security,
                                                 credentials->name, service_key)) != ESP_OK ||
-        (err = wifi_prov_mgr_endpoint_register(NAV_CONFIG_ENDPOINT,
+        (err = network_prov_mgr_endpoint_register(NAV_CONFIG_ENDPOINT,
                                                nav_config_handler, NULL)) != ESP_OK ||
-        (err = wifi_prov_mgr_endpoint_register(NAV_IDENTITY_ENDPOINT,
+        (err = network_prov_mgr_endpoint_register(NAV_IDENTITY_ENDPOINT,
                                                nav_identity_handler, NULL)) != ESP_OK ||
 #if CONFIG_NVF_WIREGUARD
-        (err = wifi_prov_mgr_endpoint_register(NAV_TUNNEL_ENDPOINT,
+        (err = network_prov_mgr_endpoint_register(NAV_TUNNEL_ENDPOINT,
                                                nav_tunnel_handler, NULL)) != ESP_OK ||
 #endif
         false) {

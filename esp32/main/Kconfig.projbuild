@@ -155,7 +155,6 @@ menu "navfeeder-esp"
     config NVF_ETHERNET_W5500
         bool
         default y if NVF_BOARD_SUPPORT_X20
-        select ETH_SPI_ETHERNET_W5500
         help
             The W5500 driver for the X20's own Ethernet port: a wired uplink preferred
             over Wi-Fi, which makes the Wi-Fi network optional in provisioning. It

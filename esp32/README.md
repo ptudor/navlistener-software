@@ -61,7 +61,7 @@ supported substitute. Its drivers and partition table remain as legacy source.
 
 ## Build & flash
 
-Install **ESP-IDF 5.5.x** using Espressif's installation instructions, then set
+Install **ESP-IDF 6.0.3** using Espressif's installation instructions, then set
 `IDF_PATH` to that checkout. Run its installer once for the ESP32-S3 target.
 The wrapper uses ESP-IDF's own toolchain and Python environment selection;
 set `IDF_TOOLS_PATH` if you installed the tools outside its default location.
@@ -78,8 +78,8 @@ PORT=/dev/ttyACM0 ./build-navfeeder-esp.sh flash
 
 Use your board's actual serial device, such as `/dev/ttyACM0` on Linux or
 `/dev/cu.usbmodem...` on macOS. Flashing is requested explicitly by `flash`.
-The wrapper builds the universal image in `build/s3-layout3` and the test builds in
-`build/s3-neo-layout3`, `build/s3-zed-x20-layout3`, `build/s3-max-layout3` and `build/s3-mosaic-p3-layout3`,
+The wrapper builds the universal image in `build/s3-idf6-layout3` and the test builds in
+`build/s3-neo-idf6-layout3`, `build/s3-zed-x20-idf6-layout3`, `build/s3-max-idf6-layout3` and `build/s3-mosaic-p3-idf6-layout3`,
 preserving each directory's generated
 configuration, reporting default-setting differences, and recording firmware
 provenance. Set `S3_BUILD_DIR` to select
@@ -91,14 +91,14 @@ refuses builds that enable chip locking.
 ./build-navfeeder-esp.sh` builds the manufacturing image that writes a blank
 manifest EEPROM: the universal image with `NVF_MANIFEST_FACTORY_INIT`, that board's
 selected revision list and the lot's humidity sensor, in
-`build/s3-manifest-init-<board>-<hdc>-layout3`. Both settings are required. A NEO lot
+`build/s3-manifest-init-<board>-<hdc>-idf6-layout3`. Both settings are required. A NEO lot
 names its barometer as well, `NVF_MANIFEST_BARO=bmp388|bmp384`
-(`build/s3-manifest-init-neo-<hdc>-<baro>-layout3`): the two parts answer alike, so there
+(`build/s3-manifest-init-neo-<hdc>-<baro>-idf6-layout3`): the two parts answer alike, so there
 is no default, and the setting is refused for the other boards, whose lists name their own
 barometer. It is
 the first image of the [pre-enrollment QA](docs/COMMISSIONING.md#pre-enrollment-qa)
 sequence, after which the board runs the ordinary image. `NVF_MANIFEST_CORRECT=1` adds
-`NVF_MANIFEST_FACTORY_CORRECT` in a directory of its own (`...-correct-layout3`), for
+`NVF_MANIFEST_FACTORY_CORRECT` in a directory of its own (`...-correct-idf6-layout3`), for
 [a board written with the wrong batch part](docs/COMMISSIONING.md#a-manifest-written-with-the-wrong-batch-part).
 
 For direct ESP-IDF use, load the shared settings and S3 board profile:
@@ -107,11 +107,11 @@ For direct ESP-IDF use, load the shared settings and S3 board profile:
 export IDF_PATH=/path/to/esp-idf
 "$IDF_PATH/install.sh" esp32s3             # once
 . "$IDF_PATH/export.sh"
-idf.py -B build/s3-layout3 -D SDKCONFIG=build/s3-layout3/sdkconfig \
+idf.py -B build/s3-idf6-layout3 -D SDKCONFIG=build/s3-idf6-layout3/sdkconfig \
   -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3' \
   -D IDF_TARGET=esp32s3 build
-python tools/build_provenance.py --build-dir build/s3-layout3
-idf.py -B build/s3-layout3 -p /dev/cu.usbmodemXXXX flash monitor
+python tools/build_provenance.py --build-dir build/s3-idf6-layout3
+idf.py -B build/s3-idf6-layout3 -p /dev/cu.usbmodemXXXX flash monitor
 ```
 
 This creates a separate S3 configuration and build directory for the universal image;
@@ -130,11 +130,11 @@ components. Archive the resolved lock with firmware provenance. Firmware builds
 share the managed-component directory and must run sequentially.
 
 For an unlocked development S3 moving from an older partition layout, save its
-connection settings, build into the fresh `build/s3-layout3` directory above,
+connection settings, build into the fresh `build/s3-idf6-layout3` directory above,
 then replace the flash/monitor command with:
 
 ```sh
-idf.py -B build/s3-layout3 -p /dev/cu.usbmodemXXXX erase-flash flash monitor
+idf.py -B build/s3-idf6-layout3 -p /dev/cu.usbmodemXXXX erase-flash flash monitor
 ```
 
 This erases the previous firmware, credentials and journal. Provision it again
@@ -153,7 +153,7 @@ PORT=/dev/cu.usbmodemXXXX make first-boot-flash
 ```
 
 It builds and flashes the S3, opens the serial monitor, and creates a unique
-mode-0700 capture directory under `build/s3-layout3`, with mode-0600 files inside.
+mode-0700 capture directory under `build/s3-idf6-layout3`, with mode-0600 files inside.
 Watch for `NEW SETUP LABEL`, then exit the monitor with **Ctrl-]**. The target
 extracts that one line and runs
 `tools/provisioning_label.py` to display the device name, password, and canonical
@@ -163,6 +163,24 @@ new directory and cannot overwrite an earlier device's credential capture. The
 target never erases NVS; development builds reprint an existing setup
 credential whenever setup starts. Set `FIRST_BOOT_DIR=/new/private/path` to choose a new capture
 directory explicitly.
+
+### Evaluate hybrid TLS on the ESP32-S3
+
+The optional esp-pqc build enables TLS 1.3 for the collector and OTA clients and offers X25519MLKEM768. The station still authenticates with its ECDSA P-256 key in ATECC slot 0. The default firmware uses TLS 1.2. When a station certificate is attached, it selects ECDHE suites with a SHA-256 transcript so the TLS 1.2 CertificateVerify digest fits the IDF slot-0 driver. Espressif designates esp-pqc for evaluation. [Espressif component and example](https://github.com/espressif/esp-pqc)
+
+With ESP-IDF v6.0.3 loaded, use a separate build directory and the tested component revision.
+
+```sh
+git clone --recursive https://github.com/espressif/esp-pqc.git /tmp/esp-pqc
+git -C /tmp/esp-pqc checkout 37953195672cbc7502b06fc845fc9219627f31fd
+git -C /tmp/esp-pqc submodule update --init --recursive
+idf.py -B build/s3-pqc -D SDKCONFIG=build/s3-pqc/sdkconfig \
+  -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;sdkconfig.defaults.pqc' \
+  -D NVF_ESP_PQC_PATH=/tmp/esp-pqc -D IDF_TARGET=esp32s3 build
+python tools/build_provenance.py --build-dir build/s3-pqc
+```
+
+Check the negotiated group in the server's TLS state or the ServerHello key share. For an mTLS trial, require a client certificate at the endpoint, record the verified station identity, and repeat the request with the bench signer unavailable.
 
 ## Finding the onboard GNSS receiver
 
@@ -1023,7 +1041,7 @@ A reset during a trial boot rolls back unless the new application confirms its
 local initialization and receiver-task heartbeat. EEPROM presence, a GPS fix,
 WiFi association and collector availability are not boot-confirmation requirements.
 A failed metadata commit can leave either boot selection; any newly selected
-image has already passed validation. [ESP-IDF OTA and rollback](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/api-reference/system/ota.html)
+image has already passed validation. [ESP-IDF OTA and rollback](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/system/ota.html)
 
 The local `GET /ota` response reports direct-image progress and the running
 partition. Direct-image recovery gives the collector up to five seconds to
@@ -1210,7 +1228,7 @@ actual CMake-selected component, immutable revision/content hash, IDF revision,
 project revision/dirty state, target, lock hash and firmware hash; modified
 managed component contents fail the provenance check. With direct `idf.py build`,
 run `python tools/build_provenance.py` in the IDF environment before archiving
-(or pass `--build-dir build/s3-layout3` for an isolated S3 build).
+(or pass `--build-dir build/s3-idf6-layout3` for an isolated S3 build).
 Clean component host-test artifacts after testing (`make -C
 managed_components/esp_hardware_discovery/test/host clean`) before building.
 

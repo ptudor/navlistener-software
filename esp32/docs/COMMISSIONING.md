@@ -317,7 +317,7 @@ commissioning is ignored, with a warning at boot naming the observer ID in use.
 ESP-IDF Python environment, from `esp32/`:
 
 ```sh
-python tools/bench_check.py --port /dev/cu.usbmodem… --build-dir build/s3-layout3 \
+python tools/bench_check.py --port /dev/cu.usbmodem… --build-dir build/s3-idf6-layout3 \
     --station bench-1 --flash
 ```
 
@@ -354,7 +354,7 @@ unit to that same identity.
    ```
 
    The second is the universal image with `NVF_MANIFEST_FACTORY_INIT`, built in
-   `build/s3-manifest-init-zed-x20-hdc2080-layout3`. The wrapper refuses to build
+   `build/s3-manifest-init-zed-x20-hdc2080-idf6-layout3`. The wrapper refuses to build
    it without both settings and fails it if the generated configuration differs.
    A NEO lot names its barometer too, because a BMP388 and a BMP384 answer alike
    on the bus and the lot's BOM is the only record of which was fitted:
@@ -363,7 +363,7 @@ unit to that same identity.
    NVF_MANIFEST_INIT=neo NVF_MANIFEST_HDC=hdc2080 NVF_MANIFEST_BARO=bmp384 ./build-navfeeder-esp.sh
    ```
 
-   That one is built in `build/s3-manifest-init-neo-hdc2080-bmp384-layout3`, and the
+   That one is built in `build/s3-manifest-init-neo-hdc2080-bmp384-idf6-layout3`, and the
    wrapper refuses a NEO build without the setting, or the setting for another board.
 3. A board whose manifest EEPROM is blank: flash the initialization image. Its
    first boot writes the selected board revision's list, reads it back and adopts the
@@ -374,7 +374,7 @@ unit to that same identity.
 
    ```sh
    python tools/bench_check.py --port /dev/cu.usbmodem… --station bench-1 --flash \
-       --build-dir build/s3-manifest-init-zed-x20-hdc2080-layout3
+       --build-dir build/s3-manifest-init-zed-x20-hdc2080-idf6-layout3
    ```
 
 4. Flash the ordinary image and run the QA test. Keep this report with the unit:
@@ -382,7 +382,7 @@ unit to that same identity.
 
    ```sh
    python tools/bench_check.py --port /dev/cu.usbmodem… --station bench-1 --flash \
-       --build-dir build/s3-layout3 --expect zed-x20
+       --build-dir build/s3-idf6-layout3 --expect zed-x20
    ```
 
 5. Watch the panel during these boots. Every boot starts with the lamp chase
@@ -448,9 +448,9 @@ the QA test again:
 NVF_MANIFEST_INIT=neo NVF_MANIFEST_HDC=hdc2080 NVF_MANIFEST_BARO=bmp384 NVF_MANIFEST_CORRECT=1 \
     ./build-navfeeder-esp.sh
 python tools/bench_check.py --port /dev/cu.usbmodem… --station bench-1 --flash \
-    --build-dir build/s3-manifest-init-neo-hdc2080-bmp384-correct-layout3
+    --build-dir build/s3-manifest-init-neo-hdc2080-bmp384-correct-idf6-layout3
 python tools/bench_check.py --port /dev/cu.usbmodem… --station bench-1 --flash \
-    --build-dir build/s3-layout3 --expect neo --barometer bmp384
+    --build-dir build/s3-idf6-layout3 --expect neo --barometer bmp384
 ```
 
 It is `NVF_MANIFEST_FACTORY_CORRECT`, a second manufacturing-only permission. The

@@ -166,11 +166,11 @@ Go decoder and fixtures); say so in the README.
 5. `esp32/README.md`: replace "the expander is in the manifest, and its inputs are not
    yet read" with the behaviour above; add the rail-off hook requirement and the
    telemetry note. `docs/HARDWARE-OBSERVER.md`: one sentence in the X20 paragraph.
-6. Build: with `IDF_PATH` naming an ESP-IDF 5.5.4 checkout (and `IDF_TOOLS_PATH` and
+6. Build: with `IDF_PATH` naming an ESP-IDF 6.0.3 checkout (and `IDF_TOOLS_PATH` and
    `IDF_PYTHON_ENV_PATH` where its tools and Python environment are installed; set
    `IDF_PYTHON_CHECK_CONSTRAINTS=no` if the environment's constraint check rejects it),
    source `$IDF_PATH/export.sh`, then
-   `idf.py -B build/s3-layout3 -D SDKCONFIG=build/s3-layout3/sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3' -D IDF_TARGET=esp32s3 build`.
+   `idf.py -B build/s3-idf6-layout3 -D SDKCONFIG=build/s3-idf6-layout3/sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3' -D IDF_TARGET=esp32s3 build`.
    `make -C esp32 host-test` must pass.
 
 ## 9. Host test cases (minimum)

@@ -41,10 +41,10 @@ static int identity_read(void *ctx, uint8_t address, uint16_t reg, uint8_t addre
         if (!dev) return NVF_ID_IO_ERROR;
         uint8_t pointer[2] = {(uint8_t)(reg >> 8), (uint8_t)reg};
         esp_err_t err = i2c_master_transmit_receive(dev, pointer + (address_bytes == 1), address_bytes, out, n, 100);
-        // ESP-IDF 5.5 returns ESP_ERR_INVALID_STATE for a NACK and a bus timeout alike;
-        // a second probe tells them apart (hardware_manifest_classify_read).
+        // The IDF 6 master reports a refused data byte as INVALID_RESPONSE.
+        // Reprobe the shared ID address before accepting a missing strap.
         transfer = err == ESP_OK ? HARDWARE_MANIFEST_I2C_OK :
-                   err == ESP_ERR_INVALID_STATE ? HARDWARE_MANIFEST_I2C_TRANSFER_FAILED : HARDWARE_MANIFEST_I2C_FAULT;
+                   err == ESP_ERR_INVALID_RESPONSE ? HARDWARE_MANIFEST_I2C_TRANSFER_FAILED : HARDWARE_MANIFEST_I2C_FAULT;
         if (transfer == HARDWARE_MANIFEST_I2C_TRANSFER_FAILED)
             reprobe = probe_result(i2c_master_probe(s_i2c_bus, address, 100));
     }

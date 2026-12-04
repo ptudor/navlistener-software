@@ -14,6 +14,7 @@
 // a fault and the field stays unsealed, so another free block can still be tried. The §4
 // security bit for the key is reported only once all of 4, 5 and 6 hold.
 
+#include "mbedtls/bignum.h" // DS needs R-squared modulo N in its native limb format.
 #include "mcu_identity.h"
 
 #include <stdio.h>
@@ -33,12 +34,10 @@
 #include "esp_random.h"
 #include "esp_secure_boot.h"
 #include "esp_wifi.h"
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/entropy.h"
+#include "psa/crypto.h"
+#include "mbedtls/asn1.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/platform_util.h"
-#include "mbedtls/rsa.h"
-#include "mbedtls/sha256.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "journal.h"
@@ -77,7 +76,11 @@ static uint8_t faulted;                     // key blocks recorded as burned and
 static char verdict_trust[16], verdict_error[24];
 static uint32_t journaled_verdict = UINT32_MAX;
 
-static bool sha256(const void *data, size_t size, uint8_t out[32]) { return mbedtls_sha256(data, size, out, 0) == 0; }
+static bool sha256(const void *data, size_t size, uint8_t out[32])
+{
+    size_t written;
+    return psa_hash_compute(PSA_ALG_SHA_256, data, size, out, 32, &written) == PSA_SUCCESS;
+}
 
 // --- eFuse state -------------------------------------------------------------------------
 
@@ -150,16 +153,35 @@ static esp_err_t ds_sign(const esp_ds_data_t *data, int block, const uint8_t dig
     return err;
 }
 
-static bool public_key_ok(mbedtls_pk_context *pk, const uint8_t *der, size_t len)
+static bool sequence(uint8_t **p, const uint8_t *end)
 {
-    if (mbedtls_pk_parse_public_key(pk, der, len) != 0 || mbedtls_pk_get_type(pk) != MBEDTLS_PK_RSA) return false;
-    mbedtls_rsa_context *rsa = mbedtls_pk_rsa(*pk);
-    mbedtls_mpi e;
-    mbedtls_mpi_init(&e);
-    bool ok = mbedtls_rsa_get_len(rsa) == NVF_MCU_KEY_BYTES && mbedtls_pk_get_bitlen(pk) == NVF_MCU_KEY_BITS &&
-              mbedtls_rsa_export(rsa, NULL, NULL, NULL, NULL, &e) == 0 && mbedtls_mpi_cmp_int(&e, 65537) == 0;
-    mbedtls_mpi_free(&e);
-    return ok;
+    size_t length;
+    return mbedtls_asn1_get_tag(p, end, &length, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) == 0 &&
+           length == (size_t)(end - *p);
+}
+
+static bool import_verifier(const uint8_t *der, size_t len, psa_key_id_t *id)
+{
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    uint8_t raw[NVF_MCU_KEY_BYTES + 16];
+    size_t size, modulus_len;
+    bool ok = mbedtls_pk_parse_public_key(&pk, der, len) == 0 &&
+              mbedtls_pk_get_key_type(&pk) == PSA_KEY_TYPE_RSA_PUBLIC_KEY &&
+              mbedtls_pk_get_bitlen(&pk) == NVF_MCU_KEY_BITS &&
+              mbedtls_pk_write_pubkey_psa(&pk, raw, sizeof raw, &size) == 0;
+    mbedtls_pk_free(&pk);
+    if (!ok) return false;
+    uint8_t *p = raw, *end = raw + size;
+    if (!sequence(&p, end) || mbedtls_asn1_get_tag(&p, end, &modulus_len, MBEDTLS_ASN1_INTEGER)) return false;
+    p += modulus_len;
+    int exponent;
+    if (mbedtls_asn1_get_int(&p, end, &exponent) || exponent != 65537 || p != end) return false;
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attr, PSA_KEY_TYPE_RSA_PUBLIC_KEY);
+    psa_set_key_algorithm(&attr, PSA_ALG_RSA_PSS(PSA_ALG_SHA_256));
+    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_HASH);
+    return psa_import_key(&attr, raw, size, id) == PSA_SUCCESS;
 }
 
 // self_test proves the stored ciphertext, the burned eFuse key and the public key belong
@@ -170,17 +192,15 @@ static esp_err_t self_test(const esp_ds_data_t *data, int block, const uint8_t *
     static const char message[] = "navlistener microcontroller key self-test";
     uint8_t digest[32], *signature = malloc(NVF_MCU_KEY_BYTES);
     if (!signature) return ESP_ERR_NO_MEM;
-    mbedtls_pk_context pk;
-    mbedtls_pk_init(&pk);
+    psa_key_id_t verifier = 0;
     esp_err_t err = ESP_FAIL;
-    if (sha256(message, sizeof message - 1, digest) && public_key_ok(&pk, der, der_len) &&
+    if (sha256(message, sizeof message - 1, digest) && import_verifier(der, der_len, &verifier) &&
         (err = ds_sign(data, block, digest, signature)) == ESP_OK) {
-        mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
-        mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, MBEDTLS_MD_SHA256);
-        err = mbedtls_rsa_rsassa_pss_verify_ext(rsa, MBEDTLS_MD_SHA256, sizeof digest, digest,
-                                                MBEDTLS_MD_SHA256, NVF_MCU_PSS_SALT, signature) == 0 ? ESP_OK : ESP_ERR_INVALID_CRC;
+        // PSA_ALG_RSA_PSS requires a hash-length salt (32 bytes for SHA-256).
+        err = psa_verify_hash(verifier, PSA_ALG_RSA_PSS(PSA_ALG_SHA_256), digest, sizeof digest,
+                              signature, NVF_MCU_KEY_BYTES) == PSA_SUCCESS ? ESP_OK : ESP_ERR_INVALID_CRC;
     }
-    mbedtls_pk_free(&pk);
+    if (verifier) psa_destroy_key(verifier);
     free(signature);
     return err;
 }
@@ -397,43 +417,59 @@ static void entropy_end(bool enabled) { if (enabled) bootloader_random_disable()
 // before it returns, and on a fault the HMAC key is too.
 static const char *generate_key(esp_ds_data_t *data, uint8_t *der, size_t *der_len, uint8_t hmac_key[32])
 {
-    static const unsigned char personalization[] = "navlistener microcontroller key";
     const char *fault = NULL;
-    uint8_t iv[ESP_DS_IV_LEN], buffer[NVF_MCU_KEY_DER_MAX];
+    uint8_t iv[ESP_DS_IV_LEN];
     esp_ds_p_data_t *params = heap_caps_calloc(1, sizeof *params, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    mbedtls_entropy_context entropy; mbedtls_ctr_drbg_context drbg; mbedtls_pk_context pk;
+    const size_t capacity = PSA_KEY_EXPORT_RSA_KEY_PAIR_MAX_SIZE(NVF_MCU_KEY_BITS);
+    uint8_t *private_der = heap_caps_malloc(capacity, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attr, PSA_KEY_TYPE_RSA_KEY_PAIR);
+    psa_set_key_bits(&attr, NVF_MCU_KEY_BITS);
+    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_EXPORT | PSA_KEY_USAGE_SIGN_HASH);
+    psa_set_key_algorithm(&attr, PSA_ALG_RSA_PSS(PSA_ALG_SHA_256));
+    psa_key_id_t id = 0;
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
     mbedtls_mpi n, d, r;
-    mbedtls_entropy_init(&entropy); mbedtls_ctr_drbg_init(&drbg); mbedtls_pk_init(&pk);
     mbedtls_mpi_init(&n); mbedtls_mpi_init(&d); mbedtls_mpi_init(&r);
-    if (!params) { fault = "out of internal memory"; goto done; }
-    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, personalization, sizeof personalization - 1) != 0 ||
-        mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA)) != 0) { fault = "random generator setup failed"; goto done; }
-    ESP_LOGI(TAG, "generating a %d-bit RSA key; this takes from tens of seconds to a few minutes", NVF_MCU_KEY_BITS);
-    mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
-    if (mbedtls_rsa_gen_key(rsa, mbedtls_ctr_drbg_random, &drbg, NVF_MCU_KEY_BITS, 65537) != 0 ||
-        mbedtls_rsa_check_privkey(rsa) != 0 || mbedtls_rsa_get_len(rsa) != NVF_MCU_KEY_BYTES) { fault = "RSA key generation failed"; goto done; }
-    int written = mbedtls_pk_write_pubkey_der(&pk, buffer, sizeof buffer);
+    if (!params || !private_der) { fault = "out of internal memory"; goto done; }
+    ESP_LOGI(TAG, "generating a %d-bit RSA key", NVF_MCU_KEY_BITS);
+    size_t length;
+    if (psa_generate_key(&attr, &id) != PSA_SUCCESS ||
+        psa_export_key(id, private_der, capacity, &length) != PSA_SUCCESS ||
+        mbedtls_pk_copy_public_from_psa(id, &pk) != 0) { fault = "RSA key generation failed"; goto done; }
+    int written = mbedtls_pk_write_pubkey_der(&pk, der, NVF_MCU_KEY_DER_MAX);
     if (written <= 0) { fault = "public key encoding failed"; goto done; }
-    memcpy(der, buffer + sizeof buffer - written, (size_t)written); *der_len = (size_t)written; // written at the end of the buffer
-    // Peripheral operands: Y = d, M = n, Rb = 2^(2*bits) mod n, M' = -n^-1 mod 2^32, all as
-    // little-endian words, zero-extended to the peripheral's maximum width.
-    if (mbedtls_rsa_export(rsa, &n, NULL, NULL, &d, NULL) != 0 || mbedtls_mpi_lset(&r, 1) != 0 ||
-        mbedtls_mpi_shift_l(&r, 2 * NVF_MCU_KEY_BITS) != 0 || mbedtls_mpi_mod_mpi(&r, &r, &n) != 0 ||
-        mbedtls_mpi_write_binary_le(&d, (unsigned char *)params->Y, NVF_MCU_KEY_BYTES) != 0 ||
-        mbedtls_mpi_write_binary_le(&n, (unsigned char *)params->M, NVF_MCU_KEY_BYTES) != 0 ||
-        mbedtls_mpi_write_binary_le(&r, (unsigned char *)params->Rb, NVF_MCU_KEY_BYTES) != 0) { fault = "peripheral operand derivation failed"; goto done; }
+    *der_len = (size_t)written;
+    memmove(der, der + NVF_MCU_KEY_DER_MAX - written, *der_len);
+    // PSA exports a PKCS#1 RSAPrivateKey. The chip consumes d, n and R^2 mod n
+    // in little-endian words. Its unused high words stay zero.
+    uint8_t *p = private_der, *end = private_der + length;
+    int version, exponent;
+    if (!sequence(&p, end) || mbedtls_asn1_get_int(&p, end, &version) || version != 0 ||
+        mbedtls_asn1_get_mpi(&p, end, &n) || mbedtls_mpi_bitlen(&n) != NVF_MCU_KEY_BITS ||
+        mbedtls_asn1_get_int(&p, end, &exponent) || exponent != 65537 ||
+        mbedtls_asn1_get_mpi(&p, end, &d) || mbedtls_mpi_lset(&r, 1) ||
+        mbedtls_mpi_shift_l(&r, 2 * NVF_MCU_KEY_BITS) || mbedtls_mpi_mod_mpi(&r, &r, &n) ||
+        mbedtls_mpi_write_binary_le(&d, (uint8_t *)params->Y, NVF_MCU_KEY_BYTES) ||
+        mbedtls_mpi_write_binary_le(&n, (uint8_t *)params->M, NVF_MCU_KEY_BYTES) ||
+        mbedtls_mpi_write_binary_le(&r, (uint8_t *)params->Rb, NVF_MCU_KEY_BYTES)) {
+        fault = "peripheral operand derivation failed"; goto done;
+    }
     uint32_t inverse = params->M[0]; // Newton's iteration doubles the correct low bits: 3, 6, 12, 24, 48
     for (int i = 0; i < 5; i++) inverse *= 2 - params->M[0] * inverse;
     params->M_prime = 0u - inverse;
     params->length = ESP_DS_RSA_3072;
-    if (mbedtls_ctr_drbg_random(&drbg, hmac_key, 32) != 0 || mbedtls_ctr_drbg_random(&drbg, iv, sizeof iv) != 0) { fault = "random generator failed"; goto done; }
+    if (psa_generate_random(hmac_key, 32) != PSA_SUCCESS || psa_generate_random(iv, sizeof iv) != PSA_SUCCESS) { fault = "random generator failed"; goto done; }
     if (esp_ds_encrypt_params(data, iv, params, hmac_key) != ESP_OK || data->rsa_length != ESP_DS_RSA_3072) { fault = "parameter encryption failed"; goto done; }
 done:
     if (fault) mbedtls_platform_zeroize(hmac_key, 32);
-    mbedtls_platform_zeroize(iv, sizeof iv); mbedtls_platform_zeroize(buffer, sizeof buffer);
+    mbedtls_platform_zeroize(iv, sizeof iv);
+    if (private_der) { mbedtls_platform_zeroize(private_der, capacity); heap_caps_free(private_der); }
+    if (id) psa_destroy_key(id);
     if (params) { mbedtls_platform_zeroize(params, sizeof *params); heap_caps_free(params); }
     mbedtls_mpi_free(&n); mbedtls_mpi_free(&d); mbedtls_mpi_free(&r);
-    mbedtls_pk_free(&pk); mbedtls_ctr_drbg_free(&drbg); mbedtls_entropy_free(&entropy);
+    mbedtls_pk_free(&pk);
     return fault;
 }
 

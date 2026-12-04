@@ -1,5 +1,5 @@
 {
-  "esp_idf_tag": "v5.5.4",
-  "esp_idf_revision": "735507283d5b2f9fb363a1901172dbd9e847945d",
+  "esp_idf_tag": "v6.0.3",
+  "esp_idf_revision": "76f5dedd9950a3012fee8fb7d5586df21fc67802",
   "target": "esp32s3"
 }

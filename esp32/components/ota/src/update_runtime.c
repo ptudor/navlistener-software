@@ -29,7 +29,7 @@
 #include "esp32s3/rom/secure_boot.h"
 #include "esp32s3/rom/rsa_pss.h"
 #include "mbedtls/pk.h"
-#include "mbedtls/sha256.h"
+#include "psa/crypto.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "spool.h"
@@ -160,22 +160,40 @@ bool nvf_update_postpone(void) {
     bool ok=now>=1704067200 && save_notice(next);
     nvf_update_release();return ok;
 }
-static bool sha256(const void *data,size_t length,uint8_t hash[32]) {return mbedtls_sha256(data,length,hash,0)==0;}
-static bool public_key(const char *pem) {
-    mbedtls_pk_context key;mbedtls_pk_init(&key);
-    bool ok=mbedtls_pk_parse_public_key(&key,(const uint8_t*)pem,strlen(pem)+1)==0 &&
-        mbedtls_pk_can_do(&key,MBEDTLS_PK_ECDSA) && mbedtls_pk_get_bitlen(&key)==256 &&
-        mbedtls_pk_ec(key)->MBEDTLS_PRIVATE(grp).id==MBEDTLS_ECP_DP_SECP256R1;
-    mbedtls_pk_free(&key);return ok;
+static bool sha256(const void *data, size_t size, uint8_t out[32])
+{
+    size_t written;
+    return psa_hash_compute(PSA_ALG_SHA_256, data, size, out, 32, &written) == PSA_SUCCESS;
 }
-static bool verify(const char *pem,const uint8_t *sig,size_t n,const void *data,size_t length) {
-    uint8_t hash[32];mbedtls_pk_context key;mbedtls_pk_init(&key);
-    bool ok=sha256(data,length,hash) && mbedtls_pk_parse_public_key(&key,(const uint8_t*)pem,strlen(pem)+1)==0 &&
-        mbedtls_pk_can_do(&key,MBEDTLS_PK_ECDSA) && mbedtls_pk_get_bitlen(&key)==256 &&
-        mbedtls_pk_ec(key)->MBEDTLS_PRIVATE(grp).id==MBEDTLS_ECP_DP_SECP256R1 &&
-        mbedtls_pk_verify(&key,MBEDTLS_MD_SHA256,hash,sizeof hash,sig,n)==0;
-    mbedtls_pk_free(&key);return ok;
+
+static bool parse_p256(mbedtls_pk_context *key, const char *pem)
+{
+    return mbedtls_pk_parse_public_key(key, (const uint8_t *)pem, strlen(pem) + 1) == 0 &&
+           mbedtls_pk_get_key_type(key) == PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1) &&
+           mbedtls_pk_get_bitlen(key) == 256;
 }
+
+static bool public_key(const char *pem)
+{
+    mbedtls_pk_context key;
+    mbedtls_pk_init(&key);
+    bool ok = parse_p256(&key, pem);
+    mbedtls_pk_free(&key);
+    return ok;
+}
+
+static bool verify(const char *pem, const uint8_t *sig, size_t n, const void *data, size_t length)
+{
+    uint8_t hash[32];
+    mbedtls_pk_context key;
+    mbedtls_pk_init(&key);
+    bool ok = parse_p256(&key, pem) &&
+              sha256(data, length, hash) &&
+              mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, hash, sizeof hash, sig, n) == 0;
+    mbedtls_pk_free(&key);
+    return ok;
+}
+
 static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t *length) {
     (void)context;
     char url[384];if(snprintf(url,sizeof url,REPO_URL "%s",checked_host,nvf_update_catalog_path(hooks.device.profile),path)>=(int)sizeof url)return UP_META_INVALID;
@@ -288,16 +306,17 @@ static bool progress(size_t received,size_t total,void *context) {
     vTaskDelay(1);return !is_cancelled();
 }
 static bool partition_hash(const esp_partition_t *slot,size_t length,uint8_t out[32]) {
-    uint8_t buffer[1024];mbedtls_sha256_context hash;mbedtls_sha256_init(&hash);
-    bool ok=mbedtls_sha256_starts(&hash,0)==0;
+    uint8_t buffer[1024];psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
+    size_t written;
+    bool ok=psa_hash_setup(&hash, PSA_ALG_SHA_256)==0;
     for(size_t offset=0;ok && offset<length;offset+=sizeof buffer) {
         size_t n=length-offset<sizeof buffer?length-offset:sizeof buffer;
-        ok=esp_partition_read(slot,offset,buffer,n)==ESP_OK && mbedtls_sha256_update(&hash,buffer,n)==0;
+        ok=esp_partition_read(slot,offset,buffer,n)==ESP_OK && psa_hash_update(&hash,buffer,n)==0;
         if(is_cancelled())ok=false;
         vTaskDelay(1);
     }
-    if(ok)ok=mbedtls_sha256_finish(&hash,out)==0;
-    mbedtls_sha256_free(&hash);return ok;
+    if(ok)ok=psa_hash_finish(&hash, out, 32, &written)==0;
+    psa_hash_abort(&hash);return ok;
 }
 static unsigned stored_artifact_error(const esp_partition_t *slot,const nvf_update_release_t *release) {
     if(!slot)return UP_STORAGE;

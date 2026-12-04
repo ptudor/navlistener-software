@@ -8,8 +8,8 @@ cd "$esp_dir"
 # NVF_BOARD selects the image, as in build-navfeeder-esp.sh (default universal).
 board=${NVF_BOARD:-universal}
 case "$board" in
-    universal) board_defaults=; default_dir=build/s3-layout3 ;;
-    neo|zed-x20|max|mosaic-p3) board_defaults=";sdkconfig.defaults.$board"; default_dir="build/s3-$board-layout3" ;;
+    universal) board_defaults=; default_dir=build/s3-idf6-layout3 ;;
+    neo|zed-x20|max|mosaic-p3) board_defaults=";sdkconfig.defaults.$board"; default_dir="build/s3-$board-idf6-layout3" ;;
     *) echo "NVF_BOARD must be universal, neo, zed-x20, max or mosaic-p3" >&2; exit 2 ;;
 esac
 # This target builds only the ordinary images. The manifest-initialization image is
@@ -36,7 +36,7 @@ if [[ -z ${PORT:-} ]]; then
     exit 2
 fi
 if [[ -z ${IDF_PATH:-} || ! -f $IDF_PATH/export.sh ]]; then
-    echo "first-boot-flash: set IDF_PATH to an ESP-IDF 5.5.x checkout" >&2
+    echo "first-boot-flash: set IDF_PATH to an ESP-IDF 6.0.3 checkout" >&2
     exit 2
 fi
 

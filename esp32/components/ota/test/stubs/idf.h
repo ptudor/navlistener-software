@@ -36,7 +36,7 @@ typedef struct {
     const char *url; int (*crt_bundle_attach)(void *);
     int transport_type, tls_version; bool disable_auto_redirect; int timeout_ms, buffer_size;
 } esp_http_client_config_t;
-typedef struct { uint32_t value; } mbedtls_sha256_context;
+typedef struct { uint32_t value; } psa_hash_operation_t;
 const esp_partition_t *esp_ota_get_running_partition(void);
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *);
 const esp_partition_t *esp_ota_get_boot_partition(void);
@@ -59,10 +59,11 @@ esp_err_t esp_http_client_close(esp_http_client_handle_t);
 void esp_http_client_cleanup(esp_http_client_handle_t);
 int64_t esp_timer_get_time(void);
 void vTaskDelay(int);
-void mbedtls_sha256_init(mbedtls_sha256_context *);
-int mbedtls_sha256_starts(mbedtls_sha256_context *,int);
-int mbedtls_sha256_update(mbedtls_sha256_context *,const uint8_t *,size_t);
-int mbedtls_sha256_finish(mbedtls_sha256_context *,uint8_t *);
-void mbedtls_sha256_free(mbedtls_sha256_context *);
+#define PSA_HASH_OPERATION_INIT {0}
+#define PSA_ALG_SHA_256 1
+int psa_hash_setup(psa_hash_operation_t *,int);
+int psa_hash_update(psa_hash_operation_t *,const uint8_t *,size_t);
+int psa_hash_finish(psa_hash_operation_t *,uint8_t *,size_t,size_t *);
+int psa_hash_abort(psa_hash_operation_t *);
 void spool_stats(uint64_t *,uint64_t *,size_t *);
 uint64_t spool_acked(void);

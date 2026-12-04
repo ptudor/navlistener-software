@@ -35,12 +35,9 @@ hardware_manifest_action_t hardware_manifest_decide(
     hardware_manifest_observation_t observation,
     hardware_manifest_known_eui_t known_eui);
 
-// One board-identity read as the ESP-IDF 5.5 I2C master driver reports it: an
-// address probe, the write-then-read transfer, and, only after a failed
-// transfer, a second probe of the same address. The driver returns the same
-// error for a byte the device refused (NACK) and for a bus timeout, so a
-// device that still acknowledges its address has refused the transfer, and
-// one that does not has met a bus failure.
+// A shared Manufacturer ID address can acknowledge a probe and refuse the
+// following strap selection. Reprobe after a transfer failure to distinguish
+// that case from a device that has stopped responding.
 typedef enum {
     HARDWARE_MANIFEST_I2C_OK = 0,
     HARDWARE_MANIFEST_I2C_NOT_FOUND,       // the address was not acknowledged

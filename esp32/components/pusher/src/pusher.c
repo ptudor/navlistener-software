@@ -29,6 +29,13 @@
 #include "gnf1.h"
 #include "spool.h"
 
+// Hybrid TLS left less than 1 KiB on the collector stack during client authentication.
+#if CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768
+#define PUSHER_STACK_BYTES 10240
+#else
+#define PUSHER_STACK_BYTES 8192
+#endif
+
 static const char *TAG = "pusher";
 
 #define DRAIN_BATCH   64
@@ -331,9 +338,13 @@ static const tls_keep_alive_cfg_t s_keep_alive_cfg = {
 static esp_tls_t *connect_collector(const char *host, const char *verify, unsigned selected, unsigned *choices)
 {
     esp_tls_cfg_t tls_cfg = {
-.tls_version = ESP_TLS_VER_TLS_1_2, // pin (regression fix / collector floor)
+#if CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768
+        .tls_version = ESP_TLS_VER_TLS_1_3,
+#else
+        .tls_version = ESP_TLS_VER_TLS_1_2,
+#endif
         .timeout_ms = 10000,
-.keep_alive_cfg = (tls_keep_alive_cfg_t *)&s_keep_alive_cfg, // regression fix
+        .keep_alive_cfg = (tls_keep_alive_cfg_t *)&s_keep_alive_cfg, // regression fix
         .common_name = verify,
     };
     if (s_cfg.ca_pem) {
@@ -738,7 +749,7 @@ bool pusher_start(const pusher_cfg_t *cfg)
         pusher_cfg_free();
         return false;
     }
-    if (xTaskCreate(pusher_task, "pusher", 8192, NULL, 6, NULL) != pdPASS) {
+    if (xTaskCreate(pusher_task, "pusher", PUSHER_STACK_BYTES, NULL, 6, NULL) != pdPASS) {
         // regression fix follow-up: a failed task create must not leak the owned copies or
         // leave s_cfg half-populated for a later retry to double-free.
         ESP_LOGE(TAG, "pusher_start: task create failed; pusher not started");

@@ -4,16 +4,16 @@ set -e
 # Usage: [NVF_BOARD=universal|neo|zed-x20|max|mosaic-p3] ./build-navfeeder-esp.sh [flash]
 #        NVF_MANIFEST_INIT=neo|zed-x20|zed-x20-b|max|mosaic-p3 NVF_MANIFEST_HDC=hdc2080|hdc2022 \
 #            [NVF_MANIFEST_BARO=bmp388|bmp384] [NVF_MANIFEST_CORRECT=1] ./build-navfeeder-esp.sh [flash]
-# NVF_BOARD selects the universal image (the default, in build/s3-layout3) or a
+# NVF_BOARD selects the universal image (the default, in build/s3-idf6-layout3) or a
 # single-board test build, each in its own build directory.
 # NVF_MANIFEST_INIT builds the manufacturing image of the pre-enrollment sequence
 # (docs/COMMISSIONING.md): the universal image with NVF_MANIFEST_FACTORY_INIT, which
 # writes a blank, never-seen manifest EEPROM with that board revision's list and
-# the batch's humidity sensor, in build/s3-manifest-init-<board>-<hdc>-layout3. A NEO
+# the batch's humidity sensor, in build/s3-manifest-init-<board>-<hdc>-idf6-layout3. A NEO
 # batch names its barometer too (NVF_MANIFEST_BARO, required for neo and refused for
-# the other boards), in build/s3-manifest-init-neo-<hdc>-<baro>-layout3.
+# the other boards), in build/s3-manifest-init-neo-<hdc>-<baro>-idf6-layout3.
 # NVF_MANIFEST_CORRECT=1 adds NVF_MANIFEST_FACTORY_CORRECT, for boards initialized with
-# the wrong batch setting, in a directory of its own (...-correct-layout3).
+# the wrong batch setting, in a directory of its own (...-correct-idf6-layout3).
 # S3_BUILD_DIR selects a separate generated configuration; existing values survive.
 case "${1:-}" in
     ""|flash) ;;
@@ -25,8 +25,8 @@ if [ "${1:-}" = flash ] && [ -z "${PORT:-}" ]; then
 fi
 board=${NVF_BOARD:-universal}
 case "$board" in
-    universal) board_defaults=; default_dir=build/s3-layout3 ;;
-    neo|zed-x20|max|mosaic-p3) board_defaults=";sdkconfig.defaults.$board"; default_dir="build/s3-$board-layout3" ;;
+    universal) board_defaults=; default_dir=build/s3-idf6-layout3 ;;
+    neo|zed-x20|max|mosaic-p3) board_defaults=";sdkconfig.defaults.$board"; default_dir="build/s3-$board-idf6-layout3" ;;
     *) echo "NVF_BOARD must be universal, neo, zed-x20, max or mosaic-p3" >&2; exit 2 ;;
 esac
 init=${NVF_MANIFEST_INIT:-}
@@ -65,12 +65,12 @@ if [ -n "$init" ]; then
         1) init_correct=-correct ;;
         *) echo "NVF_MANIFEST_CORRECT is 1 or unset" >&2; exit 2 ;;
     esac
-    default_dir="build/s3-manifest-init-$init-$NVF_MANIFEST_HDC${NVF_MANIFEST_BARO:+-$NVF_MANIFEST_BARO}$init_correct-layout3"
+    default_dir="build/s3-manifest-init-$init-$NVF_MANIFEST_HDC${NVF_MANIFEST_BARO:+-$NVF_MANIFEST_BARO}$init_correct-idf6-layout3"
 elif [ -n "${NVF_MANIFEST_HDC:-}${NVF_MANIFEST_BARO:-}${NVF_MANIFEST_CORRECT:-}" ]; then
     echo "NVF_MANIFEST_HDC, NVF_MANIFEST_BARO and NVF_MANIFEST_CORRECT apply only with NVF_MANIFEST_INIT" >&2
     exit 2
 fi
-IDF="${IDF_PATH:?Set IDF_PATH to your ESP-IDF 5.5.x checkout}"
+IDF="${IDF_PATH:?Set IDF_PATH to your ESP-IDF 6.0.3 checkout}"
 if [ ! -f "$IDF/export.sh" ]; then
     echo "ESP-IDF not found at $IDF; install ESP-IDF and set IDF_PATH" >&2
     exit 1

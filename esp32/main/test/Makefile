@@ -23,7 +23,7 @@ build/reception_runtime_test: reception_runtime_test.c ../reception_runtime.c ..
 build/power_history_test: power_history_test.c ../power_history.c ../power_history.h ../../../common/reception_power.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) $< ../power_history.c -lm -o $@
-build/w5500_spi_test: w5500_spi_test.c ../w5500_spi.c ../w5500_spi.h stubs/esp_eth_mac_spi.h stubs/soc/soc_caps.h $(wildcard ../../components/motion/test/mocks/freertos/*.h) ../../components/motion/test/mocks/esp_err.h
+build/w5500_spi_test: w5500_spi_test.c ../w5500_spi.c ../w5500_spi.h stubs/esp_eth_mac_w5500.h stubs/soc/soc_caps.h $(wildcard ../../components/motion/test/mocks/freertos/*.h) ../../components/motion/test/mocks/esp_err.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I.. -I../../components/motion/test/mocks -Istubs $< ../w5500_spi.c -o $@
 # Both gcc and clang write build/reception_runtime.su beside the object.

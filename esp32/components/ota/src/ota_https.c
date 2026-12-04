@@ -52,7 +52,12 @@ esp_err_t nvf_ota_https_open(nvf_ota_https_t *connection, const char *url, int b
         unsigned choice = (preferred_credential + attempt) % 4;
         esp_http_client_config_t cfg = {
             .url = url, .transport_type = HTTP_TRANSPORT_OVER_SSL,
-            .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2, .disable_auto_redirect = true,
+#if CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768
+            .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_3,
+#else
+            .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2,
+#endif
+            .disable_auto_redirect = true,
             .timeout_ms = 10000, .buffer_size = buffer_size,
             .event_handler = response_event, .user_data = connection,
         };

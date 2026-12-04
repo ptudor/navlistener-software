@@ -21,13 +21,16 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # The collector floor is TLS 1.2; we pin the ceiling to 1.2 as well to match the
 # fleet and avoid TLS 1.3 post-handshake complexity on a constrained node.
 CONFIG_MBEDTLS_SSL_PROTO_TLS1_2=y
-# TLS 1.3 stays available in mbedTLS but the pusher requests 1.2 max at the esp-tls layer.
+# The optional esp-pqc evaluation enables TLS 1.3 for the collector and OTA clients.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_HARDWARE_AES=y
 CONFIG_MBEDTLS_HARDWARE_SHA=y
 # Commissioning evidence: the session proof signs keying material exported from the TLS
 # session (RFC 5705), so a proof cannot be replayed on or relayed to another connection.
 CONFIG_MBEDTLS_SSL_KEYING_MATERIAL_EXPORT=y
+CONFIG_MBEDTLS_SECURE_ELEMENT_DRIVER_ENABLED=y
+CONFIG_MBEDTLS_X509_CREATE_C=y
+CONFIG_MBEDTLS_X509_CSR_WRITE_C=y
 
 # --- NVS (config store) ------------------------------------------------------
 CONFIG_NVS_ENCRYPTION=n

@@ -623,7 +623,7 @@ Locked observers use all three controls.
 
 The factory bootloader establishes these protections during commissioning. The
 common field application detects them on the running ESP32. The locked factory
-profile is pinned to ESP-IDF 5.5.4 and enables the following options.
+profile is pinned to ESP-IDF 6.0.3 and enables the following options.
 
 ```text
 CONFIG_SECURE_BOOT=y
@@ -699,10 +699,10 @@ recovery tests as a new production unit.
 
 Official ESP-IDF references:
 
-- [Secure Boot v2](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/security/secure-boot-v2.html)
-- [Flash encryption](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/security/flash-encryption.html)
-- [NVS encryption](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/api-reference/storage/nvs_encryption.html)
-- [OTA rollback](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/api-reference/system/ota.html)
+- [Secure Boot v2](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/security/secure-boot-v2.html)
+- [Flash encryption](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/security/flash-encryption.html)
+- [NVS encryption](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/storage/nvs_encryption.html)
+- [OTA rollback](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/system/ota.html)
 
 ## Recovery model
 

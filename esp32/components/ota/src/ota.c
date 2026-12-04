@@ -27,7 +27,6 @@
 #include "setup_ap.h"
 #include "lwip/sockets.h"
 #include "mbedtls/md.h"
-#include "mbedtls/sha256.h"
 #include "nvs.h"
 #include "spool.h"
 #include "journal.h"

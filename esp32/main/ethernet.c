@@ -7,6 +7,7 @@
 #include "driver/spi_master.h"
 #include "esp_check.h"
 #include "esp_eth.h"
+#include "esp_eth_phy_w5500.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"

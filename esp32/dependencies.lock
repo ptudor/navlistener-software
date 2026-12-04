@@ -18,12 +18,12 @@ dependencies:
     - esp32h2
     version: e701756bf22fdf4f5fb441e23362ca8d63ccf8bc
   esphome/libsodium:
-    component_hash: 860ef0c4c58b57e5c83f9396cbfb9b664cea8c457fc1baf447518079a3da4207
+    component_hash: 39bee6f58d2d7fb8f2d30e04133afe60d0b642792196d36cde3a6dd07738fb08
     dependencies: []
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 1.10021.11
+    version: 1.10021.12
   esphome/wireguard:
     component_hash: dc76a4b613ca3ceb0eddeb5b011d5a8bcdde021c07f58259b0133417e5002a9c
     dependencies:
@@ -35,13 +35,58 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 0.4.6
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
+  espressif/json_generator:
+    component_hash: 7433f3e206d8ed81dc8335b77710a5186f36c9e8c8b5375b277d6f2b9b430496
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 2.1.0
+  espressif/network_provisioning:
+    component_hash: ac8dc8e10dd26b0307697049f6358caa1d17696db2e23903512098b7ad86f848
+    dependencies:
+    - name: espressif/json_generator
+      registry_url: https://components.espressif.com
+      require: private
+      version: ^2.0.0
+    - name: idf
+      require: private
+      version: '>=5.1'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.4.0
+  espressif/w5500:
+    component_hash: e6e47022a1f509d1d1197652a554aea84a8cd4d99161061e187ecf4b78a7f6ca
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=6.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.0.1
   idf:
     source:
       type: idf
-    version: 5.5.4
+    version: 6.0.3
 direct_dependencies:
 - esp_hardware_discovery
 - esphome/wireguard
-manifest_hash: 36e6ec7b4357f3ba84892801118ad5002698f4f6cd0543e4fd9b7b0c25c20978
+- espressif/cjson
+- espressif/network_provisioning
+- espressif/w5500
+- idf
+manifest_hash: 3229735ff6cb1cb982d860c1b1f5fcdb428609eac121cfbb780ceeb31330b928
 target: esp32s3
-version: 2.0.0
+version: 3.0.0

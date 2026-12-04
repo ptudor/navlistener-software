@@ -282,7 +282,7 @@ root marked for another catalog. Publication uploads
 immutable files, checks identical bytes through both hostnames, and publishes
 timestamp last.
 
-Activate the pinned ESP-IDF v5.5.4 environment and set these make variables:
+Activate the pinned ESP-IDF v6.0.3 environment and set these make variables:
 
 ```sh
 export RELEASE_CONFIG=/secure/navlisten/release.json

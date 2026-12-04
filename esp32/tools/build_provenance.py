@@ -32,7 +32,18 @@ def record(root, build_dir='build'):
     # hashing it would attribute the wrong component to that image.
     if app.stat().st_mtime < description_path.stat().st_mtime:
         raise ValueError('firmware predates the current CMake configuration; rebuild before recording provenance')
-    lock_path = root / 'dependencies.lock'
+    # esp-pqc overrides the selected mbedtls component. IDF names a local
+    # component after its checkout directory, which can be renamed.
+    components = project['build_component_info']
+    tls = components.get('mbedtls')
+    pqc = None
+    if tls:
+        tls_dir = Path(tls['dir']).resolve()
+        owner = tls_dir.parent.parent
+        if tls_dir == owner / 'components/mbedtls' and any(
+                Path(item['dir']).resolve() == owner for item in components.values() if item.get('dir')):
+            pqc = owner
+    lock_path = build / 'pqc-dependencies.lock' if pqc else root / 'dependencies.lock'
     lock = yaml.safe_load(lock_path.read_text())
     pin = yaml.safe_load((root / 'main/idf_component.yml').read_text())['dependencies']['esp_hardware_discovery']
     dependency = lock['dependencies'].get('esp_hardware_discovery', {})
@@ -88,6 +99,13 @@ def record(root, build_dir='build'):
         },
         'firmware_sha256': hashlib.sha256(app.read_bytes()).hexdigest(),
     }
+    if pqc:
+        changes = git(pqc, 'status', '--porcelain', '--untracked-files=normal')
+        result['esp_pqc'] = {
+            'revision': git(pqc, 'rev-parse', 'HEAD'),
+            'dirty': None if changes is None else bool(changes),
+            'submodules': git(pqc, 'submodule', 'status', '--recursive'),
+        }
     destination.write_text(json.dumps(result, indent=2) + '\n')
     print('Firmware provenance:', destination)
     return result

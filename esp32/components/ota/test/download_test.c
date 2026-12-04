@@ -97,13 +97,12 @@ bool esp_http_client_is_complete_data_received(esp_http_client_handle_t h) { (vo
 void esp_http_client_cleanup(esp_http_client_handle_t h) { (void)h; }
 int64_t esp_timer_get_time(void) { return fake_time; }
 void vTaskDelay(int n) { (void)n; }
-void mbedtls_sha256_init(mbedtls_sha256_context *c) { c->value = 0; }
-int mbedtls_sha256_starts(mbedtls_sha256_context *c,int n) { (void)n; c->value = 0; return 0; }
-int mbedtls_sha256_update(mbedtls_sha256_context *c,const uint8_t *p,size_t n)
+int psa_hash_setup(psa_hash_operation_t *c,int n) { (void)n; c->value = 0; return 0; }
+int psa_hash_update(psa_hash_operation_t *c,const uint8_t *p,size_t n)
 { for (size_t i=0;i<n;i++) c->value = c->value * 33 + p[i]; return 0; }
-int mbedtls_sha256_finish(mbedtls_sha256_context *c,uint8_t *out)
-{ for (unsigned i=0;i<32;i++) out[i] = c->value >> ((i%4)*8); return 0; }
-void mbedtls_sha256_free(mbedtls_sha256_context *c) { (void)c; }
+int psa_hash_finish(psa_hash_operation_t *c,uint8_t *out,size_t capacity,size_t *length)
+{ assert(capacity >= 32); *length = 32; for (unsigned i=0;i<32;i++) out[i] = c->value >> ((i%4)*8); return 0; }
+int psa_hash_abort(psa_hash_operation_t *c) { (void)c; return 0; }
 void spool_stats(uint64_t *n,uint64_t *d,size_t *c) { (void)d;(void)c; *n = 42; }
 uint64_t spool_acked(void) { return 42; }
 static nvf_ota_request_t request;
@@ -126,8 +125,9 @@ static void reset(void)
 }
 static void rehash(void)
 {
-    mbedtls_sha256_context sha; mbedtls_sha256_init(&sha);
-    mbedtls_sha256_update(&sha,image,sizeof image); mbedtls_sha256_finish(&sha,request.hash);
+    psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
+    size_t length;
+    psa_hash_update(&sha,image,sizeof image); psa_hash_finish(&sha,request.hash,sizeof request.hash,&length);
 }
 int main(void)
 {

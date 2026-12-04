@@ -1,5 +1,5 @@
 # navfeeder-esp — the navlistener ESP32 edge feeder (top-level ESP-IDF project).
-# Native ESP-IDF v5.5.4 (no Arduino-as-component). Build with build-navfeeder-esp.sh.
+# Native ESP-IDF v6.0.3 (no Arduino-as-component). Build with build-navfeeder-esp.sh.
 cmake_minimum_required(VERSION 3.16)
 
 if(DEFINED IDF_TARGET AND NOT IDF_TARGET STREQUAL "esp32s3")
@@ -58,8 +58,20 @@ if(DEFINED ENV{ESP_HARDWARE_DISCOVERY_PATH})
     list(APPEND EXTRA_COMPONENT_DIRS "$ENV{ESP_HARDWARE_DISCOVERY_PATH}")
 endif()
 
+set(NVF_ESP_PQC_PATH "" CACHE PATH "esp-pqc checkout for the hybrid TLS evaluation")
+if(NVF_ESP_PQC_PATH)
+    list(APPEND EXTRA_COMPONENT_DIRS "${NVF_ESP_PQC_PATH}")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+if(NVF_ESP_PQC_PATH)
+    idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_BINARY_DIR}/pqc-dependencies.lock")
+endif()
 project(navfeeder-esp)
+if(NVF_ESP_PQC_PATH AND NOT (CONFIG_MBEDTLS_USE_BUNDLED_PQC AND
+   CONFIG_MBEDTLS_SSL_PROTO_TLS1_3 AND CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768 AND
+   CONFIG_SPIRAM_USE_MALLOC))
+    message(FATAL_ERROR "The esp-pqc evaluation requires sdkconfig.defaults.pqc and a fresh build directory")
+endif()
 if(CONFIG_BT_ENABLED AND NOT CONFIG_NVF_BLE_PROVISIONING)
     message(FATAL_ERROR "Bluetooth is enabled without NVF_BLE_PROVISIONING: this sdkconfig predates the S3 image turning Bluetooth off, and an image built from it resets in a loop during setup. Use a fresh build directory with build-navfeeder-esp.sh.")
 endif()

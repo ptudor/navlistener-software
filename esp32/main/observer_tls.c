@@ -6,15 +6,14 @@
 #include "board.h"
 #include "esp_crt_bundle.h"
 #include "esp_partition.h"
-#include "esp_random.h"
-#include "mbedtls/asn1write.h"
+#include "esp_log.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/oid.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/x509_csr.h"
 #include "nvs.h"
-#include "pk_wrap.h"
+#include "psa_crypto_driver_secure_element.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,66 +25,72 @@
 #define RECORD_CAP (HEADER + 2 * CERT_CAP)
 
 typedef struct {
-    mbedtls_pk_info_t methods; // first member: recovered from pk_info by the sign callback
+    psa_key_id_t id;
     mbedtls_pk_context key;
     bool signed_digest;
 } slot_key_t;
 
-static int slot_sign(mbedtls_pk_context *pk, mbedtls_md_type_t md, const unsigned char *hash,
-                     size_t length, unsigned char *sig, size_t cap, size_t *written,
-                     int (*rng)(void *, unsigned char *, size_t), void *rng_ctx)
+// PSA calls the registered driver synchronously on the task performing the
+// handshake or CSR. A concurrent OTA signature cannot prove a collector session.
+static _Thread_local slot_key_t *signing_key;
+static pthread_once_t register_once = PTHREAD_ONCE_INIT;
+static psa_status_t registration_status = PSA_ERROR_BAD_STATE;
+
+static psa_status_t slot_sign(uint8_t slot, const uint8_t *hash, size_t length,
+                              uint8_t *sig, size_t capacity, size_t *written)
 {
-    (void)rng; (void)rng_ctx;
-    uint8_t raw[64];
-    // P-256 ECDSA uses the leftmost 256 bits of wider SHA-2 digests.
-    if (!((md == MBEDTLS_MD_SHA256 && length == 32) || (md == MBEDTLS_MD_SHA384 && length == 48) ||
-          (md == MBEDTLS_MD_SHA512 && length == 64)) || !observer_tls_sign_digest(hash, raw))
-        return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
-    unsigned char *end = sig + cap, *p = end;
-    mbedtls_mpi integer;
-    mbedtls_mpi_init(&integer);
-    int rc = 0;
-    for (int offset = 32; offset >= 0 && rc >= 0; offset -= 32) {
-        rc = mbedtls_mpi_read_binary(&integer, raw + offset, 32);
-        if (!rc) rc = mbedtls_asn1_write_mpi(&p, sig, &integer);
-    }
-    mbedtls_mpi_free(&integer);
-    if (rc >= 0) rc = mbedtls_asn1_write_len(&p, sig, (size_t)(end - p));
-    if (rc >= 0) rc = mbedtls_asn1_write_tag(&p, sig, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
-    if (rc < 0) return rc;
-    *written = (size_t)(end - p);
-    memmove(sig, p, *written);
-    ((slot_key_t *)pk->MBEDTLS_PRIVATE(pk_info))->signed_digest = true;
-    return 0;
+    if (slot != 0 || !signing_key || length != 32) return PSA_ERROR_INVALID_ARGUMENT;
+    if (capacity < 64) return PSA_ERROR_BUFFER_TOO_SMALL;
+    if (!observer_tls_sign_digest(hash, sig)) return PSA_ERROR_HARDWARE_FAILURE;
+    *written = 64;
+    signing_key->signed_digest = true;
+    ESP_LOGD("observer_tls", "ATECC slot 0 signed SHA-256");
+    return PSA_SUCCESS;
+}
+
+static psa_status_t slot_public(uint8_t slot, uint8_t *point, size_t capacity, size_t *written)
+{
+    if (slot != 0) return PSA_ERROR_INVALID_ARGUMENT;
+    if (capacity < 64) return PSA_ERROR_BUFFER_TOO_SMALL;
+    if (!observer_tls_public_key(point)) return PSA_ERROR_HARDWARE_FAILURE;
+    *written = 64;
+    return PSA_SUCCESS;
+}
+
+static void register_slot_driver(void)
+{
+    const secure_element_callbacks_t callbacks = {
+        .sign = slot_sign,
+        .export_pubkey = slot_public,
+        .algorithm = PSA_ALG_ECDSA(PSA_ALG_SHA_256),
+        .key_type = PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1),
+        .key_bits = 256,
+    };
+    registration_status = secure_element_register_callbacks(&callbacks);
 }
 
 static bool slot_key(slot_key_t *s)
 {
-    uint8_t point[65] = {4};
-    if (!observer_tls_public_key(point + 1)) return false;
-    int rc = mbedtls_pk_setup(&s->key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-    if (rc) return false;
-    mbedtls_ecp_keypair *ec = mbedtls_pk_ec(s->key);
-    rc = mbedtls_ecp_group_load(&ec->MBEDTLS_PRIVATE(grp), MBEDTLS_ECP_DP_SECP256R1);
-    if (!rc) rc = mbedtls_ecp_point_read_binary(&ec->MBEDTLS_PRIVATE(grp), &ec->MBEDTLS_PRIVATE(Q), point, sizeof point);
-    if (!rc) rc = mbedtls_ecp_check_pubkey(&ec->MBEDTLS_PRIVATE(grp), &ec->MBEDTLS_PRIVATE(Q));
-    if (rc) return false;
-    // ESP-IDF 5.5 / Mbed TLS 3.6 PK dispatch. Keep the standard public-point
-    // methods, including cleanup, and supply only the hardware signature.
-    s->methods = *s->key.MBEDTLS_PRIVATE(pk_info);
-    s->methods.sign_func = slot_sign;
-#if defined(MBEDTLS_ECP_RESTARTABLE)
-    s->methods.sign_rs_func = NULL;
-#endif
-    s->key.MBEDTLS_PRIVATE(pk_info) = &s->methods;
-    return true;
+    pthread_once(&register_once, register_slot_driver);
+    if (registration_status != PSA_SUCCESS) return false;
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_lifetime(&attr, PSA_KEY_LIFETIME_SECURE_ELEMENT_VOLATILE);
+    psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&attr, 256);
+    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH);
+    psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    const secure_element_opaque_key_t ref = {.slot_id = 0};
+    return psa_import_key(&attr, (const uint8_t *)&ref, sizeof ref, &s->id) == PSA_SUCCESS &&
+           mbedtls_pk_wrap_psa(&s->key, s->id) == 0;
 }
 
-static int fill_random(void *ignored, unsigned char *out, size_t length)
+static void release_slot(slot_key_t *s)
 {
-    (void)ignored;
-    esp_fill_random(out, length);
-    return 0;
+    if (signing_key == s) signing_key = NULL;
+    mbedtls_pk_free(&s->key);
+    if (s->id) psa_destroy_key(s->id);
+    s->id = 0;
+    s->signed_digest = false;
 }
 
 bool observer_tls_csr(const char *station, char *pem, size_t capacity)
@@ -104,12 +109,15 @@ bool observer_tls_csr(const char *station, char *pem, size_t capacity)
     if (ok) {
         mbedtls_x509write_csr_set_key(&csr, &s.key);
         mbedtls_x509write_csr_set_md_alg(&csr, MBEDTLS_MD_SHA256);
+        slot_key_t *previous = signing_key;
+        signing_key = &s;
         ok = !mbedtls_x509write_csr_set_subject_name(&csr, subject) &&
              !mbedtls_x509write_csr_set_subject_alternative_name(&csr, &san) &&
-             !mbedtls_x509write_csr_pem(&csr, (unsigned char *)pem, capacity, fill_random, NULL) && s.signed_digest;
+             !mbedtls_x509write_csr_pem(&csr, (unsigned char *)pem, capacity) && s.signed_digest;
+        signing_key = previous;
     }
     mbedtls_x509write_csr_free(&csr);
-    mbedtls_pk_free(&s.key);
+    release_slot(&s);
     return ok;
 }
 
@@ -117,16 +125,14 @@ static bool checked_leaf(mbedtls_x509_crt *crt, const unsigned char *der, size_t
                          const char *station, const slot_key_t *s)
 {
     if (mbedtls_x509_crt_parse_der(crt, der, length) || crt->raw.len != length ||
-        crt->MBEDTLS_PRIVATE(ca_istrue) || !mbedtls_pk_can_do(&crt->pk, MBEDTLS_PK_ECDSA)) return false;
+        mbedtls_x509_crt_get_ca_istrue(crt)) return false;
     const mbedtls_x509_sequence *san = &crt->subject_alt_names, *eku = &crt->ext_key_usage;
-    mbedtls_ecp_keypair *ec = mbedtls_pk_ec(crt->pk);
     return crt->MBEDTLS_PRIVATE(key_usage) == MBEDTLS_X509_KU_DIGITAL_SIGNATURE &&
            !eku->next && eku->buf.len == MBEDTLS_OID_SIZE(MBEDTLS_OID_CLIENT_AUTH) &&
            !memcmp(eku->buf.p, MBEDTLS_OID_CLIENT_AUTH, eku->buf.len) &&
            !san->next && san->buf.tag == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_X509_SAN_DNS_NAME) &&
            san->buf.len == strlen(station) && !memcmp(san->buf.p, station, san->buf.len) &&
-           ec->MBEDTLS_PRIVATE(grp).id == MBEDTLS_ECP_DP_SECP256R1 &&
-           !mbedtls_ecp_point_cmp(&ec->MBEDTLS_PRIVATE(Q), &mbedtls_pk_ec(s->key)->MBEDTLS_PRIVATE(Q));
+           mbedtls_pk_check_pair(&crt->pk, &s->key) == 0;
 }
 
 static size_t cert_length(const unsigned char *record, unsigned i)
@@ -268,7 +274,7 @@ static bool store_certificates(const char *station, char *certificates, bool tri
     }
     mbedtls_x509_crt_free(&certs[0]);
     mbedtls_x509_crt_free(&certs[1]);
-    mbedtls_pk_free(&key.key);
+    release_slot(&key);
     free(record);
     return ok;
 }
@@ -299,16 +305,31 @@ static void release_identity(tls_identity_t *identity)
 {
     mbedtls_x509_crt_free(&identity->cert);
     mbedtls_x509_crt_free(&identity->server_ca);
-    mbedtls_pk_free(&identity->key.key);
-    identity->key.signed_digest = identity->attached = identity->trial = false;
+    release_slot(&identity->key);
+    identity->attached = identity->trial = false;
 }
 
 static esp_err_t attach_identity(mbedtls_ssl_config *conf, tls_identity_t *identity)
 {
     mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+#if !CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768
+    // Mbed TLS 1.2 signs CertificateVerify with the negotiated suite's PRF hash.
+    // The IDF P-256 secure-element driver accepts a 32-byte digest. Advertise
+    // SHA-256 suites for either server certificate type when attaching slot 0.
+    static const int suites[] = {
+        MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        0,
+    };
+    mbedtls_ssl_conf_ciphersuites(conf, suites);
+#endif
     if (identity->server_ca.raw.p) mbedtls_ssl_conf_ca_chain(conf, &identity->server_ca, NULL);
     else if (esp_crt_bundle_attach(conf) != ESP_OK) return ESP_FAIL;
     identity->attached = !mbedtls_ssl_conf_own_cert(conf, &identity->cert, &identity->key.key);
+    identity->key.signed_digest = false;
+    signing_key = identity->attached ? &identity->key : NULL;
     return identity->attached ? ESP_OK : ESP_FAIL;
 }
 

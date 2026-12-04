@@ -336,9 +336,9 @@ static esp_err_t portal_start(void)
     // the body (the portal runs pre-provisioning, when RAM is otherwise idle). App
     // provisioning's Security 2 handshake runs on this task too.
     hcfg.stack_size = 12288;
-    // The form's three routes and app provisioning's eight endpoints (five standard, three
-    // custom), with one to spare.
-    hcfg.max_uri_handlers = 12;
+    // Two form routes, three OTA routes, five standard provisioning endpoints
+    // and up to three station endpoints share the SoftAP HTTP server.
+    hcfg.max_uri_handlers = 13;
     // A phone that leaves while the AP follows the station to another channel can strand
     // its sockets; reuse the oldest rather than refuse the next connection.
     hcfg.lru_purge_enable = true;

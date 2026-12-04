@@ -15,7 +15,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "mbedtls/sha256.h"
+#include "psa/crypto.h"
 #include "spool.h"
 
 // Download only an app image, with fixed Content-Length and no redirects.
@@ -86,7 +86,7 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
     deadlines_start(&deadlines);
     uint8_t *buffer = nvf_update_alloc(4096);
     esp_ota_handle_t handle = 0;
-    mbedtls_sha256_context sha; mbedtls_sha256_init(&sha);
+    psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
     esp_err_t err = buffer ? nvf_ota_https_open(&connection, url, 1024) : ESP_ERR_NO_MEM;
     esp_http_client_handle_t client = connection.client;
     if (err != ESP_OK) { *retry = buffer != NULL; goto done; }
@@ -116,13 +116,13 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
     int64_t erase_elapsed = esp_timer_get_time() - erase_started;
     deadlines.stall += erase_elapsed;
     deadlines.transfer += erase_elapsed;
-    if (mbedtls_sha256_starts(&sha, 0)) { err = ESP_FAIL; goto done; }
+    if (psa_hash_setup(&sha, PSA_ALG_SHA_256)) { err = ESP_FAIL; goto done; }
     int64_t received = 0;
     size_t n = prefix;
     for (;;) {
         if (!yield_to_collection(progress, context, received, length, &deadlines)) { err = ESP_ERR_INVALID_STATE; goto done; }
         if (deadlines_passed(&deadlines)) { *retry = true; err = ESP_ERR_TIMEOUT; goto done; }
-        if (mbedtls_sha256_update(&sha, buffer, n)) { err = ESP_FAIL; goto done; }
+        if (psa_hash_update(&sha, buffer, n)) { err = ESP_FAIL; goto done; }
         err = esp_ota_write(handle, buffer, n);
         if (err != ESP_OK) goto done;
         received += n;
@@ -134,10 +134,11 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
         n = got;
     }
     uint8_t digest[32];
+    size_t hash_length;
     if (!esp_http_client_is_complete_data_received(client)) {
         *retry = true; err = ESP_ERR_INVALID_RESPONSE; goto done;
     }
-    if (mbedtls_sha256_finish(&sha, digest) || memcmp(digest, request->hash, 32)) {
+    if (psa_hash_finish(&sha, digest, sizeof digest, &hash_length) || hash_length != sizeof digest || memcmp(digest, request->hash, 32)) {
         *retry = true; err = ESP_ERR_INVALID_CRC; goto done;
     }
     err = esp_ota_end(handle); handle = 0; // end frees its handle even on failure
@@ -152,7 +153,7 @@ static esp_err_t download_once(const nvf_ota_request_t *request, const char *url
 done:
     if (handle) esp_ota_abort(handle);
     nvf_ota_https_close(&connection);
-    mbedtls_sha256_free(&sha); free(buffer);
+    psa_hash_abort(&sha); free(buffer);
     return err;
 }
 
