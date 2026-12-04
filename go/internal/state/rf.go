@@ -80,6 +80,10 @@ const (
 	// Retune all three together, or state the divergence deliberately.
 	rfStaleAfter = 5 * time.Minute
 	cn0MinSats   = 5 // fewest tracked SVs before the C/N₀-vs-elevation gate is meaningful
+	// lockedQuality is the receiver quality indicator (u-blox scale) from which a
+	// satellite counts as locked: 4 is code locked and time synchronized, the
+	// integrity cn0_drop check's own gate.
+	lockedQuality = 4
 )
 
 // baselineRules are the operating points of the baseline learner that differ between
@@ -263,6 +267,32 @@ type rfStation struct {
 	// is then held; neighbour corroboration bounds the drop by the neighbour window
 	// from here.
 	cn0DropEvalAt time.Time
+
+	// Signal presence, for the antenna gate (StationRF.SignalsLost): when the latest
+	// satellite list arrived, how many of its satellites the receiver had locked, and
+	// whether any list has had cn0MinSats locked, which shows a station that had
+	// signals to lose. Kept in memory only: after a restart a station must be seen
+	// tracking again before a loss can be claimed.
+	satsAt     time.Time
+	satsLocked int
+	hadSignals bool
+}
+
+// lockedSatellites counts the satellites of one list that the receiver has locked: a
+// C/N₀ above zero at the receiver's lockedQuality, or, from a list that carries no
+// quality indicator, one the receiver used in its solution.
+func lockedSatellites(sats []ingest.SatCN0) int {
+	n := 0
+	for _, sat := range sats {
+		locked := sat.Used
+		if sat.Extended {
+			locked = sat.Quality >= lockedQuality
+		}
+		if locked && sat.Cn0 > 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // applyRF folds one RF-telemetry sample into the per-station RF state, updating the
@@ -326,6 +356,10 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 	}
 	if len(f.RF.Sats) > 0 || f.MsgType == ingest.TelemReceptionData {
 		s.recordStationReceptionLocked(f.Source, recv, f.RF.Sats)
+		st.satsAt, st.satsLocked = recv, lockedSatellites(f.RF.Sats)
+		if st.satsLocked >= cn0MinSats {
+			st.hadSignals = true
+		}
 	}
 	if len(f.RF.Sats) > 0 {
 		st.cn0Mean, st.cn0Resid, st.cn0NumSats = cn0ElevationResidual(f.RF.Sats)
@@ -588,6 +622,13 @@ type StationRF struct {
 	// as that departure. The jamming classifier takes it as corroboration
 	// (docs/DEFENSE-PNT.md §2); the station's assessment serves the check itself.
 	Cn0Drop bool `json:"-"`
+	// SignalsLost reports a C/N₀ collapse: a station that has had at least cn0MinSats
+	// satellites locked at once now has none, by a satellite list no older than
+	// rfStaleAfter. The receiver is alive and reporting, and nothing is arriving. The
+	// antenna classifier takes it as a fault of the antenna path when no interference
+	// signature stands beside it (docs/DEFENSE-PNT.md §4). A list that stops arriving
+	// stops speaking: the flag falls back to false rather than holding its last word.
+	SignalsLost bool `json:"-"`
 }
 
 // Cn0Stats is one constellation's elevation-fit result. The integrity
@@ -688,6 +729,7 @@ func (s *Store) FeedStationRF(now time.Time) map[string]StationRF {
 			entry.NumSats = st.cn0NumSats
 		}
 		entry.Cn0Drop = s.cn0DropCorroboration(st, now)
+		entry.SignalsLost = st.hadSignals && st.satsLocked == 0 && now.Sub(st.satsAt) <= rfStaleAfter
 		if st.departed(now) {
 			entry.Neighbours, entry.NeighbourCount = s.interferingNeighbours(id, now, candidates)
 		}

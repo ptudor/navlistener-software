@@ -121,8 +121,37 @@ func TestFrontEndGainRiseDegrades(t *testing.T) {
 	if e.Params["gain_rise_db"] != 12.0 || e.Params["gain_rise_front_end"] != "GPSL1/E1" || e.Params["gain_cut_db"] != 0.0 {
 		t.Fatalf("params = %+v", e.Params)
 	}
-	if want := "station p3 RF degraded (gain cut 0.0 dB, gain rise 12.0 dB on GPSL1/E1, cw=false, rx_jam=false, cn0_drop=false)"; e.Message != want {
+	// A rise is the one departure that says where to look, in words and as a mark.
+	if want := "station p3 RF degraded (gain cut 0.0 dB, gain rise 12.0 dB on GPSL1/E1, cw=false, rx_jam=false, cn0_drop=false)" +
+		"; less power is arriving: check the antenna, its amplifier and its cable"; e.Message != want {
 		t.Fatalf("message %q, want %q", e.Message, want)
+	}
+	if e.Params["antenna_path"] != true {
+		t.Fatalf("params = %+v", e.Params)
+	}
+}
+
+// TestFrontEndGainRiseClearIsPlain: the pointer to the antenna path rides only on the
+// event that reports the rise, and a rise short of the threshold beside a cut earns none.
+func TestFrontEndGainRiseClearIsPlain(t *testing.T) {
+	d := New(0)
+	confirm(d, quietP3, p3("p3", end(0, "GPSL1/E1", -12), end(5, "L5/E5a/B2a", -11)))
+	t1 := time.Unix(1_700_000_000, 0).Add(10 * time.Minute)
+	d.TickStations(t1, quietP3)
+	e, ok := find(d.TickStations(t1.Add(StationClearDwell), quietP3), "station_rf_degraded")
+	if !ok || e.NewValue != "ok" {
+		t.Fatalf("clear = %+v (ok=%v)", e, ok)
+	}
+	if _, has := e.Params["antenna_path"]; has || strings.Contains(e.Message, "check the antenna") {
+		t.Fatalf("the clear points at the antenna path: %+v", e)
+	}
+	evs := confirm(New(0), quietP3, p3("p3", end(0, "GPSL1/E1", 5), end(5, "L5/E5a/B2a", -2)))
+	e, ok = find(evs, "station_rf_degraded")
+	if !ok || e.NewValue != "degraded" {
+		t.Fatalf("station_rf_degraded = %+v (ok=%v)", e, ok)
+	}
+	if _, has := e.Params["antenna_path"]; has || strings.Contains(e.Message, "check the antenna") {
+		t.Fatalf("a 2 dB rise beside a cut points at the antenna path: %+v", e)
 	}
 }
 

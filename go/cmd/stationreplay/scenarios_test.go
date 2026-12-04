@@ -276,6 +276,25 @@ func TestScenarios(t *testing.T) {
 			},
 			want:      []string{"antenna_fault=fault"},
 			forbidden: []string{"spoofing_suspected"}},
+		{name: "antenna pulled on a board with no antenna supervisor", seconds: warm + 600, onset: warm,
+			// The supervisor reads unknown throughout. Every signal goes, and the AGC
+			// rises as the front end finds less power: no interference signature.
+			change: func(i int, e *epoch) {
+				e.ant = 1
+				e.agc = 5200
+				e.cn0 = func(int, int) int { return 0 }
+			},
+			want:      []string{"antenna_fault=fault"},
+			forbidden: []string{"jamming_detected", "spoofing_suspected"}},
+		{name: "jamming strong enough to take every signal", seconds: warm + 600, onset: warm,
+			// The same loss of every signal beside a collapsed AGC is interference:
+			// the antenna is not blamed.
+			change: func(i int, e *epoch) {
+				e.agc = 1500
+				e.cn0 = func(int, int) int { return 0 }
+			},
+			want:      []string{"jamming_detected=crit"},
+			forbidden: []string{"antenna_fault", "spoofing_suspected"}},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) { runScenario(t, sc) })

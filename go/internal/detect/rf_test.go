@@ -334,3 +334,115 @@ func TestRFNeighbourEventNamesBoundedNeighbours(t *testing.T) {
 		t.Fatalf("neighbour_count = %v, want 40", e.Params["neighbour_count"])
 	}
 }
+
+// lostSignals is a u-blox station whose receiver reports its bands and no satellite
+// locked, having had them: the C/N₀ collapse of the antenna gate.
+func lostSignals(id string, bands ...state.StationRFBand) map[string]state.StationRF {
+	return map[string]state.StationRF{id: {ID: id, Bands: bands, RFTrust: 1, SignalsLost: true}}
+}
+
+// TestRFAntennaFaultFromSignalLoss: a station that loses every signal with no interference
+// signature raises antenna_fault, whatever its supervisor reads, and says why; the fault
+// clears when the signals return.
+func TestRFAntennaFaultFromSignalLoss(t *testing.T) {
+	for _, supervisor := range []int{0, 1, 2} { // init, unknown (a board with no supervisor), ok
+		d := New(0)
+		t0 := time.Unix(1_700_000_000, 0)
+		quiet := station("s", band(0, 0, supervisor, 1))
+		lost := lostSignals("s", band(-900, 0, supervisor, 1)) // the AGC has risen: less power, not more
+		d.TickStations(t0, quiet)
+		if evs := d.TickStations(t0.Add(15*time.Second), lost); len(evs) != 0 {
+			t.Fatalf("supervisor %d: confirmed before the debounce: %+v", supervisor, evs)
+		}
+		evs := d.TickStations(t0.Add(15*time.Second+DebounceDuration), lost)
+		e, ok := find(evs, "antenna_fault")
+		if !ok || e.NewValue != "fault" || e.OldValue != "ok" || e.Severity != SevWarning {
+			t.Fatalf("supervisor %d: antenna_fault = %+v (ok=%v)", supervisor, e, ok)
+		}
+		if e.Params["cause"] != "signal_loss" {
+			t.Fatalf("supervisor %d: params = %+v", supervisor, e.Params)
+		}
+		if want := "station s antenna fault (no satellite locked and no interference signature: check the antenna, its cable and its view of the sky)"; e.Message != want {
+			t.Fatalf("message %q, want %q", e.Message, want)
+		}
+		if _, ok := find(evs, "jamming_detected"); ok {
+			t.Fatalf("supervisor %d: a signal loss was called jamming: %+v", supervisor, evs)
+		}
+		back := t0.Add(time.Hour)
+		d.TickStations(back, quiet)
+		e, ok = find(d.TickStations(back.Add(StationClearDwell), quiet), "antenna_fault")
+		if !ok || e.NewValue != "ok" || e.Severity != SevInfo || e.Message != "station s antenna ok" {
+			t.Fatalf("supervisor %d: clear = %+v (ok=%v)", supervisor, e, ok)
+		}
+		if _, has := e.Params["cause"]; has {
+			t.Fatalf("supervisor %d: a cause on the clear: %+v", supervisor, e.Params)
+		}
+	}
+}
+
+// TestRFSignalLossBesideInterferenceIsNotTheAntenna: signals lost while the front end
+// shows a gain cut, a CW tone or the receiver's own jam flag is interference, which the
+// jamming and degradation classifiers own; the antenna is not blamed.
+func TestRFSignalLossBesideInterferenceIsNotTheAntenna(t *testing.T) {
+	for name, b := range map[string]state.StationRFBand{
+		"AGC departure":       band(AGCDepartureThreshold, 0, 2, 1),
+		"AGC collapse":        band(AGCDepartureSevereThreshold, 0, 2, 1),
+		"CW tone":             band(0, CWSuppressThreshold, 2, 1),
+		"receiver jam flag":   band(0, 0, 2, 2),
+		"receiver jam severe": band(0, 0, 1, 3),
+	} {
+		d := New(0)
+		t0 := time.Unix(1_700_000_000, 0)
+		d.TickStations(t0, station("s", band(0, 0, 2, 1)))
+		lost := lostSignals("s", b)
+		d.TickStations(t0.Add(15*time.Second), lost)
+		evs := d.TickStations(t0.Add(15*time.Second+DebounceDuration), lost)
+		if e, ok := find(evs, "antenna_fault"); ok {
+			t.Fatalf("%s: the antenna was blamed: %+v", name, e)
+		}
+		_, jam := find(evs, "jamming_detected")
+		_, degraded := find(evs, "station_rf_degraded")
+		if !jam && !degraded {
+			t.Fatalf("%s: neither jamming nor a degradation was raised: %+v", name, evs)
+		}
+	}
+}
+
+// TestRFAntennaSupervisorNamesTheCause: the supervisor's word is the stronger evidence and
+// names the cause, with or without a signal loss beside it, and a short outranks an open.
+func TestRFAntennaSupervisorNamesTheCause(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		rf    map[string]state.StationRF
+		cause string
+		words string
+	}{
+		{"short", station("s", band(0, 0, 3, 1)), "short", "station s antenna fault (the receiver reports an antenna short)"},
+		{"open", station("s", band(0, 0, 4, 1)), "open", "station s antenna fault (the receiver reports an antenna open)"},
+		{"open with every signal lost", lostSignals("s", band(0, 0, 4, 1)), "open", "station s antenna fault (the receiver reports an antenna open)"},
+		{"short on one block, open on another", station("s", band(0, 0, 4, 1),
+			state.StationRFBand{Block: 1, AntStatus: 3, JamState: 1}), "short", "station s antenna fault (the receiver reports an antenna short)"},
+		{"a short beside a jam flag", lostSignals("s", band(0, 0, 3, 2)), "short", "station s antenna fault (the receiver reports an antenna short)"},
+	} {
+		d := New(0)
+		t0 := time.Unix(1_700_000_000, 0)
+		d.TickStations(t0, station("s", band(0, 0, 2, 1)))
+		d.TickStations(t0.Add(15*time.Second), c.rf)
+		e, ok := find(d.TickStations(t0.Add(15*time.Second+DebounceDuration), c.rf), "antenna_fault")
+		if !ok || e.NewValue != "fault" || e.Params["cause"] != c.cause || e.Message != c.words {
+			t.Fatalf("%s: antenna_fault = %+v (ok=%v)", c.name, e, ok)
+		}
+	}
+}
+
+// TestRFSignalLossWithoutBandsIsNotClassified: only a station whose receiver reports
+// MON-RF bands has an antenna machine; a satellite list alone raises nothing.
+func TestRFSignalLossWithoutBandsIsNotClassified(t *testing.T) {
+	d := New(0)
+	t0 := time.Unix(1_700_000_000, 0)
+	lost := lostSignals("s")
+	d.TickStations(t0, lost)
+	if evs := d.TickStations(t0.Add(time.Hour), lost); len(evs) != 0 {
+		t.Fatalf("a station with no bands was classified: %+v", evs)
+	}
+}

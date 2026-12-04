@@ -18,7 +18,8 @@ func (d *Detector) detectStationRF(id string, rf state.StationRF, now time.Time,
 	// antenna fault, and whether the receiver itself flags jamming.
 	var maxDep float64
 	haveDep := false
-	cwHigh, antFault, rxJam := false, false, false
+	cwHigh, rxJam := false, false
+	antCause := "" // what the receiver's antenna supervisor reports wrong, if anything
 	for _, b := range rf.Bands {
 		if b.AGCDeparture != nil {
 			haveDep = true
@@ -29,8 +30,13 @@ func (d *Detector) detectStationRF(id string, rf state.StationRF, now time.Time,
 		if b.CWSuppress >= CWSuppressThreshold {
 			cwHigh = true
 		}
-		if b.AntStatus == 3 || b.AntStatus == 4 { // short / open
-			antFault = true
+		switch b.AntStatus { // a short outranks an open on another block
+		case 3:
+			antCause = "short"
+		case 4:
+			if antCause == "" {
+				antCause = "open"
+			}
 		}
 		if b.JamState >= 2 { // receiver's own warning/critical jam flag
 			rxJam = true
@@ -93,19 +99,37 @@ func (d *Detector) detectStationRF(id string, rf state.StationRF, now time.Time,
 		})
 	}
 
-	// antenna_fault: the receiver's antenna status open/short (a C/N₀ collapse with no
-	// jamming signature is a future antenna gate — docs/DEFENSE-PNT.md §4). Only a
-	// MON-RF band carries that status; a front end's risen gain is a degradation, below.
+	// antenna_fault: the receiver's antenna supervisor reports a short or an open, or
+	// the station shows a C/N₀ collapse with no jamming signature (docs/DEFENSE-PNT.md
+	// §4): it had satellites locked and now has none, while its receiver keeps
+	// reporting and shows no gain cut, no CW spike and no jam flag. This pattern
+	// can occur with a lost antenna, a broken cable or a blocked sky. A supervisor
+	// report names the cause when both stand. Only a MON-RF band carries the
+	// status, so only such a station is classified; a front end's risen gain is a
+	// degradation, below.
+	if antCause == "" && rf.SignalsLost && !departed && !cwHigh && !rxJam {
+		antCause = "signal_loss"
+	}
 	antState, antSev := "ok", SevInfo
-	if antFault {
+	if antCause != "" {
 		antState, antSev = "fault", SevWarning
 	}
 	if len(rf.Bands) > 0 {
 		emit(id, "antenna", antState, func(old string) Event {
+			params := map[string]any{"station": id}
+			message := fmt.Sprintf("station %s antenna %s", id, antState)
+			switch antCause {
+			case "":
+			case "signal_loss":
+				params["cause"] = antCause
+				message += " (no satellite locked and no interference signature: check the antenna, its cable and its view of the sky)"
+			default:
+				params["cause"] = antCause
+				message += " (the receiver reports an antenna " + antCause + ")"
+			}
 			return Event{
 				Type: "antenna_fault", OldValue: old, NewValue: antState, Severity: antSev,
-				Message: fmt.Sprintf("station %s antenna %s", id, antState),
-				Params:  map[string]any{"station": id},
+				Message: message, Params: params,
 			}
 		})
 	}
@@ -132,6 +156,12 @@ func (d *Detector) detectStationRF(id string, rf state.StationRF, now time.Time,
 			params := map[string]any{"station": id, "agc_departure": maxDep, "cw": cwHigh, "rx_jam": rxJam, "cn0_drop": cn0Drop}
 			assessment := receiverRFContext(params, rf)
 			gain.addParams(params)
+			// A gain rise is the one departure that names where to look: said in words
+			// while it stands, and marked for a client that words its own.
+			if degraded && gain.rise >= GainDepartureThreshold {
+				params["antenna_path"] = true
+				assessment += "; less power is arriving: check the antenna, its amplifier and its cable"
+			}
 			return Event{
 				Type: "station_rf_degraded", OldValue: old, NewValue: boolState(degraded, "degraded", "ok"),
 				Severity: degradedSev,

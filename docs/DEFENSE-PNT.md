@@ -349,7 +349,7 @@ added to the vocabulary in `docs/INTEGRITY.md §5`:
 | `spoofing_suspected` | ≥2 independent physics domains (§3), or one with the receiver's spoofing flag, unassured at a station, debounced | 2; 0 on clear |
 | `station_assurance` | the station's fused integrity state changes among `assured`, `inconsistent` and `unassured` ([proposal](proposals/STATION-ASSURANCE.md) §4) | 2 unassured, 1 inconsistent, 0 assured |
 | `station_rf_degraded` | a single RF metric departs baseline, a Septentrio front end's gain rises by 4 dB or more, or a simultaneous C/N₀ drop with a quiet front end (fault-or-early-warning, not an attack claim) | 1; 0 on clear |
-| `antenna_fault` | MON-RF antenna status open/short, or C/N₀ collapse with no jamming signature. A Septentrio receiver reports no such status; its lost antenna is a gain rise, above | 1; 0 on clear |
+| `antenna_fault` | MON-RF antenna status open/short, or C/N₀ collapse with no jamming signature (below). A Septentrio receiver reports no such status; its lost antenna is a gain rise, above | 1; 0 on clear |
 
 **Current thresholds are implemented in `go/internal/integrity`** (`DefaultProfile`, with the
 station RF classifier names in `go/internal/detect/thresholds.go`). The RF state learns a
@@ -372,6 +372,22 @@ domains, every available check's state, measured values, thresholds, version and
 names of unavailable checks, the engine version and the configuration hash. Station RF machines
 confirm a recovery only after five minutes; the integrity checks hold their own recoveries, so
 their events clear after the ordinary debounce.
+
+**The antenna gate.** `antenna_fault` names its evidence in `cause`. `short` and `open` are the
+receiver's own antenna supervisor in MON-RF, where the board wires one. `signal_loss` is the
+C/N₀ collapse with no jamming signature: the station has had at least five satellites locked at
+once (quality indicator 4 or better, or used in the solution where the indicator is not
+reported) and its latest satellite list has none, while the receiver keeps reporting and its
+bands show no AGC departure above threshold, no CW spike and no jam flag. A disconnected
+antenna, a broken cable and a blocked sky can all produce that pattern. The event asks the
+operator to check the antenna path and sky view. It is claimed only of a
+station the collector has seen tracking since it started, so an antenna that was never
+connected is not a fault, and it stops speaking when satellite lists stop arriving for five
+minutes. It applies to stations that report MON-RF bands. A Septentrio station is not
+classified this way: its lost antenna shows as a gain rise, and a `station_rf_degraded` that
+includes one carries `antenna_path` and says to check the antenna, its amplifier and its cable.
+The gate has run against built inputs only (`go/cmd/stationreplay`); it has not yet been
+checked against a recorded disconnection.
 
 ---
 
