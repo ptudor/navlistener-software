@@ -61,10 +61,10 @@ esp_err_t nvf_ota_https_open(nvf_ota_https_t *connection, const char *url, int b
             .timeout_ms = 10000, .buffer_size = buffer_size,
             .event_handler = response_event, .user_data = connection,
         };
-        int count = nvf_ota_tls_prepare(choice, &cfg.crt_bundle_attach);
+        int count = nvf_ota_tls_prepare(choice, &cfg);
         if (count == 0 || count < -4 || count > 4) break;
         choices = (unsigned)(count < 0 ? -count : count);
-        if (count < 0 || !cfg.crt_bundle_attach) continue;
+        if (count < 0 || !cfg.client_key || !cfg.client_cert_der || !cfg.client_cert_len || !cfg.crt_bundle_attach) continue;
         connection->encoded = false;
         connection->client = esp_http_client_init(&cfg);
         if (!connection->client) { err = ESP_ERR_NO_MEM; break; }

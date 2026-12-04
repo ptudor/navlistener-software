@@ -20,6 +20,6 @@ void nvf_ota_https_close(nvf_ota_https_t *connection);
 
 // Board-provided ATECC credential. The magnitude of prepare's result gives
 // the number of choices. Only a positive result supplies a usable credential.
-int nvf_ota_tls_prepare(unsigned choice, esp_err_t (**attach)(void *));
+int nvf_ota_tls_prepare(unsigned choice, esp_http_client_config_t *cfg);
 bool nvf_ota_tls_proved(void);
 void nvf_ota_tls_release(void);

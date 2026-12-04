@@ -94,6 +94,11 @@ satellite's elevation, as one `NVF-RF-SIGNALS` line
    a single leaf. The install atomically replaces the previous set in
    `update_meta`. Slot 0 retains the private key. Install the enrollment token
    with the regular provisioning form and reconnect.
+
+   The collector and firmware HTTPS clients pass the selected leaf and an
+   opaque PSA slot-0 key reference to ESP-TLS. Each connection records its
+   own hardware signature. With hybrid TLS 1.3, X25519MLKEM768 establishes
+   the session secret and the station authenticates with ECDSA P-256.
 4. On a test collector, admit both leaves, then withdraw the preferred issuer
    from the test listener and reconnect the GPS. Confirm a new observation under
    the same enrollment and the other issuer and leaf fingerprint. Repeat with

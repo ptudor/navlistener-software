@@ -293,8 +293,9 @@ bool observer_tls_stage(const char *station, char *certificates)
 
 typedef struct {
     slot_key_t key;
-    mbedtls_x509_crt cert, server_ca;
-    bool attached, trial;
+    mbedtls_x509_crt cert;
+    esp_key_config_t client_key;
+    bool trial;
 } tls_identity_t;
 
 // The collector and OTA worker can handshake concurrently. Each owns its parsed
@@ -304,42 +305,33 @@ static tls_identity_t collector_identity, firmware_identity;
 static void release_identity(tls_identity_t *identity)
 {
     mbedtls_x509_crt_free(&identity->cert);
-    mbedtls_x509_crt_free(&identity->server_ca);
     release_slot(&identity->key);
-    identity->attached = identity->trial = false;
+    identity->trial = false;
 }
 
-static esp_err_t attach_identity(mbedtls_ssl_config *conf, tls_identity_t *identity)
-{
-    mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-    // Mbed TLS 1.2 signs CertificateVerify with the negotiated suite's PRF hash.
-    // The IDF P-256 secure-element driver accepts a 32-byte digest. Advertise
-    // SHA-256 suites for either server certificate type when attaching slot 0.
-    static const int suites[] = {
+// With TLS 1.2 the P-256 signer requires a suite with a SHA-256 PRF.
+// TLS 1.3 negotiates the certificate signature independently of the suite.
+static const int slot_suites[] = {
 #if CONFIG_MBEDTLS_SSL_PROTO_TLS1_3
-        MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
-        MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
-        MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
+    MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
+    MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
 #endif
-        MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-        MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-        MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-        0,
-    };
-    mbedtls_ssl_conf_ciphersuites(conf, suites);
-    if (identity->server_ca.raw.p) mbedtls_ssl_conf_ca_chain(conf, &identity->server_ca, NULL);
-    else if (esp_crt_bundle_attach(conf) != ESP_OK) return ESP_FAIL;
-    identity->attached = !mbedtls_ssl_conf_own_cert(conf, &identity->cert, &identity->key.key);
-    identity->key.signed_digest = false;
-    signing_key = identity->attached ? &identity->key : NULL;
-    return identity->attached ? ESP_OK : ESP_FAIL;
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    0,
+};
+
+static esp_err_t firmware_server_trust(void *conf)
+{
+    // esp_http_client exposes the bundle callback but no ciphersuite list.
+    mbedtls_ssl_conf_ciphersuites(conf, slot_suites);
+    return esp_crt_bundle_attach(conf);
 }
 
-static esp_err_t attach_collector(void *conf) { return attach_identity(conf, &collector_identity); }
-static esp_err_t attach_firmware(void *conf) { return attach_identity(conf, &firmware_identity); }
-
-static int prepare_identity(tls_identity_t *identity, const char *station, const char *ca, unsigned preferred)
+static int prepare_identity(tls_identity_t *identity, const char *station, unsigned preferred)
 {
     release_identity(identity);
     nvs_handle_t h;
@@ -363,8 +355,12 @@ static int prepare_identity(tls_identity_t *identity, const char *station, const
         int choices = previous ? 4 : (b ? 2 : 1);
         count = -choices;
         if (slot_key(&identity->key) &&
-            checked_leaf(&identity->cert, generation + HEADER + (alt ? a : 0), alt ? b : a, station, &identity->key) &&
-            (!ca || !mbedtls_x509_crt_parse(&identity->server_ca, (const unsigned char *)ca, strlen(ca) + 1))) {
+            checked_leaf(&identity->cert, generation + HEADER + (alt ? a : 0), alt ? b : a, station, &identity->key)) {
+            identity->client_key = (esp_key_config_t){
+                .source = ESP_KEY_SOURCE_PSA, .psa.key_id = identity->key.id,
+            };
+            identity->key.signed_digest = false;
+            signing_key = &identity->key;
             count = choices;
         }
     }
@@ -374,30 +370,37 @@ static int prepare_identity(tls_identity_t *identity, const char *station, const
 
 int observer_tls_prepare(const char *station, const char *ca, unsigned preferred, esp_tls_cfg_t *cfg)
 {
-    int count = prepare_identity(&collector_identity, station, ca, preferred);
+    int count = prepare_identity(&collector_identity, station, preferred);
     if (count > 0) {
-        cfg->cacert_buf = NULL;
-        cfg->cacert_bytes = 0;
-        cfg->crt_bundle_attach = attach_collector;
+        cfg->client_key = &collector_identity.client_key;
+        cfg->clientcert_buf = collector_identity.cert.raw.p;
+        cfg->clientcert_bytes = collector_identity.cert.raw.len;
+        cfg->ciphersuites_list = slot_suites;
+        if (!ca) cfg->crt_bundle_attach = esp_crt_bundle_attach;
     }
     return count;
 }
 
-bool observer_tls_proved(void) { return collector_identity.attached && collector_identity.key.signed_digest; }
+bool observer_tls_proved(void) { return collector_identity.key.signed_digest; }
 
-int nvf_ota_tls_prepare(unsigned choice, esp_err_t (**attach)(void *))
+int nvf_ota_tls_prepare(unsigned choice, esp_http_client_config_t *cfg)
 {
     observer_board_identity_t board = {0};
     observer_board_identity(&board);
     if (!board.board_valid || !board.atecc_valid) return 0;
     char station[NVF_BOARD_OBSERVER_SIZE];
     nvf_commission_observer_id(board.board_uid, station);
-    int count = prepare_identity(&firmware_identity, station, NULL, choice);
-    if (count > 0) *attach = attach_firmware;
+    int count = prepare_identity(&firmware_identity, station, choice);
+    if (count > 0) {
+        cfg->client_key = &firmware_identity.client_key;
+        cfg->client_cert_der = (const char *)firmware_identity.cert.raw.p;
+        cfg->client_cert_len = firmware_identity.cert.raw.len;
+        cfg->crt_bundle_attach = firmware_server_trust;
+    }
     return count;
 }
 
-bool nvf_ota_tls_proved(void) { return firmware_identity.attached && firmware_identity.key.signed_digest; }
+bool nvf_ota_tls_proved(void) { return firmware_identity.key.signed_digest; }
 void nvf_ota_tls_release(void) { release_identity(&firmware_identity); }
 
 // Called only after this exact leaf has authenticated and the collector accepted

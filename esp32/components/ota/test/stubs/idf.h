@@ -33,6 +33,7 @@ typedef void *esp_http_client_handle_t;
 typedef struct {int event_id;const char *header_key,*header_value;void *user_data; esp_http_client_handle_t client;} esp_http_client_event_t;
 typedef struct {
     esp_err_t (*event_handler)(esp_http_client_event_t *);void *user_data;
+    const void *client_key; const char *client_cert_der; size_t client_cert_len;
     const char *url; int (*crt_bundle_attach)(void *);
     int transport_type, tls_version; bool disable_auto_redirect; int timeout_ms, buffer_size;
 } esp_http_client_config_t;

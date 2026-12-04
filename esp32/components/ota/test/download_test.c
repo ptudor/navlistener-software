@@ -52,8 +52,18 @@ static bool refuse_all, header_timeout;
 static unsigned prepared_choice;
 static esp_http_client_config_t current_config;
 static int mock_attach(void *p) { (void)p; return ESP_OK; }
-int nvf_ota_tls_prepare(unsigned choice, esp_err_t (**attach)(void *))
-{ prepared_choice=choice; *attach=mock_attach; return credential_choices; }
+static const unsigned mock_key = 1;
+static const char mock_cert[] = "bench DER";
+static bool omit_key;
+int nvf_ota_tls_prepare(unsigned choice, esp_http_client_config_t *cfg)
+{
+    prepared_choice = choice;
+    cfg->crt_bundle_attach = mock_attach;
+    cfg->client_key = omit_key ? NULL : &mock_key;
+    cfg->client_cert_der = mock_cert;
+    cfg->client_cert_len = sizeof mock_cert;
+    return credential_choices;
+}
 bool nvf_ota_tls_proved(void) { return !missing_proof; }
 void nvf_ota_tls_release(void) {}
 esp_err_t nvf_update_get_mirror(char *host,size_t cap)
@@ -63,6 +73,7 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *c)
 {
     assert(c->disable_auto_redirect && c->transport_type == HTTP_TRANSPORT_OVER_SSL && c->crt_bundle_attach);
     assert(c->crt_bundle_attach==mock_attach && c->tls_version==ESP_HTTP_CLIENT_TLS_VER_TLS_1_2);
+    assert(c->client_key == &mock_key && c->client_cert_der == mock_cert && c->client_cert_len == sizeof mock_cert);
     current_config=*c;closed=0;attempts++; offset=0;
     if(encoded_response){esp_http_client_event_t e={HTTP_EVENT_ON_HEADER,"Content-Encoding","gzip",c->user_data,(void*)1};c->event_handler(&e);}
     if (primary_failure) assert(attempts<=2 && !strcmp(c->url,expected_urls[attempts-1]));
@@ -220,7 +231,9 @@ int main(void)
     configured_mirror="example.invalid";
     reset(); requests=0;credential_choices=0;
     assert(nvf_ota_download(&request)!=ESP_OK && !attempts && !requests && !begun);
-    reset(); credential_choices=1;missing_proof=1;
+    reset(); credential_choices=1;omit_key=true;
+    assert(nvf_ota_download(&request)!=ESP_OK && !attempts && !requests && !begun);
+    reset(); omit_key=false;missing_proof=1;
     assert(nvf_ota_download(&request)!=ESP_OK && !requests && !begun && !selected);
     reset(); missing_proof=0;strcpy(request.url,"https://example.invalid.attacker.invalid/image.bin");
     assert(nvf_ota_download(&request)!=ESP_OK && !attempts && !requests);
