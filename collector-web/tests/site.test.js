@@ -54,6 +54,18 @@ test('main navigation is Map, Satellites, Receivers', async () => {
   assert.match(app, /nav\.coverage_map[\s\S]*nav\.satellites[\s\S]*nav\.receivers/)
 })
 
+test('a receiver card states firmware, lock state and uptime on one line', async () => {
+  const app = await readFile(path.join(root, 'src/App.vue'), 'utf8')
+  assert.match(app, /clientStatus: \[\s*observer\.firmware_version &&[^\n]*\n\s*observer\.hardware_trust &&[^\n]*\n\s*isNumber\(observer\.uptime_s\) &&/)
+  assert.equal(app.match(/<p v-if="observer\.clientStatus\.length" class="receiver-note">/g)?.length, 1)
+  assert.doesNotMatch(app, /v-if="observer\.(hardware_trust|firmware_version)/)
+  for (const localeName of SUPPORTED_LOCALES) {
+    const locale = JSON.parse(await readFile(path.join(root, `src/i18n/locales/${localeName}.json`), 'utf8'))
+    assert.equal(locale.receiver.trust_locked, 'Locked')
+    assert.equal(locale.receiver.trust_unlocked, 'Unlocked')
+  }
+})
+
 test('receiver and statistical copy stays direct', async () => {
   for (const localeName of SUPPORTED_LOCALES) {
     const locale = JSON.parse(await readFile(path.join(root, `src/i18n/locales/${localeName}.json`), 'utf8'))

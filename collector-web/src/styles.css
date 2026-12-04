@@ -226,6 +226,7 @@ td { padding: 12px 20px; border-bottom: 1px solid var(--soft-line); vertical-ali
 .receiver-value { font: 20px/1.5 var(--mono); display: block; margin-top: 5px; }
 .receiver-stat { font-size: 11px; color: var(--muted); }
 .receiver-note { display: block; font-size: 11px; color: var(--muted); }
+.receiver-fact { white-space: nowrap; }
 .receiver-system { display: inline-block; font-size: 11px; margin: 6px 10px 0 0; }
 .receiver details { grid-column: 1 / -1; border-top: 1px solid var(--soft-line); padding-top: 12px; }
 summary { cursor: pointer; color: var(--accent); font-size: 12px; width: fit-content; }

@@ -33,6 +33,7 @@ const { t } = useI18n()
 const FEED_KEYS = ['global', 'svs', 'observers']
 const FEED_LABEL_KEYS = { global: 'status.overview', svs: 'status.satellites', observers: 'status.receivers' }
 const PAGE_SIZE = 12
+const TRUST_LABEL_KEYS = new Map([['trusted', 'receiver.trust_locked'], ['open', 'receiver.trust_unlocked'], ['test', 'receiver.trust_test']])
 
 const feeds = reactive(Object.fromEntries(
   FEED_KEYS.map((key) => [key, { data: null, error: false, time: 0, age: 0, received: 0 }]),
@@ -233,6 +234,12 @@ const observers = computed(() => (feeds.observers.data?.observers || [])
       ...observer,
       number,
       publicLabel: [observer.receiver_model, /^[A-Z]{2}$/.test(observer.country_code || '') && regionNames.value.of(observer.country_code)].filter(Boolean).join(' · '),
+      // Firmware, lock state and uptime share one line; each appears only when the feed carries it.
+      clientStatus: [
+        observer.firmware_version && t('receiver.firmware', { version: observer.firmware_version }),
+        observer.hardware_trust && t(TRUST_LABEL_KEYS.get(observer.hardware_trust) || 'receiver.trust_unverified'),
+        isNumber(observer.uptime_s) && t('receiver.uptime', { duration: duration(observer.uptime_s) }),
+      ].filter(Boolean),
       capabilities,
       lastSeen: times.length ? Math.max(...times) : null,
       firstSeen: firstSeen.length ? Math.min(...firstSeen) : null,
@@ -614,15 +621,8 @@ onBeforeUnmount(() => {
           <div class="receiver-identity">
             <h3>{{ t('receiver.name', { number: observer.number }) }}</h3>
             <p v-if="observer.publicLabel" class="receiver-model">{{ observer.publicLabel }}</p>
-            <p v-if="observer.hardware_trust" class="receiver-note">
-              <span v-if="observer.hardware_trust === 'trusted'"><span aria-hidden="true">●</span> {{ t('receiver.trust_locked') }}</span>
-              <span v-else-if="observer.hardware_trust === 'open'"><span aria-hidden="true">○</span> {{ t('receiver.trust_open') }}</span>
-              <span v-else>{{ t(observer.hardware_trust === 'test' ? 'receiver.trust_test' : 'receiver.trust_unverified') }}</span>
-            </p>
-            <p v-if="observer.firmware_version || isNumber(observer.uptime_s)" class="receiver-note">
-              <span v-if="observer.firmware_version">{{ t('receiver.firmware', { version: observer.firmware_version }) }}</span>
-              <span v-if="observer.firmware_version && isNumber(observer.uptime_s)"> · </span>
-              <span v-if="isNumber(observer.uptime_s)">{{ t('receiver.uptime', { duration: duration(observer.uptime_s) }) }}</span>
+            <p v-if="observer.clientStatus.length" class="receiver-note">
+              <template v-for="(part, index) in observer.clientStatus" :key="part"><span v-if="index"> · </span><span class="receiver-fact">{{ part }}</span></template>
             </p>
             <span class="status" :data-tone="observerStatus(observer).tone"><span class="dot" aria-hidden="true"></span><span>{{ observerStatus(observer).text }}</span></span>
           </div>

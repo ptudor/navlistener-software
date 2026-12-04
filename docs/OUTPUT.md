@@ -286,9 +286,9 @@ the observer booted, at its last report). The station metadata grant must be
 coarse or full. After eleven minutes without a fresh sample both fields expire.
 A new session clears the previous version until the new client reports it.
 `hardware_trust` is the collector's verification of the session's hardware
-evidence. The dashboard displays a filled circle for a verified locked ESP32
-and a hollow circle for a board commissioned as Open. Test or unverified
-sessions show their own text label.
+evidence. The dashboard shows it on one line between the firmware version and
+the uptime: Locked for a verified locked ESP32 and Unlocked for a board
+commissioned as Open. Test or unverified sessions show their own text label.
 
 An opted-in client that reports board status while its GNSS receiver is
 silent appears with its configured model, country and current client status.
