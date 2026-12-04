@@ -29,8 +29,8 @@ only. A whole-chip erase does remove it. The ciphertext is useless without the
 eFuse key of the chip that made it, so the factory keeps the copy that
 `commission report` prints and can give it back with `commission restore`.
 
-Commissioning an open board reads its identifiers and installs its record;
-nothing else changes. In an open build `keygen` and `seal` compile to refusals,
+Commissioning an open board reads its identifiers, installs its record and can
+set its DHCP hostname. In an open build `keygen` and `seal` compile to refusals,
 and the built `mcu_identity` component references no eFuse write function and no
 key generation (checked with `nm` on the open-profile build).
 
@@ -47,12 +47,20 @@ CSR reply also prints the PEM request on the following lines.
 | Command | Effect |
 |---|---|
 | `commission report` | print `NVF-COMMISSION-REPORT {json}` |
+| `commission serial [FACTORY-SERIAL]` | read or set the printed unit serial used for DHCP |
 | `commission csr` | sign a CSR for the live observer ID with the existing ATECC slot-0 key |
 | `commission credentials <leaf> [<alternate>]` | store one or two base64 DER client certificates for that same key |
 | `commission keygen` | **irreversible**: generate the key, burn one eFuse key block, then seal eFuse read protection |
 | `commission install <base64 record>` | store the manufacturer-signed record |
 | `commission restore <base64 ds context> <base64 public key>` | give a wiped unit its ciphertext and public key back |
 | `commission seal` | **irreversible**: the seal alone, for a board whose `keygen` could not finish it |
+
+To identify a unit in a router's lease table, enter its printed label over USB,
+for example `commission serial EX-000123`. Read it back with `commission serial`
+and reboot. Ethernet and Wi-Fi then advertise `ex-000123` as the DHCP hostname
+(option 12). Each interface uses its own MAC-based client identifier (option 61).
+The serial survives a network settings reset. A unit with no serial uses the
+SDK's default hostname. Collector enrollment uses the observer ID in the signed record.
 
 `tools/commission_report.py console.log -o report.json` extracts the newest
 report from a captured console log and checks its shape. It reads files only; it
@@ -484,8 +492,9 @@ passed test:
    trusted statement needs `security` 31; nothing less validates.
 6. `commission install <record>`. The firmware refuses a record that claims a
    lock state the chip does not report, so a trusted record cannot be installed
-   on an unsealed chip either. Reset the board: it reads its name from the record
-   at boot.
+   on an unsealed chip either. Set the printed label with
+   `commission serial <FACTORY-SERIAL>`, then reset the board. It reads its
+   observer ID from the signed record and its DHCP hostname from the label.
 7. Enroll the observer ID the record names, provision the board with the
    collector and that enrollment's token (no station ID), and confirm the
    collector answers `trusted`.

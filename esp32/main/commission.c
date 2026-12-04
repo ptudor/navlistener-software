@@ -5,6 +5,7 @@
 // carries them itself; what each one can do to a unit in the field is bounded in the doc.
 //
 //   commission report                       print NVF-COMMISSION-REPORT {json}
+//   commission serial [FACTORY-SERIAL]      read or store the printed unit label
 //   commission csr                          print the slot-0 CSR in PEM
 //   commission credentials <leaf> [<alternate>]   store base64 DER client certificates
 //   commission keygen                       IRREVERSIBLE: make the microcontroller key, then seal
@@ -44,6 +45,7 @@
 #include "board.h"
 #include "gnf1.h"
 #include "mcu_identity.h"
+#include "netcfg_serial.h"
 #include "update_runtime.h"
 #include "update_tuf.h"
 #include "observer_oled.h"
@@ -180,6 +182,21 @@ static void answer(const char *operation, esp_err_t err, const char *reason)
 {
     if (err == ESP_OK) printf("NVF-COMMISSION-OK %s\n", operation);
     else printf("NVF-COMMISSION-ERROR %s: %s (%s)\n", operation, reason ? reason : "failed", esp_err_to_name(err));
+}
+
+static void unit_serial(const char *argument)
+{
+    if (argument) {
+        esp_err_t err = netcfg_save_serial(argument);
+        answer("serial", err, err == ESP_ERR_INVALID_ARG
+               ? "expected 1-8 uppercase letters, a hyphen and at least 6 digits (32 characters total maximum)"
+               : "could not save factory serial");
+        return;
+    }
+    char serial[NETCFG_SERIAL_CAP];
+    esp_err_t err = netcfg_load_serial(serial);
+    if (err == ESP_OK) printf("NVF-COMMISSION-SERIAL %s\n", serial[0] ? serial : "unset");
+    else answer("serial", err, "could not read factory serial");
 }
 
 static void keygen(void)
@@ -369,6 +386,7 @@ static void run(char *line)
     if (argument) *argument++ = 0;
     const char *reason = NULL;
     if (!strcmp(command, "report") && !argument) report();
+    else if (!strcmp(command, "serial")) unit_serial(argument);
     else if ((!strcmp(command, "csr") && !argument) || (!strcmp(command, "credentials") && argument)) {
         observer_board_identity_t board = {0};
         observer_board_identity(&board);
@@ -392,7 +410,7 @@ static void run(char *line)
     else if (!strcmp(command, "seal") && !argument) { esp_err_t err = nvf_mcu_identity_seal(&reason); answer("seal", err, reason); }
     else if (!strcmp(command, "install") && argument) install(argument);
     else if (!strcmp(command, "restore") && argument) restore(argument);
-    else puts("NVF-COMMISSION-ERROR usage: commission report | csr | credentials <DER-base64> [<DER-base64>] | keygen | install <record> | restore <context> <key> | seal");
+    else puts("NVF-COMMISSION-ERROR usage: commission report | serial [FACTORY-SERIAL] | csr | credentials <DER-base64> [<DER-base64>] | keygen | install <record> | restore <context> <key> | seal");
 }
 
 static void console_task(void *arg)

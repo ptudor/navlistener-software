@@ -59,9 +59,9 @@ $(BUILD)/netcfg_setup_test: netcfg_setup_test.c ../src/netcfg_setup.c ../src/net
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -Imocks -I../src -o $@ netcfg_setup_test.c ../src/netcfg_setup.c
 
-$(BUILD)/netcfg_reset_setup_test: netcfg_reset_setup_test.c ../src/netcfg_storage.c ../src/netcfg_setup.c $(CHECK) ../include/netcfg.h ../src/netcfg_setup.h $(CHECK_H) $(wildcard mocks/*.h mocks/sys/*.h)
+$(BUILD)/netcfg_reset_setup_test: netcfg_reset_setup_test.c ../src/netcfg_storage.c ../src/netcfg_setup.c ../src/netcfg_serial.c $(CHECK) ../include/netcfg.h ../include/netcfg_serial.h ../src/netcfg_setup.h $(CHECK_H) $(wildcard mocks/*.h mocks/sys/*.h)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -Imocks -I../include -I../src -o $@ netcfg_reset_setup_test.c ../src/netcfg_storage.c ../src/netcfg_setup.c $(CHECK)
+	$(CC) $(CFLAGS) -Imocks -I../include -I../src -o $@ netcfg_reset_setup_test.c ../src/netcfg_storage.c ../src/netcfg_setup.c ../src/netcfg_serial.c $(CHECK)
 
 $(BUILD)/netcfg_prov_payload_test: netcfg_prov_payload_test.c ../src/netcfg_prov_payload.c ../src/netcfg_prov_payload.h $(CHECK) $(CHECK_H)
 	@mkdir -p $(BUILD)

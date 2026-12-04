@@ -1,6 +1,7 @@
 // netcfg — NVS config + SoftAP browser and Station app provisioning. See include/netcfg.h.
 
 #include "netcfg.h"
+#include "netcfg_serial.h"
 #include "netcfg_form.h"
 #include "netcfg_portal.h"
 #include "netcfg_setup.h"
@@ -380,7 +381,9 @@ esp_err_t netcfg_start_provisioning(netcfg_provisioning_info_t *info)
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "create event loop");
 #if CONFIG_NVF_BOARD_GNSS_COLOR
     // App provisioning verifies the submitted network by joining it as a station.
-    if (!esp_netif_create_default_wifi_sta()) return ESP_ERR_NO_MEM;
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    if (!sta) return ESP_ERR_NO_MEM;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(netcfg_apply_dhcp_hostname(sta));
 #endif
     if (!esp_netif_create_default_wifi_ap()) return ESP_ERR_NO_MEM;
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();

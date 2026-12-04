@@ -3,6 +3,7 @@
 // RESET#), and 10 MHz SPI until faster rates are qualified on the routed board.
 #include "ethernet.h"
 #include "w5500_spi.h"
+#include "netcfg_serial.h"
 
 #include "driver/spi_master.h"
 #include "esp_check.h"
@@ -131,6 +132,7 @@ esp_err_t ethernet_start(const observer_board_t *board)
     glue = esp_eth_new_netif_glue(driver);
     ESP_GOTO_ON_FALSE(glue, ESP_ERR_NO_MEM, fail, TAG, "Ethernet interface glue");
     ESP_GOTO_ON_ERROR(esp_netif_attach(netif, glue), fail, TAG, "attach Ethernet interface");
+    ESP_ERROR_CHECK_WITHOUT_ABORT(netcfg_apply_dhcp_hostname(netif));
     ESP_GOTO_ON_ERROR(esp_eth_start(driver), fail, TAG, "start Ethernet");
     active_driver=driver;
     ESP_LOGI(TAG, "W5500 up at %d MHz, polled every %d ms, MAC " MACSTR, ETH_SPI_HZ / 1000000,

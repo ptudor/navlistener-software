@@ -46,6 +46,7 @@
 #include "display_st7789.h"
 #include "status_led.h"
 #include "netcfg.h"
+#include "netcfg_serial.h"
 #include "config_recovery.h"
 #include "hardware_manifest.h"
 #include "panel_control.h"
@@ -384,7 +385,8 @@ static void network_start(void)
 #if CONFIG_NVF_ETHERNET_W5500
     if (observer_board_wired_uplink()) ethernet_uplink_start();
 #endif
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    ESP_ERROR_CHECK_WITHOUT_ABORT(netcfg_apply_dhcp_hostname(sta));
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&ic));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,

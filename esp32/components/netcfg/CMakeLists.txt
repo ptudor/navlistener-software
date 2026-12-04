@@ -1,6 +1,7 @@
 set(netcfg_sources
     "src/netcfg.c"
     "src/netcfg_storage.c"
+    "src/netcfg_serial.c"
     "src/netcfg_setup.c"
     "src/netcfg_check.c"
     "src/netcfg_form.c"
@@ -8,7 +9,7 @@ set(netcfg_sources
     "src/netcfg_tunnel.c"
 )
 set(netcfg_private_requires
-    nvs_flash esp_wifi esp_netif esp_event esp_http_server
+    nvs_flash esp_wifi esp_event esp_http_server
     bootloader_support esp_hw_support ota espressif__network_provisioning protocomm sensor_settings
 )
 
@@ -19,5 +20,6 @@ endif()
 idf_component_register(
     SRCS ${netcfg_sources}
     INCLUDE_DIRS "include"
+    REQUIRES esp_netif
     PRIV_REQUIRES ${netcfg_private_requires}
 )
