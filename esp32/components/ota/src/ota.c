@@ -100,7 +100,8 @@ static esp_err_t pairing_post(httpd_req_t *req)
         !nvf_ota_unhex(body, 64, key))
         return error_response(req, "400 Bad Request", "expected a 64-character lowercase hex key");
     nvs_handle_t nvs;
-    esp_err_t err = nvs_open("nvf_ota", NVS_READWRITE, &nvs);
+    // A purging handle overwrites the key this pairing replaces.
+    esp_err_t err = nvs_open("nvf_ota", NVS_READWRITE_PURGE, &nvs);
     if (err == ESP_OK) {
         err = nvs_set_blob(nvs, "key", key, sizeof key);
         if (err == ESP_OK) err = nvs_commit(nvs);

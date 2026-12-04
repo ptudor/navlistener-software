@@ -15,6 +15,7 @@ static bool has_legacy, legacy_reset;
 static int failure_step, step, writes;
 static bool power_cut, open_failure, read_failure, erase_failure;
 static unsigned erased_mask; // bit per legacy key erased since fresh()
+static int open_mode, purges; // the mode of the handle in use; nvs_purge_all calls since fresh()
 static jmp_buf reboot;
 static const char factory_identity[] = "separate factory namespace";
 
@@ -27,7 +28,7 @@ static bool boundary(void)
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h)
 {
     assert(strcmp(ns, "navfeeder") == 0);
-    (void)mode; *h = 1;
+    open_mode = mode; *h = 1;
     return open_failure ? ESP_FAIL : ESP_OK;
 }
 void nvs_close(nvs_handle_t h) { assert(h == 1); }
@@ -43,6 +44,7 @@ esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *size)
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t size)
 {
     assert(h == 1 && strcmp(key, "config_v1") == 0 && size <= sizeof durable);
+    assert(open_mode == NVS_READWRITE_PURGE); // the replaced record must not stay readable
     writes++;
     // Full flash before allocation and cuts at every 32-byte preparation unit
     // keep the old blob indexed, regardless of how many new chunks were written.
@@ -82,11 +84,17 @@ esp_err_t nvs_get_i32(nvs_handle_t h, const char *key, int32_t *v)
 static const char *const legacy_keys[] = {"ssid", "pass", "host", "token", "station", "port", "insecure", "reset"};
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
 {
-    assert(h == 1);
+    assert(h == 1 && open_mode == NVS_READWRITE_PURGE);
     if (erase_failure) return ESP_FAIL;
     for (unsigned i = 0; i < 8; i++) if (!strcmp(key, legacy_keys[i])) { erased_mask |= 1u << i; return ESP_OK; }
     assert(!"unexpected key erased");
     return ESP_FAIL;
+}
+esp_err_t nvs_purge_all(nvs_handle_t h)
+{
+    assert(h == 1 && open_mode == NVS_READWRITE_PURGE);
+    purges++;
+    return erase_failure ? ESP_FAIL : ESP_OK;
 }
 esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *v)
 {
@@ -142,7 +150,7 @@ static void store_v1(const netcfg_t *c)
 static void fresh(void)
 {
     durable_size = 0; has_legacy = legacy_reset = power_cut = open_failure = read_failure = erase_failure = false;
-    failure_step = step = writes = 0; erased_mask = 0;
+    failure_step = step = writes = 0; erased_mask = 0; purges = 0;
 }
 int main(void)
 {
@@ -200,10 +208,11 @@ int main(void)
     netcfg_t bad = next; memset(bad.host,'x',sizeof bad.host);
     assert(netcfg_save(&bad) == ESP_ERR_INVALID_ARG && writes == before);
     assert(netcfg_load(&out,NULL,0) && same(&out,&next));
-    // A physical reset retires the legacy per-field keys too (best effort): no
-    // bearer token stays readable in flash after "erase settings".
+    // A physical reset retires the legacy per-field keys too and purges what earlier
+    // saves had replaced (best effort): no bearer token stays readable in flash after
+    // "erase settings".
     fresh(); has_legacy = true; legacy_cfg = old;
-    assert(netcfg_reset_provisioning() == ESP_OK && erased_mask == 0xffu);
+    assert(netcfg_reset_provisioning() == ESP_OK && erased_mask == 0xffu && purges == 1);
     assert(!netcfg_load(&out, NULL, 0) && !out.token[0]);
     // ...and an erase failure never changes the reset's outcome or its record.
     fresh(); has_legacy = true; legacy_cfg = old; erase_failure = true;

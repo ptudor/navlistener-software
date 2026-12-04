@@ -27,7 +27,7 @@ esp_err_t esp_netif_set_hostname(esp_netif_t *netif, const char *hostname)
 
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *handle)
 {
-    assert(mode == NVS_READONLY || mode == NVS_READWRITE);
+    assert(mode == NVS_READONLY || mode == NVS_READWRITE || mode == NVS_READWRITE_PURGE);
     if (!strcmp(ns, "navfeeder")) *handle = 1;
     else if (!strcmp(ns, "nvf_setup")) *handle = 2;
     else if (!strcmp(ns, "nvf_unit")) *handle = 3;
@@ -122,6 +122,12 @@ esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
     (void)key;
     assert(handle == 1);
     return ESP_ERR_NVS_NOT_FOUND;
+}
+
+esp_err_t nvs_purge_all(nvs_handle_t handle)
+{
+    assert(handle == 1);
+    return ESP_OK;
 }
 
 static uint32_t deterministic_random(void)

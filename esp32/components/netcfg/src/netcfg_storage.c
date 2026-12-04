@@ -197,10 +197,13 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
     return valid;
 }
 
+// NVS marks a replaced or erased value as erased and leaves its bytes in flash until the
+// page is recycled. A purging handle overwrites them, so a replaced Wi-Fi password, bearer
+// token, or tunnel key cannot be read back from the chip.
 static esp_err_t replace(const netcfg_t *cfg, bool reset)
 {
     nvs_handle_t h;
-    esp_err_t rc = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    esp_err_t rc = nvs_open(NVS_NS, NVS_READWRITE_PURGE, &h);
     if (rc != ESP_OK) return rc;
     netcfg_t prior;
     uint64_t generation = 0;
@@ -231,15 +234,18 @@ esp_err_t netcfg_save(const netcfg_t *cfg)
 // Legacy per-field keys predate the atomic record. Once a reset record is
 // durable they are unreachable (the blob takes precedence and its reset flag
 // suppresses migration), but a physical "erase settings" gesture should not
-// leave a bearer token readable in flash either. Best effort, after the reset
+// leave a bearer token readable in flash either. Neither should the records
+// that firmware without a purging handle replaced: nvs_purge_all overwrites
+// every value this namespace has already erased. Best effort, after the reset
 // is already published: the blob is authoritative, so a failure part-way can
 // never produce a mixed configuration, and never changes the reset's result.
-static void erase_legacy_keys(void)
+static void scrub_retired_values(void)
 {
     static const char *const keys[] = {"ssid", "pass", "host", "token", "station", "port", "insecure", "reset"};
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_open(NVS_NS, NVS_READWRITE_PURGE, &h) != ESP_OK) return;
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) (void)nvs_erase_key(h, keys[i]);
+    (void)nvs_purge_all(h);
     (void)nvs_commit(h);
     nvs_close(h);
 }
@@ -248,7 +254,7 @@ esp_err_t netcfg_reset_provisioning(void)
     const netcfg_t empty = {0};
     _lock_acquire(&storage_lock);
     esp_err_t rc = replace(&empty, true);
-    if (rc == ESP_OK) erase_legacy_keys();
+    if (rc == ESP_OK) scrub_retired_values();
     _lock_release(&storage_lock);
     return rc;
 }
