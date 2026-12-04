@@ -143,7 +143,7 @@ and replace its setup label. Later app updates use OTA normally.
 The S3 board's console is the module's native USB-Serial/JTAG, so the USB-C
 connector both flashes and monitors it and no separate UART adapter is needed.
 Its ROM serial downloader is in mask ROM and cannot be missing from a blank
-board; `esptool.py` enters and leaves it over USB without touching BOOT or RESET.
+board; `esptool` enters and leaves it over USB without touching BOOT or RESET.
 
 For an attended first flash of a factory-blank S3, use the dedicated target:
 
@@ -913,7 +913,7 @@ If application firmware cannot run on an unlocked S3, connect over USB and erase
 the NVS partition, then reset. For S3 layout 3:
 
 ```sh
-esptool.py --chip esp32s3 --port /dev/cu.usbmodemXXXX erase-region 0x11000 0x6000
+esptool --chip esp32s3 --port /dev/cu.usbmodemXXXX erase-region 0x11000 0x6000
 ```
 
 Use the partition table actually installed on the board: older S3 layouts used

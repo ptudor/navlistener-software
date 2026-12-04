@@ -780,8 +780,8 @@ def _esptool(args: list[str], *, cwd: Path | None = None, timeout: float) -> sub
 def flash(port: str, build: Build) -> None:
     """Write the build's flash_args regions (never an erase). Raises RuntimeError."""
     result = _esptool(
-        ["--chip", build.target, "--port", port, "--baud", "460800", "--before", "default_reset",
-         "--after", "hard_reset", "write_flash", "@flash_args"],
+        ["--chip", build.target, "--port", port, "--baud", "460800", "--before", "default-reset",
+         "--after", "hard-reset", "write-flash", "@flash_args"],
         cwd=build.path,
         timeout=300,
     )  # fmt: skip
@@ -794,7 +794,7 @@ def read_mac(port: str, target: str) -> str | None:
     still be enumerating, so try three times."""
     for attempt in range(3):
         try:
-            result = _esptool(["--chip", target, "--port", port, "read_mac"], timeout=60)
+            result = _esptool(["--chip", target, "--port", port, "read-mac"], timeout=60)
         except subprocess.TimeoutExpired:
             result = None
         match = _MAC.search(result.stdout) if result is not None else None

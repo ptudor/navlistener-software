@@ -130,13 +130,8 @@ def main():
             image[-SECTOR + 1216:] != b"\xff" * (SECTOR - 1216)):
         raise ValueError("expected a universal field application with one Secure Boot v2 RSA signature")
     import espsecure
-    import esptool
     with args.public_key.open("rb") as key:
-        data = io.BytesIO(image)
-        if esptool.__version__.split(".", 1)[0] == "4":
-            espsecure.verify_signature_v2(argparse.Namespace(hsm=False, keyfile=key, datafile=data))
-        else:
-            espsecure.verify_signature_v2(hsm=False, hsm_config=None, keyfile=key, datafile=data)
+        espsecure.verify_signature_v2(hsm=False, hsm_config=None, keyfile=key, datafile=io.BytesIO(image))
 
     sys.path.insert(0, str(Path(os.environ["IDF_PATH"]) / "components/partition_table"))
     import gen_esp32part as gen
