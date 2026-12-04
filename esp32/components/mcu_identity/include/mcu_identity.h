@@ -50,6 +50,9 @@ size_t nvf_mcu_identity_ds_context(uint8_t *out, size_t cap);
 size_t nvf_mcu_identity_record(uint8_t out[NVF_COMMISSION_RECORD_SIZE]);
 bool nvf_mcu_identity_key_sha256(uint8_t out[32]);
 
+// Used by the Mbed TLS allocator on the calling task, including PSA and MPI.
+bool nvf_mcu_identity_needs_internal_ram(void);
+
 // IRREVERSIBLE: generates the key, burns one eFuse key block and, only once that block is
 // protected and a signature through the peripheral has verified, write-protects the eFuse
 // read-protection field — the state the bootloader would have left had it not been asked to

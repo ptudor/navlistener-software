@@ -75,6 +75,9 @@ static bool record_present;
 static uint8_t faulted;                     // key blocks recorded as burned and unusable
 static char verdict_trust[16], verdict_error[24];
 static uint32_t journaled_verdict = UINT32_MAX;
+static _Thread_local bool generating_private_key;
+
+bool nvf_mcu_identity_needs_internal_ram(void) { return generating_private_key; }
 
 static bool sha256(const void *data, size_t size, uint8_t out[32])
 {
@@ -140,16 +143,18 @@ static void reverse(const uint8_t *in, uint8_t *out, size_t n) { for (size_t i =
 
 static esp_err_t ds_sign(const esp_ds_data_t *data, int block, const uint8_t digest[32], uint8_t signature[NVF_MCU_KEY_BYTES])
 {
+    // IDF sizes both transfers from this plaintext field of the stored context.
+    if (data->rsa_length != ESP_DS_RSA_3072) return ESP_ERR_INVALID_SIZE;
     uint8_t salt[NVF_MCU_PSS_SALT], em[NVF_MCU_KEY_BYTES];
     esp_fill_random(salt, sizeof salt);
     if (!nvf_pss_encode(digest, salt, sha256, em, sizeof em)) return ESP_FAIL;
-    uint32_t *words = heap_caps_malloc(2 * NVF_MCU_KEY_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT);
-    if (!words) return ESP_ERR_NO_MEM;
-    uint8_t *message = (uint8_t *)words, *result = message + NVF_MCU_KEY_BYTES;
+    uint8_t *message = heap_caps_malloc(2 * NVF_MCU_KEY_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!message) return ESP_ERR_NO_MEM;
+    uint8_t *result = message + NVF_MCU_KEY_BYTES;
     reverse(em, message, NVF_MCU_KEY_BYTES);
     esp_err_t err = esp_ds_sign(message, data, (hmac_key_id_t)block, result);
     if (err == ESP_OK) reverse(result, signature, NVF_MCU_KEY_BYTES);
-    heap_caps_free(words);
+    heap_caps_free(message);
     return err;
 }
 
@@ -197,12 +202,21 @@ static esp_err_t self_test(const esp_ds_data_t *data, int block, const uint8_t *
     if (sha256(message, sizeof message - 1, digest) && import_verifier(der, der_len, &verifier) &&
         (err = ds_sign(data, block, digest, signature)) == ESP_OK) {
         // PSA_ALG_RSA_PSS requires a hash-length salt (32 bytes for SHA-256).
-        err = psa_verify_hash(verifier, PSA_ALG_RSA_PSS(PSA_ALG_SHA_256), digest, sizeof digest,
-                              signature, NVF_MCU_KEY_BYTES) == PSA_SUCCESS ? ESP_OK : ESP_ERR_INVALID_CRC;
+        psa_status_t status = psa_verify_hash(verifier, PSA_ALG_RSA_PSS(PSA_ALG_SHA_256), digest,
+                                              sizeof digest, signature, NVF_MCU_KEY_BYTES);
+        if (status == PSA_ERROR_INVALID_SIGNATURE) err = ESP_ERR_INVALID_CRC;
+        else if (status != PSA_SUCCESS) err = ESP_FAIL;
     }
     if (verifier) psa_destroy_key(verifier);
     free(signature);
     return err;
+}
+
+// Only a completed mismatch justifies permanently recording a spent block.
+static bool invalid_context(esp_err_t err)
+{
+    return err == ESP_ERR_INVALID_CRC || err == ESP_ERR_INVALID_SIZE ||
+           err == ESP_ERR_HW_CRYPTO_DS_INVALID_DIGEST || err == ESP_ERR_HW_CRYPTO_DS_INVALID_PADDING;
 }
 
 // --- storage -----------------------------------------------------------------------------
@@ -309,7 +323,7 @@ static void load_key(void)
         // Only a completed test changes what is stored. An allocation failure leaves the
         // state as it was: unresolved for this boot, and tested again at the next.
         if (err == ESP_OK && state == NVF_MCU_STORED_STAGED) (void)store_state(NVF_MCU_STORED_READY);
-        else if (err != ESP_OK && err != ESP_ERR_NO_MEM) record_fault(block);
+        else if (invalid_context(err)) record_fault(block);
     }
     adopt(data, spki, der_len, block, resolved);
     if (resolved == NVF_MCU_KEY_READY && !sealed())
@@ -544,7 +558,9 @@ static const char *keygen_generate(void *context)
 {
     keygen_job_t *job = context;
     bool entropy = entropy_begin();
+    generating_private_key = true;
     const char *why = generate_key(job->data, job->der, &job->der_len, job->hmac_key);
+    generating_private_key = false;
     entropy_end(entropy);
     return why;
 }
@@ -561,11 +577,13 @@ static const char *keygen_commit(void *context)
     int burned = job->burned;
     job->data = NULL;
     if (!block_protected(EFUSE_BLK_KEY0 + burned)) why = "the key block was burned without full read and write protection";
-    else if ((job->result = self_test(data, burned, job->der, job->der_len)) == ESP_ERR_NO_MEM) {
-        // Not a verdict on the key: it stays staged and is tested again at the next boot.
-        adopt(data, job->der, job->der_len, burned, NVF_MCU_KEY_FAULT);
-        return "the key block was burned but its self-test ran out of memory; restart to test it again";
-    } else if (job->result != ESP_OK) why = "the key block was burned but a signature through the peripheral did not verify";
+    else if ((job->result = self_test(data, burned, job->der, job->der_len)) != ESP_OK) {
+        if (!invalid_context(job->result)) {
+            adopt(data, job->der, job->der_len, burned, NVF_MCU_KEY_FAULT);
+            return "the protected key is staged. Restart to retry its self-test";
+        }
+        why = "the key block was burned but a signature through the peripheral did not verify";
+    }
     if (why) {
         adopt(data, job->der, job->der_len, burned, NVF_MCU_KEY_FAULT); record_fault(burned);
         ESP_LOGE(TAG, "eFuse key block %d is spent and unusable: %s. Read protection stays unsealed, so another free block can be tried once the cause is understood", burned, why);

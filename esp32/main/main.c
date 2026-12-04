@@ -441,6 +441,7 @@ static void *tls_calloc(size_t count, size_t size)
     if (count && size > SIZE_MAX / count) return NULL;
     const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     const uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    if (nvf_mcu_identity_needs_internal_ram()) return heap_caps_calloc(count, size, internal);
     return heap_caps_calloc_prefer(count, size, 2, external, internal);
 }
 #endif

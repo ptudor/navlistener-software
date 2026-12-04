@@ -184,9 +184,9 @@ Then, in order:
 Every plaintext buffer is erased as soon as the burn has been attempted,
 whichever way the attempt ends.
 
-All key material stays in internal RAM: this board's configuration gives mbedTLS and
-ordinary allocations internal memory only, and the PSRAM is used solely by explicit
-requests such as the spool.
+The commissioning task keeps plaintext RSA parameters, the HMAC key, and Mbed TLS
+key-generation allocations in internal RAM. Concurrent TLS handshakes can use PSRAM.
+An incomplete self-test leaves the protected key available for another test at boot.
 
 | Interrupted or failed at | Result |
 |---|---|
