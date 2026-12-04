@@ -258,6 +258,9 @@ static bool check(void) {
         strcpy(checked_host,nvf_ota_public_hosts[1u-first]);
         err=nvf_tuf_refresh(&record.trust,record.status.channel,&device,&release,&io);
     }
+    // Each metadata fetch runs the authenticated TLS handshake on this task.
+    static bool stack_logged;
+    if(!stack_logged){stack_logged=true;ESP_LOGI(TAG,"update stack minimum free=%u bytes after the first catalog check",(unsigned)uxTaskGetStackHighWaterMark(NULL));}
     if(err){
         if(err/1000==3){
             // A stable eligibility verdict (cohort, hardware, compatibility) is an answer from a

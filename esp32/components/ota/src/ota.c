@@ -40,6 +40,14 @@ _Static_assert(sizeof(esp_image_segment_header_t) == 8, "OTA segment header chan
 _Static_assert(sizeof(esp_app_desc_t) == 256, "OTA application description changed");
 _Static_assert(offsetof(esp_app_desc_t, project_name) == 48, "OTA project field moved");
 static const char *TAG = "ota";
+// The download task opens an authenticated TLS connection through the HTTP client.
+// The hybrid handshake with slot-0 client authentication used about 7.4 KiB on the
+// collector task, which calls esp-tls directly.
+#if CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768
+#define DOWNLOAD_TASK_STACK_BYTES 12288
+#else
+#define DOWNLOAD_TASK_STACK_BYTES 8192
+#endif
 static uint8_t update_key[32];
 static char nonce[65];
 static int64_t nonce_deadline;
@@ -295,6 +303,7 @@ static void update_task(void *arg)
     esp_err_t err = nvf_ota_download(request);
     free(request);
     atomic_store(&last_error, err);
+    ESP_LOGI(TAG, "download stack minimum free=%u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     if (err == ESP_OK) {
         journal_event(JOURNAL_OTA_READY,0);
         atomic_store(&state, REBOOTING);
@@ -326,7 +335,7 @@ static esp_err_t update_post(httpd_req_t *req)
     }
     if(!nvf_update_claim()){free(request);return error_response(req,"409 Conflict","another update is active");}
     atomic_store(&last_error, ESP_OK); atomic_store(&state, DOWNLOADING);
-    if (xTaskCreate(update_task, "ota", 8192, request, 3, NULL) != pdPASS) {
+    if (xTaskCreate(update_task, "ota", DOWNLOAD_TASK_STACK_BYTES, request, 3, NULL) != pdPASS) {
         free(request); nvf_update_release(); atomic_store(&state, FAILED); atomic_store(&last_error, ESP_ERR_NO_MEM);
         return error_response(req, "503 Service Unavailable", "could not start update task");
     }
