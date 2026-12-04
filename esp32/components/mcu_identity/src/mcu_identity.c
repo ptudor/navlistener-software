@@ -320,8 +320,9 @@ static void load_key(void)
         esp_err_t err = self_test(data, block, spki, der_len);
         if (err == ESP_OK) resolved = NVF_MCU_KEY_READY;
         else ESP_LOGE(TAG, "microcontroller key self-test failed on eFuse key block %u: %s", block, esp_err_to_name(err));
-        // Only a completed test changes what is stored. An allocation failure leaves the
-        // state as it was: unresolved for this boot, and tested again at the next.
+        // Only a completed test changes what is stored. A test that could not finish (no
+        // memory, a verifier or peripheral error) leaves the state as it was: unresolved for
+        // this boot, and tested again at the next.
         if (err == ESP_OK && state == NVF_MCU_STORED_STAGED) (void)store_state(NVF_MCU_STORED_READY);
         else if (invalid_context(err)) record_fault(block);
     }
