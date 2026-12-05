@@ -278,9 +278,21 @@ Install that program from `tools/releases/origin.py`. It receives a JSON header
 line and file bytes on stdin and returns a digest receipt. It has no signing
 keys. It refuses path escapes, replacement of immutable objects, a timestamp
 commit based on outdated state, an upload prepared for a different track and a
-root marked for another catalog. Publication uploads
-immutable files, checks identical bytes through both hostnames, and publishes
-timestamp last.
+root marked for another catalog.
+
+Every publishing command offers each repository file to the origin. The origin
+stores the files it lacks and confirms that it still holds the others
+unchanged. The publisher reads each file back through both hostnames, except a
+file that an earlier publication read back and that the origin still holds,
+and publishes timestamp last.
+
+A clean TUF client then verifies the result through both hostnames. After a
+publication that signs an offline role (`make release`,
+`release-renew-offline`, or `release-rotate-root`) it verifies every release
+the releases role lists. After `release-promote`, `release-withdraw`, or
+`release-refresh-online`, which sign online roles only, it verifies the
+releases the channels select. `make release-check RELEASE=N` verifies any one
+listed release at any time.
 
 Activate the pinned ESP-IDF v6.0.3 environment and set these make variables:
 

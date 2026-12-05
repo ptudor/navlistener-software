@@ -63,11 +63,13 @@ def fetch(origin, path, expected=None, *, opener=None):
         return data
 
 def upload(command, track, path, data, previous_timestamp=None):
+    """Offer one object to the origin. Return True when it already held these bytes."""
     header = {"track": track, "path": path, "length": len(data), "sha256": digest(data), "previous_timestamp": previous_timestamp}
     result = subprocess.run(command, input=encoded(header) + b"\n" + data, stdout=subprocess.PIPE, check=True, timeout=120)
     receipt = json.loads(result.stdout)
     if receipt.get("sha256") != header["sha256"]:
         raise ValueError("publisher receipt does not match the uploaded object")
+    return receipt.get("already_present") is True
 
 class OriginFetcher(FetcherInterface):
     def __init__(self, origin, read):
@@ -84,18 +86,27 @@ class OriginFetcher(FetcherInterface):
             raise DownloadHTTPError("origin request failed", error.code) from error
 
 def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
+    """Prove each path through every origin with a clean TUF client.
+
+    A release manifest also proves its image, provenance, licenses, and notes.
+    """
     for origin in origins:
         with tempfile.TemporaryDirectory(prefix="navlisten-public-check-") as temporary:
             updater = Updater(temporary, origin + "metadata/", target_base_url=origin + "targets/", bootstrap=bootstrap,
                 fetcher=OriginFetcher(origin, read or fetch), config=UpdaterConfig(max_root_rotations=32, max_delegations=4,
                 root_max_length=8192, timestamp_max_length=4096, snapshot_max_length=8192, targets_max_length=12288))
             updater.refresh()
+            # One origin serves a target once: a file listed by name and again by
+            # its release manifest is the same verified bytes.
+            verified = {}
             def download(path):
-                info = updater.get_targetinfo(path)
-                if info is None:
-                    raise ValueError(f"public TUF repository cannot resolve {path}")
-                updater.download_target(info, str(Path(temporary) / "verified-target"))
-                return (Path(temporary) / "verified-target").read_bytes()
+                if path not in verified:
+                    info = updater.get_targetinfo(path)
+                    if info is None:
+                        raise ValueError(f"public TUF repository cannot resolve {path}")
+                    updater.download_target(info, str(Path(temporary) / "verified-target"))
+                    verified[path] = (Path(temporary) / "verified-target").read_bytes()
+                return verified[path]
             for path in paths:
                 data = download(path)
                 if path.startswith("releases/"):
@@ -114,13 +125,24 @@ def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
                             raise ValueError("public image uses an unconfigured firmware signing key")
                         verify_image(image, key)
 
-def publish(command, track, files, previous_timestamp, bootstrap, targets, checkpoint=lambda: None, *, read=None):
+def publish(command, track, files, previous_timestamp, bootstrap, targets, checkpoint=lambda: None, *, read=None, proven=frozenset()):
+    """Publish a repository, committing with the timestamp, then prove the targets.
+
+    Every object is offered to the origin, which keeps the immutable bytes it
+    holds, stores what it lacks, and refuses anything different. An object is
+    then read back through both hostnames unless this publication left it as
+    it was: an earlier publication read it back (it is in proven) and the
+    origin reports that it already held the same bytes. An object the origin
+    had to store, or one an interrupted publication uploaded and never read,
+    is read back.
+    """
     read = read or fetch
     origins = ORIGINS[track]
     for path, data in sorted(files.items()):
         if path == "metadata/timestamp.json":
             continue
-        upload(command, track, path, data)
+        if upload(command, track, path, data) is True and path in proven:
+            continue
         for origin in origins:
             read(origin, path, data)
     # Repeatable after a lost receipt: the adapter accepts byte-identical data.

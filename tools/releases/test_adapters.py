@@ -287,6 +287,148 @@ class AdapterTests(unittest.TestCase):
                 publisher.publish([],"field",repository.files,None,bootstrap,["releases/31.json"])
         self.assertEqual(list(remote3.iterdir()), [])
 
+    def origin_double(self, remote):
+        """Stand in for the upload adapter and both HTTPS origins over one directory, recording each call."""
+        uploads, fetches = [], []
+        def upload(command, track, path, data, previous=None):
+            uploads.append(path)
+            return origin.write(remote, "field", self.header(path, data, previous, track), data)["already_present"]
+        def fetch(base, path, expected=None):
+            fetches.append((base, path))
+            if not (remote / path).exists(): raise urllib.error.HTTPError(base + path, 404, "absent", {}, None)
+            data = (remote / path).read_bytes()
+            if expected is not None: self.assertEqual(data, expected)
+            return data
+        return upload, fetch, uploads, fetches
+
+    def repository_with(self, directory, signers, *sequences):
+        repository = Repository(directory, signers); repository.bootstrap()
+        for sequence in sequences:
+            image, key = sign_image(self.image(700 + sequence), signers.config, not signers.test_only)
+            repository.add_release(sequence=sequence, version="0.1.0", revision="a" * 40, image=image, board_family=board_family(image),
+                boot_key_id=key, provenance=encoded({"release": sequence}), licenses=b"[]", notes=f"Release {sequence}\n".encode())
+        return repository
+
+    def test_upload_reports_whether_the_origin_already_held_the_object(self):
+        data = b"object"
+        for receipt, held in (({"already_present": True}, True), ({"already_present": False}, False),
+                              ({}, False), ({"already_present": "yes"}, False)):
+            with patch.object(publisher.subprocess, "run") as run:
+                run.return_value.stdout = encoded({"sha256": digest(data), **receipt})
+                self.assertIs(publisher.upload(["adapter"], "field", "targets/object.bin", data), held)
+        with patch.object(publisher.subprocess, "run") as run:
+            run.return_value.stdout = encoded({"sha256": digest(b"another object"), "already_present": True})
+            with self.assertRaisesRegex(ValueError, "receipt does not match"):
+                publisher.upload(["adapter"], "field", "targets/object.bin", data)
+
+    def test_publication_reads_back_only_the_objects_it_changes(self):
+        root = Path(tempfile.mkdtemp(dir=self.base)); remote = root / "origin"; remote.mkdir()
+        repository = self.repository_with(root / "candidate", self.field, 31)
+        bootstrap = repository.files["metadata/1.root.json"]; origins = publisher.ORIGINS["field"]
+        timestamp = "metadata/timestamp.json"
+        upload, fetch, uploads, fetches = self.origin_double(remote)
+        def through_both(paths):
+            return {(base, path) for base in origins for path in paths}
+        with patch.object(publisher, "upload", side_effect=upload), patch.object(publisher, "fetch", side_effect=fetch), \
+             patch.object(publisher, "verify_public"):
+            # Origins that hold nothing: every object is new to them.
+            first = dict(repository.files)
+            publisher.publish([], "field", first, None, bootstrap, [])
+            self.assertEqual(set(fetches), through_both(first))
+            proven = frozenset(first) - {timestamp}
+
+            # A promotion adds three objects (a channel target, its role, and a snapshot) and replaces the timestamp.
+            repository.set_channel("canary", 31, "releases/31.json", percentage=25); repository.online()
+            second = dict(repository.files); added = set(second) - set(first); previous = digest(first[timestamp])
+            self.assertEqual(len(added), 3)
+            uploads.clear(); fetches.clear()
+            publisher.publish([], "field", second, previous, bootstrap, [], proven=proven)
+            self.assertEqual(sorted(uploads), sorted(second))
+            self.assertEqual(set(fetches), through_both(added | {timestamp}))
+            self.assertEqual(len(fetches), len(set(fetches)))
+
+            # An interrupted publication leaves its objects on the origin without advancing
+            # the record of what was proven. The origin reports them present; they are read.
+            fetches.clear()
+            publisher.publish([], "field", second, previous, bootstrap, [], proven=proven)
+            self.assertEqual(set(fetches), through_both(added | {timestamp}))
+
+            # A proven object the origin lost is stored again, so it is read back.
+            lost = "metadata/1.root.json"; (remote / lost).unlink()
+            fetches.clear()
+            publisher.publish([], "field", second, previous, bootstrap, [], proven=proven | added)
+            self.assertEqual((remote / lost).read_bytes(), second[lost])
+            self.assertEqual(set(fetches), through_both({lost, timestamp}))
+
+            # A proven object the origin holds with other bytes still stops the publication.
+            changed = dict(second, **{lost: second[lost] + b" "})
+            with self.assertRaisesRegex(ValueError, "immutable object already exists"):
+                publisher.publish([], "field", changed, previous, bootstrap, [], proven=proven | added)
+
+    def test_public_verification_fetches_each_target_once_per_origin(self):
+        root = Path(tempfile.mkdtemp(dir=self.base)); remote = root / "origin"; remote.mkdir()
+        repository = self.repository_with(root / "candidate", self.field, 31, 32)
+        bootstrap = repository.files["metadata/1.root.json"]; origins = publisher.ORIGINS["field"]
+        upload, fetch, uploads, fetches = self.origin_double(remote)
+        # The releases role lists each image, provenance, license, and notes file by
+        # name, and each release manifest names its own four again.
+        listed = list(repository.metadata["releases"].signed.targets)
+        self.assertEqual(len(listed), 10)
+        with patch.object(publisher, "upload", side_effect=upload), patch.object(publisher, "fetch", side_effect=fetch):
+            publisher.publish([], "field", repository.files, None, bootstrap, [])
+            fetches.clear()
+            publisher.verify_public(origins, bootstrap, listed, self.field.config)
+        targets = [(base, path) for base, path in fetches if path.startswith("targets/")]
+        stored = {path for path in repository.files if path.startswith(("targets/artifacts/", "targets/notes/", "targets/releases/"))}
+        self.assertEqual(len(stored), 10)
+        self.assertEqual(sorted(targets), sorted((base, path) for base in origins for path in stored))
+
+    def test_proof_follows_the_roles_a_publication_signs(self):
+        state = Path(tempfile.mkdtemp(dir=self.base)); cache = state / "repository"; timestamp = "metadata/timestamp.json"
+        repository = self.repository_with(cache, self.signers, 31, 32, 33)
+        repository.set_channel("canary", 32, "releases/32.json", percentage=10); repository.online()
+        repository.publish_local()
+        published = dict(repository.files); bootstrap = published["metadata/1.root.json"]; previous = digest(published[timestamp])
+        index = set(repository.metadata["releases"].signed.targets)
+        everything = frozenset(published) - {timestamp}
+        # Origins without a timestamp were sent nothing: no object is proven and every listed target is.
+        self.assertEqual(release.proven_objects(cache, published, None), frozenset())
+        self.assertEqual(set(release.proof_targets(repository, frozenset())), index)
+        self.assertEqual(release.proven_objects(cache, published, previous), everything)
+        def candidate(change):
+            value = Repository(cache, self.signers); value.load(bootstrap); change(value)
+            return value, release.proven_objects(cache, {**published, **value.files}, previous)
+        # Online roles only: Lab selects 33 and Canary 32. Nothing selects 31, and Stable selects no release.
+        def refresh(value):
+            for channel in repository_module.CHANNELS: value.metadata_for(channel, copy.deepcopy(value.metadata[channel].signed))
+            value.online()
+        value, proven = candidate(refresh)
+        self.assertEqual(proven, everything)
+        self.assertEqual(release.proof_targets(value, proven), ["releases/32.json", "releases/33.json"])
+        def promote(value):
+            value.set_channel("stable", 31, "releases/31.json", percentage=5); value.online()
+        value, proven = candidate(promote)
+        self.assertEqual(release.proof_targets(value, proven), ["releases/31.json", "releases/32.json", "releases/33.json"])
+        def withdraw(value):
+            old = value.channel_value("lab")
+            value.set_channel("lab", old["release_sequence"], old["release_manifest"], percentage=old["percentage"], withdrawn=[33]); value.online()
+        value, proven = candidate(withdraw)
+        self.assertEqual(release.proof_targets(value, proven), ["releases/32.json", "releases/33.json"])
+        # An offline role signed again brings back every listed target.
+        def add(value):
+            image, key = sign_image(self.image(734), self.signers.config, False)
+            value.add_release(sequence=34, version="0.1.0", revision="a" * 40, image=image, board_family=board_family(image),
+                boot_key_id=key, provenance=b"{}", licenses=b"[]", notes=b"Release 34\n")
+        def renew_releases(value): value.renew(("releases",)); value.online()
+        def renew_targets(value): value.renew(("targets",)); value.online()
+        def rotate(value): value.rotate_root(); value.online()
+        for change in (add, renew_releases, renew_targets, rotate):
+            value, proven = candidate(change)
+            self.assertEqual(proven, everything)
+            listed = set(value.metadata["releases"].signed.targets)
+            self.assertTrue(index <= listed)
+            self.assertEqual(set(release.proof_targets(value, proven)), listed)
+
     def test_metadata_preparation_resumes_its_frozen_signatures(self):
         state=Path(tempfile.mkdtemp(dir=self.base))
         repo=Repository(state/"repository",self.signers);repo.bootstrap()
@@ -321,8 +463,14 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse((candidate / "metadata/timestamp.json").samefile(cache / "metadata/timestamp.json"))
         self.assertEqual(digest((cache / "metadata/timestamp.json").read_bytes()), tx["previous_timestamp"])
         config = {"state_dir": str(state), "track": "test", "publish_command": [], "read_origin": None}
-        with patch.object(release, "publish"), contextlib.redirect_stdout(io.StringIO()):
+        held = set(release.inventory(cache)) - {"metadata/timestamp.json"}
+        with patch.object(release, "publish") as publish, contextlib.redirect_stdout(io.StringIO()):
             release.finish(directory, restored, config, self.signers, bootstrap)
+            # A promotion signs online roles only. The publisher learns which objects the
+            # last publication proved and is asked for the releases the channels select.
+            self.assertEqual(publish.call_args.args[5], ["releases/31.json"])
+            self.assertEqual(publish.call_args.kwargs["proven"], held)
+            self.assertNotIn(f"metadata/{checked.versions['canary']}.canary.json", held)
             self.assertEqual(restored["phase"], "complete")
             self.assertFalse(candidate.exists())
             release.finish(directory, restored, config, self.signers, bootstrap)

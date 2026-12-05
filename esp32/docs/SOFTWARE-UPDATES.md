@@ -767,14 +767,25 @@ make release-rotate-root             # publish the next root; NEW_SIGNERS=... ha
 8. Create the annotated release tag and push the source commit and tag to every
    configured software remote.
 9. Upload artifacts, provenance, licenses, notes, the release manifest, and all
-   versioned TUF metadata under their immutable names.
-10. Fetch every public URL over HTTPS. Require no redirect, exact content length,
-    identity encoding, expected media type, matching hashes, and valid
-    signatures.
+   versioned TUF metadata under their immutable names. The origin is offered
+   every repository file: it stores what it lacks, confirms what it already
+   holds, and refuses different bytes under an existing name.
+10. Fetch each file's public URL over HTTPS through both hostnames, except a
+    file that an earlier publication fetched and that the origin still holds.
+    Require no redirect, exact content length, identity encoding, expected
+    media type, matching hashes, and valid signatures.
 11. Atomically replace unversioned TUF `timestamp.json` **last**, then run a
-    clean client refresh from the public path and verify the entire chain.
+    clean client refresh from the public path and verify the entire chain for
+    every release the releases role lists.
 12. Print the release sequence, initial Lab percentage, public digest, status
     command, explicit Canary promotion command, and withdrawal command.
+
+The other publishing commands follow steps 9 to 11 for the files they add.
+`release-renew-offline` and `release-rotate-root` sign an offline role, so the
+clean client verifies every listed release, as it does after a release.
+`release-promote`, `release-withdraw`, and `release-refresh-online` sign online
+roles only, so it verifies the releases the channels select.
+`make release-check RELEASE=N` verifies any one listed release on request.
 
 Timestamp replacement is the publication commit point. If any earlier step
 fails, the candidate never becomes discoverable, trusted, or eligible through

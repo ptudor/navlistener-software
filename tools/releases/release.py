@@ -295,6 +295,39 @@ def public_timestamp(origins, read):
         raise ValueError("the primary and secondary firmware origins disagree")
     return values[0]
 
+def proven_objects(cache, files, previous_timestamp):
+    """Name the objects an earlier publication already read back through both origins.
+
+    The local cache advances only to a publication that finished, so every
+    object it holds was read back when it was new. Origins without a timestamp
+    hold no publication, and nothing in a cache prepared for them counts.
+    """
+    if previous_timestamp is None:
+        return frozenset()
+    proven = set()
+    for name, data in files.items():
+        if name == "metadata/timestamp.json":
+            continue
+        stored = object_path(cache, name)
+        if stored.is_file() and stored.read_bytes() == data:
+            proven.add(name)
+    return frozenset(proven)
+
+def proof_targets(repository, proven):
+    """Name the targets a clean client proves through both origins after publication.
+
+    A publication that signs an offline role (a release, an offline renewal, or
+    a root rotation) changes what authorizes every listed release, so every
+    target the releases role lists is proven again. One that signs only the
+    online roles (a promotion, a withdrawal, or an online refresh) changes
+    which release a channel offers, so the releases the channels select are
+    proven. `check` proves any other release on request.
+    """
+    if any(f"metadata/{repository.versions[role]}.{role}.json" not in proven for role in OFFLINE_ROLES):
+        return list(repository.metadata["releases"].signed.targets)
+    selected = {repository.channel_value(channel)["release_manifest"] for channel in CHANNELS}
+    return sorted(path for path in selected if path)
+
 def validate_repository(repository, bootstrap, *, renewing=False):
     checked = Repository(repository.directory, repository.signers, now=repository.now)
     checked.load(bootstrap, renewing=renewing)
@@ -484,13 +517,15 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             tx["phase"] = "source-pushed"; save_transaction(directory, tx, signers)
         files = {name: (candidate / name).read_bytes() for name in index}
         repository = Repository(candidate, signers); repository.load(bootstrap, renewing=tx.get("action") in RENEWALS)
-        targets = list(repository.metadata["releases"].signed.targets)
+        cache = Path(config["state_dir"]) / "repository"
+        proven = proven_objects(cache, files, tx["previous_timestamp"])
+        targets = proof_targets(repository, proven)
         def committed():
             tx["phase"] = "published"; save_transaction(directory, tx, signers)
-        publish(config["publish_command"], config["track"], files, tx["previous_timestamp"], bootstrap, targets, committed, read=config["read_origin"])
+        publish(config["publish_command"], config["track"], files, tx["previous_timestamp"], bootstrap, targets, committed,
+                read=config["read_origin"], proven=proven)
         # Bring the local cache to the verified public commit without changing
         # or deleting historical immutable objects.
-        cache = Path(config["state_dir"]) / "repository"
         for name in index:
             if name != "metadata/timestamp.json":
                 link_immutable(object_path(candidate, name), object_path(cache, name))
