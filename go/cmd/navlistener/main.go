@@ -925,6 +925,9 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 			publicLive.RecordPublicSensors(f)
 		}
 		publicLive.RecordPublicStation(f)
+		if f.Solution != nil && f.Solution.PVT != nil && live.AcceptedMobileFix(f) {
+			publicLive.RecordDerivedPosition(f)
+		}
 		if publicFrame, ok := audience.ProjectPublic(f); ok {
 			publicLive.Apply(publicFrame)
 		}

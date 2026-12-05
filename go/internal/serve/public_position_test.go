@@ -42,11 +42,11 @@ func TestPublicObserverPositionRespectsMetadataTier(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("observers = %+v", rows)
 	}
-	if rows[0].LatDeg == nil || math.Abs(*rows[0].LatDeg-32.4) > 1e-12 || rows[0].LonDeg == nil || math.Abs(*rows[0].LonDeg-(-115.3)) > 1e-12 ||
+	if rows[0].PositionSource != "surveyed" || rows[0].LatDeg == nil || math.Abs(*rows[0].LatDeg-32.4) > 1e-12 || rows[0].LonDeg == nil || math.Abs(*rows[0].LonDeg-(-115.3)) > 1e-12 ||
 		rows[0].PositionPrecDeg == nil || *rows[0].PositionPrecDeg != 0.1 || rows[0].HeightM != nil {
 		t.Fatalf("coarse position = %+v", rows[0])
 	}
-	if rows[1].LatDeg == nil || *rows[1].LatDeg != fullPosition.LatDeg || rows[1].LonDeg == nil || *rows[1].LonDeg != fullPosition.LonDeg ||
+	if rows[1].PositionSource != "surveyed" || rows[1].LatDeg == nil || *rows[1].LatDeg != fullPosition.LatDeg || rows[1].LonDeg == nil || *rows[1].LonDeg != fullPosition.LonDeg ||
 		rows[1].HeightM == nil || *rows[1].HeightM != fullPosition.HeightM || rows[1].PositionPrecDeg != nil {
 		t.Fatalf("full position = %+v", rows[1])
 	}

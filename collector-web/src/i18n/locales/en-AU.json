@@ -181,6 +181,8 @@
     "age_title": "Time since the last reception"
   },
   "receiver": {
+    "location_derived": "Approximate area · {latitude}°, {longitude}° · Receiver-derived",
+    "location_surveyed": "Surveyed site · {latitude}°, {longitude}°",
     "sensors": "Sensor readings",
     "sensor_sample": "Sampled {time}",
     "sensor_part": "Sensor",
@@ -243,6 +245,8 @@
     "explore": "Explore Integrity Satellite"
   },
   "map": {
+    "observer_area": "{count} observer at {latitude}°, {longitude}° | {count} observers at {latitude}°, {longitude}°",
+    "observer_markers": "Observer locations",
     "eyebrow": "Live worldwide view",
     "title": "GNSS monitoring coverage",
     "full_title": "GNSS monitoring map",

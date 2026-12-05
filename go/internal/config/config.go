@@ -179,10 +179,11 @@ type Serve struct {
 }
 
 type PublicStation struct {
-	ReceiverModel string `toml:"receiver_model"`
-	CountryCode   string `toml:"country_code"`
-	Sensors       bool   `toml:"sensors"`
-	ClientStatus  bool   `toml:"client_status"`
+	DerivedLocation bool   `toml:"derived_location"`
+	ReceiverModel   string `toml:"receiver_model"`
+	CountryCode     string `toml:"country_code"`
+	Sensors         bool   `toml:"sensors"`
+	ClientStatus    bool   `toml:"client_status"`
 }
 
 type ServePrincipal struct {
@@ -776,6 +777,11 @@ func (c *Config) finalize() error {
 	}
 	if err := c.finalizeIntegrity(); err != nil {
 		return err
+	}
+	for id, station := range c.Serve.PublicStations {
+		if station.DerivedLocation && c.integrityStations[id].Mode != integrity.ModeMobile {
+			return fmt.Errorf("serve.public_station %q: derived_location requires a mobile installation", id)
+		}
 	}
 	if err := c.Updates.Validate(); err != nil {
 		return fmt.Errorf("updates: %w", err)

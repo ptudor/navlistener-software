@@ -234,6 +234,11 @@ const observers = computed(() => (feeds.observers.data?.observers || [])
       ...observer,
       number,
       publicLabel: [observer.receiver_model, /^[A-Z]{2}$/.test(observer.country_code || '') && regionNames.value.of(observer.country_code)].filter(Boolean).join(' · '),
+      locationLabel: ['surveyed', 'derived'].includes(observer.position_source) && isNumber(observer.lat_deg) && isNumber(observer.lon_deg)
+        ? t('receiver.location_' + observer.position_source, {
+          latitude: observer.position_precision_deg === 0.1 ? observer.lat_deg.toFixed(1) : String(observer.lat_deg),
+          longitude: observer.position_precision_deg === 0.1 ? observer.lon_deg.toFixed(1) : String(observer.lon_deg),
+        }) : '',
       // Firmware, lock state and uptime share one line; each appears only when the feed carries it.
       clientStatus: [
         observer.firmware_version && t('receiver.firmware', { version: observer.firmware_version }),
@@ -621,6 +626,7 @@ onBeforeUnmount(() => {
           <div class="receiver-identity">
             <h3>{{ t('receiver.name', { number: observer.number }) }}</h3>
             <p v-if="observer.publicLabel" class="receiver-model">{{ observer.publicLabel }}</p>
+            <p v-if="observer.locationLabel" class="receiver-note">{{ observer.locationLabel }}</p>
             <p v-if="observer.clientStatus.length" class="receiver-note">
               <template v-for="(part, index) in observer.clientStatus" :key="part"><span v-if="index"> · </span><span class="receiver-fact">{{ part }}</span></template>
             </p>

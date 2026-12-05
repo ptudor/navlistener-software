@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { observerAreas } from '../map/observers.js'
 import { mapPagePath } from '../siteRoutes.js'
 import { SYSTEMS, assess, elevation, modelFromFeed, serverOffset, site, subpoint, sunDirection, worldGrid } from '../map/geometry.js'
 
@@ -20,6 +21,7 @@ const showGaps = ref(true)
 const showMarkers = ref(true)
 const envelope = ref(null)
 const model = ref(null)
+const areas = ref([])
 const grid = ref(null)
 const failure = ref('')
 const loading = ref(true)
@@ -189,6 +191,7 @@ async function read(path, signal) {
 }
 
 function clearPrivateData() {
+  areas.value = []
   envelope.value = null
   model.value = null
   grid.value = null
@@ -234,9 +237,13 @@ async function refresh() {
   const mine = ++revision
   const timeout = setTimeout(() => request?.abort(), 15000)
   try {
-    const next = await read('coverage', request.signal)
+    const [next, stations] = await Promise.all([
+      read('coverage', request.signal),
+      read('observers', request.signal).catch(() => null),
+    ])
     if (mine !== revision) return
     modelFromFeed(next, selectedSet.value, now())
+    areas.value = observerAreas(stations?.data?.observers)
     envelope.value = next
     failure.value = ''
     loading.value = false
@@ -305,6 +312,12 @@ function inspectCoordinates() {
   draw()
 }
 
+function inspectArea(area) {
+  latitude.value = String(area.lat)
+  longitude.value = String(area.lon)
+  inspectCoordinates()
+}
+
 function selectSatellite(name) {
   selectedSatelliteName.value = satellites.value.some((satellite) => satellite.name === name) ? name : ''
   draw()
@@ -323,6 +336,10 @@ function handleMapClick(event) {
   const x = (event.clientX - rect.left) / rect.width * element.width
   const y = (event.clientY - rect.top) / rect.height * element.height
   const hit = hitTargets.find((target) => Math.hypot(target.x - x, target.y - y) <= 18)
+  if (hit?.area) {
+    inspectArea(hit.area)
+    return
+  }
   if (hit) {
     groundLocation.value = null
     selectSatellite(hit.name)
@@ -499,6 +516,26 @@ function draw() {
   }
   context.stroke()
   drawMarkers(context, width, height)
+  context.save()
+  context.font = 'bold 20px sans-serif'
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+  for (const area of areas.value) {
+    const x = (area.lon + 180) / 360 * width
+    const y = (90 - area.lat) / 180 * height
+    const w = Math.max(28, context.measureText(String(area.count)).width + 10)
+    const left = Math.min(width - w, Math.max(0, x - w / 2))
+    const top = Math.min(height - 28, Math.max(0, y - 14))
+    context.fillStyle = '#203e52'
+    context.fillRect(left, top, w, 28)
+    context.strokeStyle = '#fff'
+    context.lineWidth = 2
+    context.strokeRect(left, top, w, 28)
+    context.fillStyle = '#fff'
+    context.fillText(String(area.count), left + w / 2, top + 14)
+    hitTargets.unshift({ x: left + w / 2, y: top + 14, area })
+  }
+  context.restore()
 
   if (groundLocation.value) {
     const x = (groundLocation.value.lon + 180) / 360 * width
@@ -604,8 +641,14 @@ onBeforeUnmount(() => {
         <div class="map-caption" aria-hidden="true"><span>{{ t('map.coverage_label') }}</span><span>{{ model?.audience || t('map.public_audience') }}</span></div>
       </div>
 
+      <div v-if="areas.length" class="observer-locations">
+        <button v-for="area in areas" :key="area.key" type="button" class="map-system" @click="inspectArea(area)">
+          {{ t('map.observer_area', { count: area.count, latitude: area.lat, longitude: area.lon }, area.count) }}
+        </button>
+      </div>
       <div class="map-foot">
         <div class="map-legend" :aria-label="t('map.legend')">
+          <span v-if="areas.length"><i class="map-swatch observer"></i>{{ t('map.observer_markers') }}</span>
           <span><i class="map-swatch gap"></i>{{ t('map.legend_gap') }}</span>
           <span><i class="map-swatch thin"></i>{{ t('map.legend_thin') }}</span>
           <span><i class="map-swatch covered"></i>{{ t('map.legend_covered') }}</span>
@@ -718,6 +761,8 @@ onBeforeUnmount(() => {
 .map-settings select, .audience-select select { min-height: 32px; padding: 4px 7px; }
 .map-frame { position: relative; aspect-ratio: 2 / 1; overflow: hidden; background: #07131f; border-block: 1px solid var(--line); }
 canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+.observer-locations { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 1rem; }
+.map-swatch.observer { background: #203e52; border: 2px solid white; }
 .map-caption { position: absolute; z-index: 1; inset: 14px 16px auto; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; color: #eef4ff; font: 10px/1 var(--mono); letter-spacing: .13em; text-transform: uppercase; text-shadow: 0 2px 6px #000; }
 .map-caption span { padding: 8px 9px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 5px; background: rgba(5, 10, 20, .76); }
 .map-foot { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 12px 15px; }

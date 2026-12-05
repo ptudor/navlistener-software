@@ -11,6 +11,10 @@ requested with same-origin credentials, so the proxy must authenticate
 browser login then serves the overview feeds and the map alike. The page makes
 no external browser requests.
 
+The observer overlay reads the observers endpoint for the selected audience.
+Each square shows the number of observers at that published location. Select
+the square or its location button to inspect the sky there.
+
 The world is a 2:1 equirectangular map with calculated daylight, observation gaps,
 and satellite subpoints. Filters select GPS, Galileo, BeiDou, GLONASS, and QZSS;
 the horizon is 5°, 10° (default), or 15°. The default target is one reporting

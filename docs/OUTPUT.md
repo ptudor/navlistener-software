@@ -267,7 +267,9 @@ attributed station with a configured surveyed position receives `lat_deg` and
 `lon_deg` according to its metadata grant. `coarse` rounds each coordinate to
 0.1° and emits `position_precision_deg: 0.1` while withholding height. `full`
 emits the configured coordinates and `height_m` at their stored precision.
-Receiver-reported fixes never drive these public coordinates. Versions and clock
+The field `position_source` identifies a `surveyed` or `derived` marker. An opted-in
+mobile observer publishes only the confirmed 0.1° cell of recent accepted 3D fixes.
+The cell expires ten minutes after its last supporting fix. Versions and clock
 drift are not served here. Per-SV reception belongs in the `svs` feed's
 `perrecv` (§1.1), not inside the observer row.
 

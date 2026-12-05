@@ -784,6 +784,7 @@ type observer struct {
 	LatDeg          *float64                  `json:"lat_deg,omitempty"`
 	LonDeg          *float64                  `json:"lon_deg,omitempty"`
 	HeightM         *float64                  `json:"height_m,omitempty"`
+	PositionSource  string                    `json:"position_source,omitempty"`
 	PositionPrecDeg *float64                  `json:"position_precision_deg,omitempty"`
 	SensorReporting bool                      `json:"sensor_reporting,omitempty"`
 	FirmwareVersion string                    `json:"firmware_version,omitempty"`
@@ -960,11 +961,7 @@ func (s *Server) observers(now time.Time, st *state.Store, sources []config.Sour
 			profile, sample := st.PublicStation(o.ID, now)
 			o.ReceiverModel, o.CountryCode = profile.ReceiverModel, profile.CountryCode
 			o.SensorReporting, o.Sensors = profile.Sensors, sample
-			if position, ok := st.PublicStationPosition(o.ID); ok {
-				lat, lon := position.LatDeg, position.LonDeg
-				o.LatDeg, o.LonDeg = &lat, &lon
-				o.HeightM, o.PositionPrecDeg = position.HeightM, position.PrecisionDeg
-			}
+
 		}
 		// A commissioned client may keep sending authenticated board reports while its
 		// GNSS module is silent. Only the opted-in client status and configured
@@ -981,6 +978,13 @@ func (s *Server) observers(now time.Time, st *state.Store, sources []config.Sour
 			out = append(out, observer{ID: id, ReceiverModel: profile.ReceiverModel, CountryCode: profile.CountryCode})
 		}
 		for i := range out {
+			o := &out[i]
+			if position, ok := st.PublicStationPosition(o.ID, now); ok {
+				o.PositionSource = position.Source
+				lat, lon := position.LatDeg, position.LonDeg
+				o.LatDeg, o.LonDeg = &lat, &lon
+				o.HeightM, o.PositionPrecDeg = position.HeightM, position.PrecisionDeg
+			}
 			if client, ok := clients[out[i].ID]; ok {
 				out[i].FirmwareVersion, out[i].UptimeS, out[i].HardwareTrust = client.Firmware, &client.UptimeS, client.Trust
 			}

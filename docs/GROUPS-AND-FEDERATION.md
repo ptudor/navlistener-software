@@ -221,8 +221,9 @@ Definitions:
 - `station_metadata` controls the observers/stations surface. `coarse` serves `lat_deg` and
   `lon_deg` rounded to 0.1° (~10 km), identifies that display precision with
   `position_precision_deg=0.1`, and withholds height. `full` serves the configured surveyed
-  latitude, longitude, and `height_m` at their stored precision. Receiver-reported fixes are
-  never publication coordinates. Both tiers serve the station's per-SV observations in
+  latitude, longitude, and `height_m` at their stored precision. An explicitly opted-in mobile station may publish a
+  receiver-derived 0.1° cell at either tier. Derived markers omit height. Public
+  pressure observations can support an elevation estimate with a local weather reference. Both tiers serve the station's per-SV observations in
   `svs.perrecv` — that is the product. Hardware serials and RF security detail stay off the
   public surface at every tier (§6.2).
 - `aggregate_use=private` means the observation contributes only to its organization's

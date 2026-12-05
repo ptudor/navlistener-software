@@ -16,6 +16,7 @@ import (
 // Profiles and configuredMetadata are read-only after startup. Live metadata,
 // samples and reception snapshots share rfMu and the audience reset.
 type publicStationStore struct {
+	locations          map[string]stationArea
 	profiles           map[string]config.PublicStation
 	configuredMetadata map[string]identity.StationMetadata
 	metadata           map[string]identity.StationMetadata
@@ -99,6 +100,7 @@ func (s *Store) ConfigurePublicStations(profiles map[string]config.PublicStation
 	s.rfMu.Lock()
 	defer s.rfMu.Unlock()
 	s.publicStations.profiles = maps.Clone(profiles)
+	s.publicStations.locations = make(map[string]stationArea)
 	s.publicStations.samples = make(map[string]*PublicSensorSample)
 	s.publicStations.clients = make(map[string]publicClientSample)
 	s.publicStations.receptions = make(map[string]stationReception)
@@ -129,40 +131,45 @@ func (s *Store) ConfigurePublicStationMetadata(sources []config.Source) {
 // Coarse is a display precision, not an anonymity promise: per-SV geometry is
 // inherently location-equivalent (docs/GROUPS-AND-FEDERATION.md §3).
 type PublicStationPosition struct {
+	Source       string
 	LatDeg       float64
 	LonDeg       float64
 	HeightM      *float64
 	PrecisionDeg *float64
 }
 
-// PublicStationPosition returns the configured surveyed position at the
-// station's current public metadata tier. Receiver-reported fixes are never a
-// publication source: a spoofed or mobile fix must not move a station on a map.
-func (s *Store) PublicStationPosition(id string) (PublicStationPosition, bool) {
+// PublicStationPosition returns only the coordinates allowed for this audience.
+func (s *Store) PublicStationPosition(id string, now time.Time) (PublicStationPosition, bool) {
 	s.rfMu.Lock()
 	defer s.rfMu.Unlock()
-	if s.integrityCfg == nil {
+	tier := s.publicStations.metadata[id]
+	if s.integrityCfg == nil || (tier != identity.MetadataCoarse && tier != identity.MetadataFull) {
 		return PublicStationPosition{}, false
 	}
-	profile, ok := s.integrityCfg.stations[id]
-	if !ok || profile.Position == nil {
-		return PublicStationPosition{}, false
+	profile := s.integrityCfg.stations[id]
+	if profile.Position == nil {
+		a := s.publicStations.locations[id]
+		if !s.publicStations.profiles[id].DerivedLocation || a.confirmed.IsZero() || now.Before(a.confirmed) || now.Sub(a.confirmed) > areaMaxAge {
+			return PublicStationPosition{}, false
+		}
+		precision := 0.1
+		return PublicStationPosition{Source: "derived", LatDeg: a.cell.lat, LonDeg: a.cell.lon, PrecisionDeg: &precision}, true
 	}
 	p := profile.Position
-	switch s.publicStations.metadata[id] {
-	case identity.MetadataCoarse:
-		lat, lon, precision := roundCoordinate(p.LatDeg, 0.1), roundCoordinate(p.LonDeg, 0.1), 0.1
-		return PublicStationPosition{LatDeg: lat, LonDeg: lon, PrecisionDeg: &precision}, true
-	case identity.MetadataFull:
-		height := p.HeightM
-		return PublicStationPosition{LatDeg: p.LatDeg, LonDeg: p.LonDeg, HeightM: &height}, true
-	default:
-		return PublicStationPosition{}, false
+	source := "surveyed"
+	if profile.Reference != nil && profile.Reference.Source == "receiver_survey" {
+		source = "derived"
 	}
+	if tier == identity.MetadataCoarse || source == "derived" {
+		precision := 0.1
+		return PublicStationPosition{Source: source, LatDeg: roundCoordinate(p.LatDeg, precision), LonDeg: roundCoordinate(p.LonDeg, precision), PrecisionDeg: &precision}, true
+	}
+	height := p.HeightM
+	return PublicStationPosition{Source: source, LatDeg: p.LatDeg, LonDeg: p.LonDeg, HeightM: &height}, true
 }
 
 func roundCoordinate(v, precision float64) float64 {
-	v = math.Round(v/precision) * precision
+	v = math.Round(v*(1/precision)) / (1 / precision)
 	if v == 0 { // avoid serializing a surprising negative zero near the equator/meridian
 		return 0
 	}
@@ -172,6 +179,7 @@ func roundCoordinate(v, precision float64) float64 {
 // resetPublicStationsLocked drops receipt-derived public presentation state at
 // an audience policy boundary while retaining process configuration. rfMu is held.
 func (s *Store) resetPublicStationsLocked() {
+	clear(s.publicStations.locations)
 	clear(s.publicStations.samples)
 	clear(s.publicStations.clients)
 	clear(s.publicStations.receptions)

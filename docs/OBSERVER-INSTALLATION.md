@@ -115,11 +115,14 @@ When a reception site exists, its position must agree and `power_model_epoch`
 must equal `reference.site_id`. Use a new value at a new site, including a return
 to the same coordinates, so a previous deployment's power history is not reused.
 
-This surveyed position is also the only coordinate source for an attributed
-public observer. With `station_metadata = "coarse"`, the public feed rounds
-latitude and longitude to 0.1° and omits height. With
-`station_metadata = "full"`, it serves the configured latitude, longitude, and
-height. The collector never substitutes a receiver-reported fix for publication.
+A fixed station publishes its surveyed location at its granted metadata precision.
+An explicitly accepted receiver-survey reference stays pinned and is labeled
+`derived` at 0.1° display precision. The integrity evaluator compares fixes with the configured reference in meters.
+For a portable unit, enable `derived_location = true` in the station's public
+display profile. Three advancing, accepted 3D fixes spanning at least two seconds
+establish a 0.1° cell. A 50 m margin at its edges tolerates small bench moves.
+A gap over 15 seconds restarts confirmation. The public marker expires after ten
+minutes without a supporting fix. Public pressure telemetry retains its own grant.
 
 ## Qualifying pressure for a fixed site
 
