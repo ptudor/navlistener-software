@@ -1524,9 +1524,9 @@ func recordToFrame(rec wire.RawRecord, feed, source string) *RawFrame {
 			return nil
 		}
 		f.MsgType, f.SBFHeader, f.Bytes = number, header, body
-		// A ReceiverStatus that passed its CRC but does not decode is still captured.
-		if attachSBFTelemetry(f) {
-			metrics.PushErrorsTotal.WithLabelValues(source, "sbf_receiver_status").Inc()
+		// A block that passed its CRC is retained even when its telemetry is malformed.
+		if label := attachSBFTelemetry(f); label != "" {
+			metrics.PushErrorsTotal.WithLabelValues(source, label).Inc()
 		}
 		return f
 	}

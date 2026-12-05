@@ -175,19 +175,26 @@ func DecodeSBFReceiverStatus(body []byte) (*SBFReceiverStatus, error) {
 	return s, nil
 }
 
-// attachSBFTelemetry gives a captured SBF block frame the station telemetry its block
-// carries: a ReceiverStatus becomes an RF sample, so it reaches the station RF state
-// and the private RF history like a u-blox MON-RF report. Every other block, and a
-// ReceiverStatus that does not decode, stays a captured block; it reports whether a
-// ReceiverStatus failed to decode, for the caller's error count.
-func attachSBFTelemetry(f *RawFrame) (malformed bool) {
-	if f.MsgType != SBFReceiverStatusBlock {
-		return false
+// Decode only blocks with a known layout. A malformed block remains in the
+// capture and the returned label identifies its decoder.
+func attachSBFTelemetry(f *RawFrame) string {
+	switch f.MsgType {
+	case SBFPVTGeodeticBlock:
+		rev, ok := f.SBFRevision()
+		if !ok || rev > 2 {
+			return ""
+		}
+		sol, err := decodeSBFPosition(f.Bytes, rev)
+		if err != nil {
+			return "sbf_pvt_geodetic"
+		}
+		f.Solution = sol
+	case SBFReceiverStatusBlock:
+		status, err := DecodeSBFReceiverStatus(f.Bytes)
+		if err != nil {
+			return "sbf_receiver_status"
+		}
+		f.RF = &RawRF{Status: status}
 	}
-	status, err := DecodeSBFReceiverStatus(f.Bytes)
-	if err != nil {
-		return true
-	}
-	f.RF = &RawRF{Status: status}
-	return false
+	return ""
 }

@@ -79,16 +79,15 @@ persists its raw frames without decoding into live constellation state. **SBF na
 pages are decoded:** `SBFNavigation` identifies a page the receiver verified, and
 `SBFNavigationWords` returns its bits in the layout a u-blox receiver delivers the same
 broadcast in, which the state layer feeds to the decoder for that message
-(`docs/CONSTELLATIONS.md §2.2`). Every other SBF block is kept raw only. A GNF1 `sbf` push session
+(`docs/CONSTELLATIONS.md §2.2`). Other blocks retain their original bytes. A GNF1 `sbf` push session
 (SBF record format 1, `docs/DESIGN.md §2`) yields the same SBF frames as the dial
 connector: `push.go` checks each whole block with `splitSBFBlock` and keeps its header.
 
-One SBF block is decoded on both paths, because it is receiver telemetry and not navigation
-data: **ReceiverStatus (4014)**. `attachSBFTelemetry` gives its frame an `RF.Status`, so the
-station RF state learns each front end's gain (`docs/DEFENSE-PNT.md §2`) and the historian
-stores the block whole in `rf_samples` as kind `receiver_status`, from where `StoredFrame`
-replays it. A ReceiverStatus that passes its CRC but contradicts itself (more sub-blocks than
-its length holds) is counted under `sbf_receiver_status` and stays a captured block.
+Both paths also decode station telemetry. **ReceiverStatus (4014)** supplies the station RF sample.
+**PVTGeodetic (4007)** supplies receiver position, velocity and available accuracy
+bounds for the private solution history. Both push and dial preserve the whole
+CRC-checked block in RF history for replay. A structurally malformed block
+remains in the navigation capture with a decoder error counter.
 
 ### Two silence timeouts, and why both exist
 

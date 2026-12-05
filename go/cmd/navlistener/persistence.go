@@ -184,7 +184,13 @@ func populatePersistence(saved *store.NavFrame, f *ingest.RawFrame) {
 		}
 		saved.RF = &store.RFSample{Kind: "solution", Data: data}
 		stampRFClocks(saved.RF, f)
-		if len(saved.Raw) == 0 {
+		if f.MsgType == ingest.SBFPVTGeodeticBlock {
+			block, err := f.SBFWire()
+			if err != nil {
+				panic(err)
+			}
+			saved.Raw = block
+		} else if len(saved.Raw) == 0 {
 			saved.Raw = ingest.EncodeReceiverSolution(f.Solution)
 		}
 	}

@@ -76,6 +76,9 @@ func ProjectPublic(f *ingest.RawFrame) (*ingest.RawFrame, bool) {
 	out.Observer.DeclaredCapabilities = filterSignals(c.DeclaredCapabilities, c.Publication)
 	out.RF = nil       // no current policy grant exposes RF/security telemetry publicly
 	out.Solution = nil // nor the receiver's own position, clock and status
+	if f.Solution != nil || f.MsgType == ingest.SBFPVTGeodeticBlock && len(f.SBFHeader) != 0 {
+		out.Bytes, out.SBFHeader = nil, nil
+	}
 	switch c.Publication.AggregateUse {
 	case identity.AggregatePublicAnonymous:
 		out.Source = AnonymousPublicSource

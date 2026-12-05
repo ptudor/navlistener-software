@@ -88,9 +88,9 @@ func scanSBF(r io.Reader, source string, now func() time.Time, emit func(*RawFra
 			SBFHeader: header,
 			Bytes:     body,
 		}
-		// A ReceiverStatus that passed its CRC but does not decode is still captured.
-		if attachSBFTelemetry(f) {
-			onErr("sbf_receiver_status")
+		// A block that passed its CRC is retained even when its telemetry is malformed.
+		if label := attachSBFTelemetry(f); label != "" {
+			onErr(label)
 		}
 		emit(f)
 	}
