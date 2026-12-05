@@ -766,12 +766,11 @@ make release-rotate-root             # publish the next root; NEW_SIGNERS=... ha
    timestamp metadata.
 8. Create the annotated release tag and push the source commit and tag to every
    configured software remote.
-9. Upload artifacts, provenance, licenses, notes, the release manifest, and all
-   versioned TUF metadata under their immutable names. The origin is offered
-   every repository file: it stores what it lacks, confirms what it already
-   holds, and refuses different bytes under an existing name.
-10. Fetch each file's public URL over HTTPS through both hostnames, except a
-    file that an earlier publication fetched and that the origin still holds.
+9. Upload the new artifacts, provenance, licenses, notes, release manifest, and
+   versioned TUF metadata under their immutable names. A file that an earlier
+   publication uploaded and fetched is not sent again. The origin refuses
+   different bytes under an existing name.
+10. Fetch each uploaded file's public URL over HTTPS through both hostnames.
     Require no redirect, exact content length, identity encoding, expected
     media type, matching hashes, and valid signatures.
 11. Atomically replace unversioned TUF `timestamp.json` **last**, then run a
@@ -796,7 +795,10 @@ artifact under an existing release sequence.
 If the clean public refresh after the commit point fails, the publisher must not
 restore older timestamp metadata or reuse its version. It alerts operators and
 publishes higher-version repair or withdrawal metadata. `release-resume`
-continues from the committed state and verifies that repair.
+continues from the committed state and verifies that repair. A transaction
+resumed after its commit point uploads and fetches every repository file, not
+only the new ones, and verifies every listed release. That restores a file the
+origin has lost and stops on one whose bytes differ.
 
 The signer and publisher are adapters configured outside the repository. A
 fully offline signer can use explicit export/import directories while retaining

@@ -280,11 +280,12 @@ keys. It refuses path escapes, replacement of immutable objects, a timestamp
 commit based on outdated state, an upload prepared for a different track and a
 root marked for another catalog.
 
-Every publishing command offers each repository file to the origin. The origin
-stores the files it lacks and confirms that it still holds the others
-unchanged. The publisher reads each file back through both hostnames, except a
-file that an earlier publication read back and that the origin still holds,
-and publishes timestamp last.
+Every publishing command sends the origin only the files it adds. A release
+adds its image, provenance, licenses, notes, and manifest with the metadata
+that lists them. A promotion adds one channel file with its metadata. The
+publisher reads each of those files back through both hostnames and publishes
+timestamp last. A file that an earlier publication sent and read back is not
+sent again. Origins that hold no timestamp are sent every file.
 
 A clean TUF client then verifies the result through both hostnames. After a
 publication that signs an offline role (`make release`,
@@ -293,6 +294,13 @@ the releases role lists. After `release-promote`, `release-withdraw`, or
 `release-refresh-online`, which sign online roles only, it verifies the
 releases the channels select. `make release-check RELEASE=N` verifies any one
 listed release at any time.
+
+If that verification fails, the timestamp is already public and the
+transaction stays unfinished. Run `make release-resume` with its name. A
+transaction resumed after its timestamp was published sends every repository
+file again, reads each one back, and verifies every listed release. The origin
+stores a file it has lost and refuses one whose bytes differ, so this restores
+a missing file and stops on a changed one.
 
 Activate the pinned ESP-IDF v6.0.3 environment and set these make variables:
 

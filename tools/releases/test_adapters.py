@@ -16,6 +16,8 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
+import tuf.api.exceptions
+
 import build_idf
 from fixtures import PASSPHRASE_ENV, init_release_keys
 import origin
@@ -292,7 +294,7 @@ class AdapterTests(unittest.TestCase):
         uploads, fetches = [], []
         def upload(command, track, path, data, previous=None):
             uploads.append(path)
-            return origin.write(remote, "field", self.header(path, data, previous, track), data)["already_present"]
+            origin.write(remote, "field", self.header(path, data, previous, track), data)
         def fetch(base, path, expected=None):
             fetches.append((base, path))
             if not (remote / path).exists(): raise urllib.error.HTTPError(base + path, 404, "absent", {}, None)
@@ -309,19 +311,7 @@ class AdapterTests(unittest.TestCase):
                 boot_key_id=key, provenance=encoded({"release": sequence}), licenses=b"[]", notes=f"Release {sequence}\n".encode())
         return repository
 
-    def test_upload_reports_whether_the_origin_already_held_the_object(self):
-        data = b"object"
-        for receipt, held in (({"already_present": True}, True), ({"already_present": False}, False),
-                              ({}, False), ({"already_present": "yes"}, False)):
-            with patch.object(publisher.subprocess, "run") as run:
-                run.return_value.stdout = encoded({"sha256": digest(data), **receipt})
-                self.assertIs(publisher.upload(["adapter"], "field", "targets/object.bin", data), held)
-        with patch.object(publisher.subprocess, "run") as run:
-            run.return_value.stdout = encoded({"sha256": digest(b"another object"), "already_present": True})
-            with self.assertRaisesRegex(ValueError, "receipt does not match"):
-                publisher.upload(["adapter"], "field", "targets/object.bin", data)
-
-    def test_publication_reads_back_only_the_objects_it_changes(self):
+    def test_publication_sends_only_the_objects_it_adds(self):
         root = Path(tempfile.mkdtemp(dir=self.base)); remote = root / "origin"; remote.mkdir()
         repository = self.repository_with(root / "candidate", self.field, 31)
         bootstrap = repository.files["metadata/1.root.json"]; origins = publisher.ORIGINS["field"]
@@ -329,41 +319,56 @@ class AdapterTests(unittest.TestCase):
         upload, fetch, uploads, fetches = self.origin_double(remote)
         def through_both(paths):
             return {(base, path) for base in origins for path in paths}
-        with patch.object(publisher, "upload", side_effect=upload), patch.object(publisher, "fetch", side_effect=fetch), \
-             patch.object(publisher, "verify_public"):
-            # Origins that hold nothing: every object is new to them.
-            first = dict(repository.files)
-            publisher.publish([], "field", first, None, bootstrap, [])
-            self.assertEqual(set(fetches), through_both(first))
-            proven = frozenset(first) - {timestamp}
+        with patch.object(publisher, "upload", side_effect=upload), patch.object(publisher, "fetch", side_effect=fetch):
+            with patch.object(publisher, "verify_public"):
+                # Origins that hold nothing are sent every object, and each is read back.
+                first = dict(repository.files)
+                publisher.publish([], "field", first, None, bootstrap, [])
+                self.assertEqual(sorted(uploads), sorted(first))
+                self.assertEqual(set(fetches), through_both(first))
+                proven = frozenset(first) - {timestamp}
 
-            # A promotion adds three objects (a channel target, its role, and a snapshot) and replaces the timestamp.
-            repository.set_channel("canary", 31, "releases/31.json", percentage=25); repository.online()
-            second = dict(repository.files); added = set(second) - set(first); previous = digest(first[timestamp])
-            self.assertEqual(len(added), 3)
-            uploads.clear(); fetches.clear()
-            publisher.publish([], "field", second, previous, bootstrap, [], proven=proven)
-            self.assertEqual(sorted(uploads), sorted(second))
-            self.assertEqual(set(fetches), through_both(added | {timestamp}))
-            self.assertEqual(len(fetches), len(set(fetches)))
+                # A promotion adds three objects (a channel target, its role, and a snapshot) and replaces the timestamp.
+                repository.set_channel("canary", 31, "releases/31.json", percentage=25); repository.online()
+                second = dict(repository.files); added = set(second) - set(first); previous = digest(first[timestamp])
+                self.assertEqual(len(added), 3)
+                uploads.clear(); fetches.clear()
+                publisher.publish([], "field", second, previous, bootstrap, [], proven=proven)
+                self.assertEqual(sorted(uploads), sorted(added | {timestamp}))
+                self.assertEqual(sorted(fetches), sorted(through_both(added | {timestamp})))
 
-            # An interrupted publication leaves its objects on the origin without advancing
-            # the record of what was proven. The origin reports them present; they are read.
-            fetches.clear()
-            publisher.publish([], "field", second, previous, bootstrap, [], proven=proven)
-            self.assertEqual(set(fetches), through_both(added | {timestamp}))
+                # An interrupted publication leaves its objects on the origin without advancing
+                # the record of what was proven. They are sent and read again.
+                uploads.clear(); fetches.clear()
+                publisher.publish([], "field", second, previous, bootstrap, [], proven=proven)
+                self.assertEqual(sorted(uploads), sorted(added | {timestamp}))
+                self.assertEqual(sorted(fetches), sorted(through_both(added | {timestamp})))
+                proven |= added
 
-            # A proven object the origin lost is stored again, so it is read back.
-            lost = "metadata/1.root.json"; (remote / lost).unlink()
-            fetches.clear()
-            publisher.publish([], "field", second, previous, bootstrap, [], proven=proven | added)
-            self.assertEqual((remote / lost).read_bytes(), second[lost])
-            self.assertEqual(set(fetches), through_both({lost, timestamp}))
+            # The origin loses the image of the release two channels select. The next
+            # publication does not send it again: the clean client reports it, after the commit.
+            image = next(path for path in second if path.startswith("targets/artifacts/") and path.endswith(".bin"))
+            (remote / image).unlink()
+            repository.set_channel("stable", 31, "releases/31.json", percentage=5); repository.online()
+            third = dict(repository.files); previous = digest(second[timestamp])
+            uploads.clear()
+            with self.assertRaises(tuf.api.exceptions.DownloadHTTPError):
+                publisher.publish([], "field", third, previous, bootstrap, ["releases/31.json"], proven=proven)
+            self.assertNotIn(image, uploads)
+            self.assertFalse((remote / image).exists())
+            self.assertEqual((remote / timestamp).read_bytes(), third[timestamp])
 
-            # A proven object the origin holds with other bytes still stops the publication.
-            changed = dict(second, **{lost: second[lost] + b" "})
+            # Sent again with nothing counted as proven, as a transaction resumed past its
+            # commit point is, the same publication restores the image and verifies.
+            uploads.clear()
+            publisher.publish([], "field", third, previous, bootstrap, ["releases/31.json"])
+            self.assertEqual(sorted(uploads), sorted(third))
+            self.assertEqual((remote / image).read_bytes(), third[image])
+
+            # Other bytes under a published name stop that repair before anything is read.
+            (remote / image).write_bytes(third[image] + b" ")
             with self.assertRaisesRegex(ValueError, "immutable object already exists"):
-                publisher.publish([], "field", changed, previous, bootstrap, [], proven=proven | added)
+                publisher.publish([], "field", third, previous, bootstrap, ["releases/31.json"])
 
     def test_public_verification_fetches_each_target_once_per_origin(self):
         root = Path(tempfile.mkdtemp(dir=self.base)); remote = root / "origin"; remote.mkdir()
@@ -429,6 +434,34 @@ class AdapterTests(unittest.TestCase):
             self.assertTrue(index <= listed)
             self.assertEqual(set(release.proof_targets(value, proven)), listed)
 
+    def test_resuming_past_the_commit_point_sends_every_object_again(self):
+        state = Path(tempfile.mkdtemp(dir=self.base))
+        repo = self.repository_with(state / "repository", self.signers, 31, 32); repo.publish_local()
+        bootstrap = repo.files["metadata/1.root.json"]
+        directory = state / "transactions/metadata-9"; directory.mkdir(parents=True)
+        tx = {"phase": "preparing", "previous_timestamp": digest(repo.files["metadata/timestamp.json"]), "action": "promote",
+              "channel": "canary", "release": 31, "percent": 25}
+        release.save_transaction(directory, tx, self.signers)
+        config = {"state_dir": str(state), "track": "test", "publish_command": [], "read_origin": None}
+        held = set(release.inventory(state / "repository")) - {"metadata/timestamp.json"}
+        def fails_after_commit(command, track, files, previous, bootstrap, targets, checkpoint, **options):
+            checkpoint(); raise RuntimeError("verification did not finish")
+        with patch.object(release, "publish", side_effect=fails_after_commit) as publish, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "did not finish"):
+                release.finish(directory, tx, config, self.signers, bootstrap)
+        # The first attempt sends what the promotion adds and proves the selected releases.
+        self.assertEqual(publish.call_args.kwargs["proven"], held)
+        self.assertEqual(publish.call_args.args[5], ["releases/31.json", "releases/32.json"])
+        resumed = release.load_transaction(directory, self.signers)
+        self.assertEqual(resumed["phase"], "published")
+        with patch.object(release, "publish") as publish, contextlib.redirect_stdout(io.StringIO()):
+            release.finish(directory, resumed, config, self.signers, bootstrap)
+        # Past the commit point nothing counts as proven: every object is sent and every listed target proven.
+        self.assertEqual(publish.call_args.kwargs["proven"], frozenset())
+        self.assertEqual(set(publish.call_args.args[5]), set(repo.metadata["releases"].signed.targets))
+        self.assertEqual(len(publish.call_args.args[2]), len(held) + 4)
+        self.assertEqual(resumed["phase"], "complete")
+
     def test_metadata_preparation_resumes_its_frozen_signatures(self):
         state=Path(tempfile.mkdtemp(dir=self.base))
         repo=Repository(state/"repository",self.signers);repo.bootstrap()
@@ -466,8 +499,8 @@ class AdapterTests(unittest.TestCase):
         held = set(release.inventory(cache)) - {"metadata/timestamp.json"}
         with patch.object(release, "publish") as publish, contextlib.redirect_stdout(io.StringIO()):
             release.finish(directory, restored, config, self.signers, bootstrap)
-            # A promotion signs online roles only. The publisher learns which objects the
-            # last publication proved and is asked for the releases the channels select.
+            # A promotion signs online roles only. The publisher learns which objects earlier
+            # publications sent and proved, and is asked for the releases the channels select.
             self.assertEqual(publish.call_args.args[5], ["releases/31.json"])
             self.assertEqual(publish.call_args.kwargs["proven"], held)
             self.assertNotIn(f"metadata/{checked.versions['canary']}.canary.json", held)

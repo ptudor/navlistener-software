@@ -296,7 +296,7 @@ def public_timestamp(origins, read):
     return values[0]
 
 def proven_objects(cache, files, previous_timestamp):
-    """Name the objects an earlier publication already read back through both origins.
+    """Name the objects an earlier publication already uploaded and read back through both origins.
 
     The local cache advances only to a publication that finished, so every
     object it holds was read back when it was new. Origins without a timestamp
@@ -518,7 +518,10 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
         files = {name: (candidate / name).read_bytes() for name in index}
         repository = Repository(candidate, signers); repository.load(bootstrap, renewing=tx.get("action") in RENEWALS)
         cache = Path(config["state_dir"]) / "repository"
-        proven = proven_objects(cache, files, tx["previous_timestamp"])
+        # Only the objects this publication adds are sent. A transaction that is
+        # past its commit point is here again because verification did not
+        # finish, so it sends every object: that restores one the origin lost.
+        proven = frozenset() if tx["phase"] == "published" else proven_objects(cache, files, tx["previous_timestamp"])
         targets = proof_targets(repository, proven)
         def committed():
             tx["phase"] = "published"; save_transaction(directory, tx, signers)

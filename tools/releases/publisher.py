@@ -63,13 +63,11 @@ def fetch(origin, path, expected=None, *, opener=None):
         return data
 
 def upload(command, track, path, data, previous_timestamp=None):
-    """Offer one object to the origin. Return True when it already held these bytes."""
     header = {"track": track, "path": path, "length": len(data), "sha256": digest(data), "previous_timestamp": previous_timestamp}
     result = subprocess.run(command, input=encoded(header) + b"\n" + data, stdout=subprocess.PIPE, check=True, timeout=120)
     receipt = json.loads(result.stdout)
     if receipt.get("sha256") != header["sha256"]:
         raise ValueError("publisher receipt does not match the uploaded object")
-    return receipt.get("already_present") is True
 
 class OriginFetcher(FetcherInterface):
     def __init__(self, origin, read):
@@ -128,21 +126,20 @@ def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
 def publish(command, track, files, previous_timestamp, bootstrap, targets, checkpoint=lambda: None, *, read=None, proven=frozenset()):
     """Publish a repository, committing with the timestamp, then prove the targets.
 
-    Every object is offered to the origin, which keeps the immutable bytes it
-    holds, stores what it lacks, and refuses anything different. An object is
-    then read back through both hostnames unless this publication left it as
-    it was: an earlier publication read it back (it is in proven) and the
-    origin reports that it already held the same bytes. An object the origin
-    had to store, or one an interrupted publication uploaded and never read,
-    is read back.
+    An object in proven was uploaded and read back through both hostnames by
+    an earlier publication, and the origin never replaces it, so it is not
+    sent again. Every other object is uploaded and read back through both
+    hostnames before the timestamp makes it reachable. Sending an object twice
+    is safe: the origin keeps the bytes it holds and refuses different ones.
+    With nothing proven, every object is sent, which also restores one the
+    origin has lost.
     """
     read = read or fetch
     origins = ORIGINS[track]
     for path, data in sorted(files.items()):
-        if path == "metadata/timestamp.json":
+        if path == "metadata/timestamp.json" or path in proven:
             continue
-        if upload(command, track, path, data) is True and path in proven:
-            continue
+        upload(command, track, path, data)
         for origin in origins:
             read(origin, path, data)
     # Repeatable after a lost receipt: the adapter accepts byte-identical data.
