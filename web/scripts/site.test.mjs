@@ -74,6 +74,10 @@ test('the site uses family typography and product colors', async () => {
     assert.match(styles, new RegExp(`font-family: "${family}"`), `missing ${family}`)
   }
 
+  const brandColors = { teal: '#2dd4bf', blue: '#58a6ff', purple: '#bc8cff', orange: '#f0883e' }
+  for (const [name, color] of Object.entries(brandColors)) {
+    assert.ok(styles.includes(`--${name}: ${color};`), `Integrity Satellite ${name}`)
+  }
   assert.match(styles, /--signal: #67f5c7;/, 'NavListen turquoise identity')
-  assert.match(styles, /--status-ok: #58a6ff;/, 'IntSat healthy\/info blue')
+  assert.match(styles, /--status-ok: var\(--blue\);/, 'IntSat healthy\/info blue')
 })

@@ -170,8 +170,16 @@ function emailHref(subject) {
     <section id="top" class="hero">
       <div class="hero-grid container">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="pulse-dot"></span> Ground Monitoring for Space Integrity</p>
-          <h1>Satellites broadcast.<br /><em>We listen.</em></h1>
+          <div class="hero-kicker">
+            <p class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> Ground Monitoring for Space Integrity</p>
+            <svg class="brand-stripes" viewBox="0 0 144 56" width="108" height="42" aria-hidden="true" focusable="false">
+              <path fill="var(--teal)" d="M0 0H20L48 56H28Z" />
+              <path fill="var(--blue)" d="M32 0H52L80 56H60Z" />
+              <path fill="var(--purple)" d="M64 0H84L112 56H92Z" />
+              <path fill="var(--orange)" d="M96 0H116L144 56H124Z" />
+            </svg>
+          </div>
+          <h1>Satellites broadcast. <strong>We listen.</strong></h1>
           <p class="hero-lede">
             NavListen records satellite navigation messages so we can study orbits, clocks,
             and signals. Host an observer, explore the data, or help build the tools.

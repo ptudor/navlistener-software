@@ -27,9 +27,9 @@ and comparisons that put other projects down.
   family stack, plus local SVG/PNG artwork. There are no analytics, embeds, or third-party
   runtime requests; the page runs under a strict same-origin CSP.
 - Product colors and constellation identities come from the Integrity Station client.
-- Midnight and graphite surfaces with violet accents connect the site to the data service.
-  The four-color compass mark is shared with Integrity Satellite. Constellation colors
-  retain their own identities; pale neutral sections give the longer page a change of pace.
+- The homepage shares its graphite background, bold headline treatment, and four diagonal
+  stripes with Integrity Satellite Enterprise. Teal, blue, purple, and orange mark the
+  four steps from receiving satellite messages to comparing observations.
 
 The vector brand sources are `public/assets/mark.svg` and `public/assets/og-image.svg`.
 Use `rsvg-convert` to render the mark at 64, 180, and 512 pixels for `favicon.png`,
