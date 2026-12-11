@@ -13,6 +13,7 @@ import {
   duration,
   framesPerMinute,
   groupSatellites,
+  hasService,
   health,
   isNumber,
   signalHealth,
@@ -67,7 +68,10 @@ const homeHref = computed(() => pagePath(props.locale))
 const sectionHref = (section) => props.page === 'map' ? `${pagePath(props.locale)}#${section}` : `#${section}`
 const currentLocaleLabel = computed(() => LOCALE_LABELS[props.locale] || LOCALE_LABELS.en)
 const regionNames = computed(() => new Intl.DisplayNames([props.locale], { type: 'region', fallback: 'none' }))
-const satellites = computed(() => groupSatellites(feeds.svs.data))
+// An E6 row is named for what its satellite is sending, which the has feed
+// knows for the satellites heard in the last five minutes.
+const hasRelays = computed(() => hasService(feeds.has.data, elapsed(feeds.has))?.relays || [])
+const satellites = computed(() => groupSatellites(feeds.svs.data, hasRelays.value))
 const presentSystems = computed(() => {
   const ids = new Set(satellites.value.map((satellite) => satellite.id))
   return SYSTEMS.filter((system) => ids.has(system.id))
@@ -77,6 +81,7 @@ const preoperationalCount = computed(() => satellites.value.filter((satellite) =
 const galileoEOMCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('galileoeom')).length)
 const hasGPSL5Context = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).preOperational)))
 const hasReceptionOnlyContext = computed(() => satellites.value.some((satellite) => satellite.healthKinds.includes('receptiononly')))
+const hasServiceSignalContext = computed(() => satellites.value.some((satellite) => satellite.healthKinds.includes('service')))
 const hasGalileoEOMContext = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).galileoEOM)))
 const hasOSNMAContext = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => typeof signal.osnma_data_status === 'string' && signal.osnma_data_status)))
 const activeSystems = computed(() => {
@@ -213,8 +218,22 @@ function healthText(info) {
     'Inconsistent status': 'health.inconsistent_status',
     'Alert page observed': 'health.alert_page_observed',
     'Not decoded': 'health.not_decoded',
+    'Relaying HAS': 'health.has_relaying',
+    'HAS in test': 'health.has_test',
+    'HAS do not use': 'health.has_do_not_use',
+    'Dummy pages': 'health.has_dummy',
+    'HAS signal': 'health.has_signal',
   }
   return t(keys[info.name] || 'satellite.unknown')
+}
+
+// The detail card's raw value. E6 has none: no Galileo message carries its health.
+function rawHealthText(signal) {
+  return signalHealth(signal).service ? t('satellite.no_health_on_e6') : healthText(health([signal]))
+}
+
+function hasStatusText(status) {
+  return t({ operational: 'has.status_operational', test: 'has.status_test', do_not_use: 'has.status_do_not_use' }[status] || 'has.status_reserved')
 }
 
 function orbitReference(signal) {
@@ -572,6 +591,7 @@ onBeforeUnmount(() => {
                     <span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span>
                     <a v-if="signalHealth(signal).preOperational" class="signal-context" href="#gps-l5-note" :aria-label="t('satellite.l5_context')" :title="t('satellite.l5_note')">ⓘ</a>
                     <a v-if="signalHealth(signal).receptionOnly" class="signal-context" href="#reception-only-note" :aria-label="t('satellite.reception_only_context')" :title="t('satellite.reception_only_note')">ⓘ</a>
+                    <a v-if="signalHealth(signal).service" class="signal-context" href="#has-signal-note" :aria-label="t('satellite.has_signal_context')" :title="t('satellite.has_signal_note')">ⓘ</a>
                     <a v-if="signalHealth(signal).galileoEOM" class="signal-context" href="#galileo-eom-note" :aria-label="t('satellite.eom_context')" :title="t('satellite.eom_note')">ⓘ</a>
                     <a v-if="signal.osnma_data_status === 'distributing'" class="signal-context" href="#osnma-note" :aria-label="t('satellite.osnma_context')" :title="t('satellite.osnma_note')">ⓘ</a>
                   </li></ul></td>
@@ -586,11 +606,13 @@ onBeforeUnmount(() => {
                         <h3><span>{{ displaySignalName(signal) }}</span><span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span></h3>
                         <p v-if="signalHealth(signal).preOperational" class="signal-note">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
                         <p v-if="signalHealth(signal).receptionOnly" class="signal-note">{{ t('satellite.reception_only_note') }}</p>
+                        <p v-if="signalHealth(signal).service" class="signal-note">{{ t('satellite.has_signal_note') }}</p>
                         <p v-if="signalHealth(signal).galileoEOM" class="signal-note">{{ t('satellite.eom_note') }}</p>
                         <p v-if="signal.galileo_alert_page === true" class="signal-note">{{ t('satellite.alert_page_note') }}</p>
                         <dl class="facts">
                           <dt>{{ t('satellite.signal_id') }}</dt><dd>{{ count(signal.sigid) }}</dd>
-                          <dt>{{ t('satellite.raw_broadcast_health') }}</dt><dd>{{ healthText(health([signal])) }}</dd>
+                          <dt>{{ t('satellite.raw_broadcast_health') }}</dt><dd>{{ rawHealthText(signal) }}</dd>
+                          <template v-if="signalHealth(signal).hasStatus"><dt>{{ t('satellite.has_status') }}</dt><dd>{{ hasStatusText(signalHealth(signal).hasStatus) }}</dd></template>
                           <template v-if="signal.galileo_sis_status"><dt>{{ t('satellite.sis_status') }}</dt><dd>{{ galileoSISStatusText(signal.galileo_sis_status) }}</dd></template>
                           <template v-if="isNumber(signal.galileo_shs)"><dt>{{ t('satellite.shs') }}</dt><dd>{{ galileoSHSText(signal.galileo_shs) }}</dd></template>
                           <template v-if="isNumber(signal.galileo_dvs)"><dt>{{ t('satellite.dvs') }}</dt><dd>{{ galileoDVSText(signal.galileo_dvs) }}</dd></template>
@@ -620,6 +642,7 @@ onBeforeUnmount(() => {
       <p class="feed-note" :data-tone="feedNoteTone('svs')">{{ feedNote('svs') }}</p>
       <p v-if="hasGPSL5Context" id="gps-l5-note" class="feed-note" tabindex="-1">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
       <p v-if="hasReceptionOnlyContext" id="reception-only-note" class="feed-note" tabindex="-1">{{ t('satellite.reception_only_note') }}</p>
+      <p v-if="hasServiceSignalContext" id="has-signal-note" class="feed-note" tabindex="-1">{{ t('satellite.has_signal_note') }}</p>
       <p v-if="hasGalileoEOMContext" id="galileo-eom-note" class="feed-note" tabindex="-1">{{ t('satellite.eom_note') }}</p>
       <p v-if="hasOSNMAContext" id="osnma-note" class="feed-note" tabindex="-1">{{ t('satellite.osnma_note') }}</p>
     </section>

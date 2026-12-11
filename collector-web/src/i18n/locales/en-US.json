@@ -76,7 +76,12 @@
     "in_test": "In test",
     "inconsistent_status": "Inconsistent status",
     "alert_page_observed": "Alert page observed",
-    "not_decoded": "Not decoded"
+    "not_decoded": "Not decoded",
+    "has_relaying": "Relaying HAS",
+    "has_test": "HAS in test",
+    "has_do_not_use": "HAS: do not use",
+    "has_dummy": "Dummy pages",
+    "has_signal": "HAS signal"
   },
   "metrics": {
     "label": "Collector overview",
@@ -125,6 +130,10 @@
     "l5_source": "GPS.gov service status",
     "reception_only_context": "About reception-only signals",
     "reception_only_note": "Reception only means a station received the signal and its navigation message passed its parity or CRC check, but this collector has not decoded that signal’s broadcast health. Reception does not establish signal health or navigation accuracy. Additional flags remain visible.",
+    "has_signal_context": "About E6 rows",
+    "has_signal_note": "E6 carries Galileo’s High Accuracy Service, not a health report for the satellite sending it, and no health is broadcast for E6. This row shows what the satellite is sending: the service’s messages or dummy pages. Both are normal, and neither is a statement about the satellite’s health.",
+    "no_health_on_e6": "None broadcast for E6",
+    "has_status": "Service status",
     "eom_context": "About Galileo Extended Operations Mode",
     "eom_note": "Galileo Extended Operations Mode is a distinct broadcast operating state with reduced ranging accuracy, not an unhealthy signal. DVS working-without-guarantee and SISA no-accuracy-prediction conditions still take precedence as Marginal.",
     "osnma_context": "About OSNMA protocol data",

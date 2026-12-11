@@ -94,3 +94,18 @@ test('the High Accuracy Service has its own section and never fails the page sta
     assert.match(locale.has.feed_note, /does not apply the corrections or assess their accuracy/)
   }
 })
+
+test('E6 rows are labelled by the service state the has feed reports', async () => {
+  const app = await readFile(path.join(root, 'src/App.vue'), 'utf8')
+  assert.match(app, /const hasRelays = computed\(\(\) => hasService\(feeds\.has\.data, elapsed\(feeds\.has\)\)\?\.relays \|\| \[\]\)/)
+  assert.match(app, /groupSatellites\(feeds\.svs\.data, hasRelays\.value\)/)
+  assert.match(app, /id="has-signal-note"/)
+  assert.match(app, /rawHealthText\(signal\)/)
+  for (const localeName of SUPPORTED_LOCALES) {
+    const locale = JSON.parse(await readFile(path.join(root, `src/i18n/locales/${localeName}.json`), 'utf8'))
+    assert.equal(locale.health.has_relaying, 'Relaying HAS')
+    assert.equal(locale.health.has_dummy, 'Dummy pages')
+    // The note says outright that the row is not a health statement.
+    assert.match(locale.satellite.has_signal_note, /neither is a statement about the satellite’s health/)
+  }
+})

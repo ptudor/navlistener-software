@@ -11,9 +11,11 @@
   relaying it, and shown in a new section of the collector page. The collector reports what
   was broadcast; it does not apply the corrections or judge their accuracy. Every page that
   passes its CRC also counts as reception of E6 from that satellite: stations gain the `2:8`
-  capability and satellites an `E##@8` row, reception only. A station that receives E6 with
-  gaps of more than 15 minutes will therefore raise `capability_signal_lost` for it, as for
-  any other signal. E6-B frames are stored as GNF1 type `0x22` (`GalCnav`); the mapping is
+  capability and satellites an `E##@8` row with no health (`health_code` 0), which the
+  collector page labels by what the satellite is sending: the service's messages or dummy
+  pages. A station that receives E6 with gaps of more than 15 minutes will therefore raise
+  `capability_signal_lost` for it, as for any other signal. E6-B frames are stored as GNF1
+  type `0x22` (`GalCnav`); the mapping is
   the same in the collector, the C feeder and the ESP32, and frames from firmware that still
   sends type 0 are stored under `0x22` too. The decoder reproduces both worked examples of the
   ICD and its generator matrix, and was run on six hours of pages from one station (7,172

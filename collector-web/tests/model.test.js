@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { capabilityName, duration, framesPerMinute, groupSatellites, hasService, health, signalHealth, signalName, skyView, validateEnvelope } from '../src/model.js'
+import { capabilityName, duration, framesPerMinute, groupSatellites, hasService, health, isHASSignal, signalHealth, signalName, skyView, validateEnvelope } from '../src/model.js'
 
 test('satellites retain every signal health category and reception age', () => {
   const satellites = groupSatellites({ svs: {
@@ -247,7 +247,7 @@ test('the High Accuracy Service view orders satellites and keeps what the servic
   assert.equal(g05.clockState, 'do_not_use')
   assert.deepEqual(view.excluded, ['G05'])
   // Relays are the satellites heard in the last five minutes; one sends dummy pages.
-  assert.deepEqual(view.relays.map(({ name, data }) => [name, data]), [['E02', true], ['E05', false], ['E36', true]])
+  assert.deepEqual(view.relays.map(({ name, data, status }) => [name, data, status]), [['E02', true, 'operational'], ['E05', false, ''], ['E36', true, 'operational']])
   assert.equal(view.relaying, 2)
 })
 
@@ -290,4 +290,48 @@ test('the has envelope is null or an object and E6 is a named signal', () => {
   assert.equal(validateEnvelope('has', { ...envelope, data: { ...envelope.data, audience: 'private' } }), null)
   assert.equal(signalName({ gnssid: 2, sigid: 8 }), 'E6')
   assert.equal(capabilityName({ gnss: 2, sig: 8 }), 'E6')
+})
+
+test('an E6 row is named for what its satellite is sending, not for a health it cannot have', () => {
+  const feed = Object.freeze({ svs: Object.freeze({
+    e1: Object.freeze({ gnssid: 2, svid: 36, sigid: 0, name: 'E36', health_code: 1 }),
+    relaying: Object.freeze({ gnssid: 2, svid: 36, sigid: 8, name: 'E36', health_code: 0, last_seen_s: 1 }),
+    dummy: Object.freeze({ gnssid: 2, svid: 5, sigid: 8, name: 'E05', health_code: 0, last_seen_s: 2 }),
+    silent: Object.freeze({ gnssid: 2, svid: 12, sigid: 8, name: 'E12', health_code: 0, last_seen_s: 1900 }),
+  }) })
+  const satellites = groupSatellites(feed, hasService(hasFeed).relays)
+  const e6 = (svid) => satellites.find((satellite) => satellite.svid === svid).signals.find(isHASSignal)
+
+  const relaying = signalHealth(e6(36))
+  assert.deepEqual([relaying.name, relaying.tone, relaying.kind, relaying.hasStatus], ['Relaying HAS', 'ok', 'service', 'operational'])
+  assert.equal(relaying.receptionOnly, false)
+  const dummy = signalHealth(e6(5))
+  assert.deepEqual([dummy.name, dummy.tone, dummy.kind, dummy.hasStatus], ['Dummy pages', '', 'service', undefined])
+  // Not among the satellites heard in the last five minutes: only what the signal is.
+  const silent = signalHealth(e6(12))
+  assert.deepEqual([silent.name, silent.tone, silent.kind], ['HAS signal', '', 'service'])
+
+  // It is a service state, so it is in no health category and hides no other signal's.
+  assert.deepEqual(satellites.map(({ name, healthKinds }) => [name, healthKinds]), [['E05', ['service']], ['E12', ['service']], ['E36', ['ok', 'service']]])
+  // The feed row is the contract and is left as served.
+  assert.equal(feed.svs.relaying.health_code, 0)
+  assert.equal('hasRelay' in feed.svs.relaying, false)
+  assert.equal(e6(36).last_seen_s, 1)
+})
+
+test('an E6 row carries the status of the pages its satellite relays', () => {
+  const row = { gnssid: 2, svid: 36, sigid: 8, health_code: 0 }
+  const withStatus = (status) => signalHealth({ ...row, hasRelay: { svid: 36, data: true, status } })
+  assert.deepEqual([withStatus('test').name, withStatus('test').tone], ['HAS in test', 'warning'])
+  assert.deepEqual([withStatus('do_not_use').name, withStatus('do_not_use').tone], ['HAS do not use', 'error'])
+  assert.deepEqual([withStatus('reserved').name, withStatus('reserved').tone, withStatus('reserved').kind], ['Relaying HAS', '', 'service'])
+  // Without the has feed every E6 row still reads as a service signal, never as reception only.
+  for (const satellite of groupSatellites({ svs: { a: row } })) {
+    assert.deepEqual(satellite.signals.map((signal) => signalHealth(signal).name), ['HAS signal'])
+  }
+  assert.equal(signalHealth(row).receptionOnly, false)
+  // Only Galileo's sigid 8 is the service signal: BeiDou's sigid 8 is B2a and keeps its health.
+  assert.equal(isHASSignal({ gnssid: 3, sigid: 8 }), false)
+  assert.equal(signalHealth({ gnssid: 3, svid: 19, sigid: 8, health_code: 0 }).name, 'Reception only')
+  assert.equal(signalHealth({ gnssid: 3, svid: 19, sigid: 8, health_code: 1 }).name, 'OK')
 })

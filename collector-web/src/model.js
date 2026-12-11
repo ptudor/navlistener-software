@@ -74,7 +74,33 @@ function galileoSISHealth(signal) {
   }
 }
 
+// E6-B carries the Galileo High Accuracy Service, not a health report for the
+// satellite sending it, and no Galileo message carries a health for E6. So an
+// E6 row is named for what the satellite is sending, which the `has` feed
+// knows (groupSatellites attaches it): the service's messages, with the
+// status their pages carry, or dummy pages. Without that feed, or once the
+// satellite's last page is five minutes old, the row says only what the
+// signal is. None of these is a health state: they have their own kind, so
+// they stay out of the health filters and the flag counts.
+const HAS_RELAY_STATES = {
+  operational: { name: 'Relaying HAS', tone: 'ok' },
+  test: { name: 'HAS in test', tone: 'warning' },
+  do_not_use: { name: 'HAS do not use', tone: 'error' },
+}
+
+export const isHASSignal = (signal) => signal.gnssid === 2 && signal.sigid === 8
+
+function hasSignalState(signal) {
+  const relay = signal.hasRelay
+  const state = { kind: 'service', service: true, preOperational: false, receptionOnly: false }
+  if (!relay) return { ...state, name: 'HAS signal', tone: '' }
+  if (!relay.data) return { ...state, name: 'Dummy pages', tone: '' }
+  // A status this page does not know is still a satellite relaying the service.
+  return { ...state, ...(HAS_RELAY_STATES[relay.status] || { name: 'Relaying HAS', tone: '' }), hasStatus: relay.status }
+}
+
 export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
+  if (isHASSignal(signal)) return hasSignalState(signal)
   const broadcast = health([signal])
   const preOperational = l5ServiceStatus.phase === 'pre-operational'
     && signal.gnssid === 0 && [6, 7].includes(signal.sigid)
@@ -158,10 +184,14 @@ export function skyView(observer) {
   return { heard: sky.heard, peak: sky.peak, window, day: window >= 85500 }
 }
 
-export function groupSatellites(feed) {
+// relays are the satellites the `has` feed lists as heard on E6 (hasService);
+// an E6 row takes its satellite's entry as `hasRelay`, on a copy of the row.
+export function groupSatellites(feed, relays = []) {
   const groups = new Map()
-  for (const signal of Object.values(feed?.svs || {})) {
-    if (!signal || !isNumber(signal.gnssid) || !isNumber(signal.svid) || !isNumber(signal.sigid)) continue
+  const relayBySatellite = new Map(relays.map((relay) => [relay.svid, relay]))
+  for (const row of Object.values(feed?.svs || {})) {
+    if (!row || !isNumber(row.gnssid) || !isNumber(row.svid) || !isNumber(row.sigid)) continue
+    const signal = isHASSignal(row) ? { ...row, hasRelay: relayBySatellite.get(row.svid) || null } : row
     const key = `${signal.gnssid}-${signal.svid}`
     if (!groups.has(key)) {
       groups.set(key, {
@@ -233,7 +263,7 @@ export function hasService(data, elapsed = 0) {
     .sort((left, right) => left.id - right.id || left.svid - right.svid)
   const relays = Object.entries(has.relays && typeof has.relays === 'object' ? has.relays : {})
     .filter(([, relay]) => relay && isNumber(relay.svid) && isNumber(relay.last_seen_s) && relay.last_seen_s + elapsed <= 300)
-    .map(([name, relay]) => ({ name, svid: relay.svid, data: relay.data === true }))
+    .map(([name, relay]) => ({ name, svid: relay.svid, data: relay.data === true, status: relay.data === true && typeof relay.status === 'string' ? relay.status : '' }))
     .sort((left, right) => left.svid - right.svid)
   const corrected = [...new Set(satellites.map((satellite) => satellite.id))]
     .map((id) => ({ id, count: satellites.filter((satellite) => satellite.id === id).length }))

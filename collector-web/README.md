@@ -47,7 +47,15 @@ claim. Its feed is fetched with the others but is not part of the page's status 
 because a collector that hears no E6 has not failed to update.
 
 A Galileo satellite heard on E6 also gains an `E6` signal row. E6-B carries the service,
-not its own satellite's health, so that row is always `Reception only`.
+not its own satellite's health, and no Galileo message carries a health for E6, so the
+row is not called `Reception only`: that term is for health the collector has yet to
+decode. The row is named for what the satellite is sending, taken from the `has` feed's
+list of satellites heard in the last five minutes: `Relaying HAS` (or `HAS in test`,
+`HAS: do not use`, by the status its pages carry) or `Dummy pages`. A satellite not in
+that list, or any E6 row while the `has` feed is unavailable, reads `HAS signal`. None of
+these is a health state. They form their own category, outside the health filters and the
+flag counts, and the detail card says no health is broadcast for E6. The `svs` feed is
+unchanged: the row is still served with `health_code=0`.
 
 OSNMA is displayed only as protocol-data observation on Galileo E1-B. The
 collector does not yet verify the TESLA root, chain keys or navigation-data tags,
