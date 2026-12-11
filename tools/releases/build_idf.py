@@ -94,7 +94,7 @@ def main():
     selected = provenance.get("esp_pqc", {})
     if selected.get("revision") != pin["esp_pqc_revision"] or selected.get("dirty") is not False:
         raise ValueError("release build did not select the pinned esp-pqc TLS implementation")
-    # The esp-pqc build solves its lock afresh. Refuse any component the review did not cover.
+    # Only the local mbedtls override may differ from the committed resolution.
     if selected.get("dependencies_match_committed_lock") is not True:
         raise ValueError("release build resolved components that differ from the committed dependencies.lock")
     check_dirty(source, provenance)

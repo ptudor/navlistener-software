@@ -21,9 +21,8 @@ def git(path, *args):
 def matches_committed_lock(root, lock):
     """Whether an esp-pqc build resolved exactly what dependencies.lock records.
 
-    esp-pqc adds its mbedtls override to the resolution, so IDF solves that build's
-    lock afresh in the build directory and never reads the committed one. The
-    override is the only entry the two may differ by.
+    IDF adds esp-pqc's local mbedtls override to a build-directory copy of the
+    committed resolution. Every other entry must match.
     """
     committed = yaml.safe_load((root / 'dependencies.lock').read_text())
     resolved = dict(lock['dependencies'])
