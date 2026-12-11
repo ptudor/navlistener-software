@@ -418,7 +418,7 @@ static void forwarded_test(void)
         {"ReceiverStatus", 4014}, {"RFStatus", 4092}, {"ReceiverSetup", 5902}, {"GPSRawCA", 4017},
         {"GPSRawL2C", 4018}, {"GPSRawL5", 4019}, {"GLORawCA", 4026}, {"GALRawFNAV", 4022},
         {"GALRawINAV", 4023}, {"GEORawL1", 4020}, {"BDSRaw", 4047}, {"BDSRawB2a", 4219},
-        {"QZSRawL1CA", 4066}, {"QZSRawL2C", 4067}, {"QZSRawL5", 4068},
+        {"BDSRawB1C", 4218}, {"QZSRawL1S", 4228}, {"QZSRawL1CA", 4066}, {"QZSRawL2C", 4067}, {"QZSRawL5", 4068},
     };
     const char *const *list;
     const size_t steps = sbf_control_commands(&list);

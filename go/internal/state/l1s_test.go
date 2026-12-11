@@ -652,7 +652,7 @@ func TestDCReportTermsAreVerbatim(t *testing.T) {
 	s := New(4)
 	s.Apply(l1sTestFrame("x20", 2, l1sTestStart, l1sTestReport))
 	terms := s.FeedL1S(l1sTestStart).ReportTerms
-	if terms == nil || len(terms.DisclaimerOfLiability) != 4 || len(terms.AdditionalTermsOfUse) != 2 || !strings.HasPrefix(terms.Source, "IS-QZSS-DCR-016") {
+	if terms == nil || len(terms.DisclaimerOfLiability) != 4 || len(terms.AdditionalTermsOfUse) != 2 || !strings.HasPrefix(terms.Source, "IS-QZSS-DCR-017") {
 		t.Fatalf("report terms = %+v", terms)
 	}
 	sum := sha256.Sum256([]byte(strings.Join(append(append([]string(nil), terms.DisclaimerOfLiability...), terms.AdditionalTermsOfUse...), " ")))
@@ -672,5 +672,106 @@ func TestDCReportTermsAreVerbatim(t *testing.T) {
 	terms.DisclaimerOfLiability[0], terms.AdditionalTermsOfUse[0] = "", ""
 	if again := s.FeedL1S(l1sTestStart).ReportTerms; again.DisclaimerOfLiability[0] == "" || again.AdditionalTermsOfUse[0] == "" {
 		t.Error("the feed shares its terms with its consumers")
+	}
+}
+
+func TestL1SDCXReceptionAndContent(t *testing.T) {
+	s := New(4)
+	at := l1sTestStart
+	alert := []uint32{0x53b0604d, 0xe19524cd, 0xa305b2c1, 0xe355b578, 0x00000ccc, 0x00000000, 0x00000010, 0x22a81880}
+	repeat := l1sTestEdit(alert, l1sTestField{14, 10, 513}, l1sTestField{220, 6, 63})
+	update := l1sTestEdit(alert, l1sTestField{24, 2, 2})
+	clear := l1sTestEdit(alert, l1sTestField{24, 2, 3})
+	s.Apply(l1sTestFrame("one", 2, at.Add(42*time.Second), repeat))
+	s.Apply(l1sTestFrame("two", 3, at, alert)) // later delivery of an earlier observation
+	s.Apply(l1sTestFrame("one", 2, at.Add(43*time.Second), update))
+	s.Apply(l1sTestFrame("one", 2, at.Add(44*time.Second), clear))
+	s.Apply(l1sTestFrame("two", 3, at.Add(45*time.Second), l1sTestDCX))
+	s.Apply(l1sTestFrame("one", 2, at.Add(45*time.Second), l1sTestReport))
+	now := at.Add(time.Minute)
+	f := s.FeedL1S(now)
+	if len(f.DCX) != 3 || f.DCX[0].MessageType != "all_clear" || f.DCX[1].MessageType != "update" || f.DCX[2].MessageType != "alert" || len(f.Reports) != 1 || len(f.Reports[0].Body.Areas) != 4 {
+		t.Fatalf("reports = %+v, DCX = %+v", f.Reports, f.DCX)
+	}
+	got := f.DCX[2]
+	wire, err := frame.DecodeQZSSL1S(repeat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FirstSeen != at.Unix() || got.LastSeen != at.Unix()+42 || got.LastSeenS != 18 || !reflect.DeepEqual(got.Relays, []string{"J02", "J03"}) || got.Data != hex.EncodeToString(wire.Data[:]) {
+		t.Fatalf("reception = %+v", got.ReportReception)
+	}
+	j2, j3 := f.Relays["J02"], f.Relays["J03"]
+	if j2.DCXNull == nil || *j2.DCXNull || j3.DCXNull == nil || !*j3.DCXNull || j3.DCXDesignation.Mask != 96 || f.DCXSource == "" {
+		t.Fatalf("relays = %+v, source = %q", f.Relays, f.DCXSource)
+	}
+	got.Extension.Areas[0].Name = ""
+	*j3.DCXNull = false
+	f.Reports[0].Body.Areas[0].Warning.Name = ""
+	next := s.FeedL1S(now)
+	if next.DCX[2].Extension.Areas[0].Name == "" || !*next.Relays["J03"].DCXNull || next.Reports[0].Body.Areas[0].Warning.Name == "" {
+		t.Fatal("editing a returned snapshot changed the store")
+	}
+	later := now.Add(25 * time.Hour)
+	s.Apply(l1sTestFrame("one", 2, later, l1sTestDCX))
+	if f := s.FeedL1S(later); f == nil || len(f.DCX) != 0 || len(f.Reports) != 0 {
+		t.Fatalf("expired reports = %+v", f)
+	}
+}
+
+func TestL1SDCXRetentionAndTestHold(t *testing.T) {
+	s := New(4)
+	at := l1sTestStart
+	for i := 0; i < l1sReportLimit+2; i++ {
+		s.Apply(l1sTestFrame("one", 2, at.Add(time.Duration(i)*time.Second), l1sTestMessage(44, l1sTestField{24, 2, 1}, l1sTestField{50, 14, uint64(i + 1)})))
+	}
+	s.Apply(l1sTestFrame("one", 2, at.Add(-time.Minute), l1sTestMessage(44, l1sTestField{24, 2, 3})))
+	now := at.Add(time.Duration(l1sReportLimit+3) * time.Second)
+	s.Apply(l1sTestFrame("one", 2, now, l1sTestReport))
+	s.Apply(l1sTestFrame("one", 3, now, l1sTestMessage(0)))
+	s.Apply(l1sTestFrame("one", 3, now.Add(time.Second), l1sTestMessage(44, l1sTestField{24, 2, 3})))
+	f := s.FeedL1S(now.Add(2 * time.Second))
+	if len(s.l1s.dcx) != l1sReportLimit || len(f.DCX) != l1sReportFeedLimit || len(f.Reports) != 1 || f.DCX[0].OnsetCode != l1sReportLimit+2 || f.Relays["J03"].DCXDesignation != nil {
+		t.Fatalf("held %d, served %d and %d DCR, relay %+v", len(s.l1s.dcx), len(f.DCX), len(f.Reports), f.Relays["J03"])
+	}
+	for _, r := range s.l1s.dcx {
+		if r.last.Before(at.Add(2 * time.Second)) {
+			t.Fatal("a stale replay displaced a newer report")
+		}
+	}
+}
+
+func TestL1SNankaiHeadlineReassembly(t *testing.T) {
+	s := New(4)
+	at := l1sTestStart
+	page := func(n int, data []byte) []uint32 {
+		fields := []l1sTestField{{17, 4, 4}, {21, 4, 12}, {25, 5, 11}, {53, 4, 2}, {201, 6, uint64(n)}, {207, 6, 2}, {214, 6, 1}}
+		for i, b := range data {
+			fields = append(fields, l1sTestField{57 + 8*i, 8, uint64(b)})
+		}
+		return l1sTestMessage(43, fields...)
+	}
+	// Split a three-byte character across pages; each part alone is invalid UTF-8.
+	second := page(2, []byte{0x9c, 0xb0})
+	first := page(1, []byte("12345678901234567\xe5"))
+	s.Apply(l1sTestFrame("x20", 2, at, second))
+	if got := s.FeedL1S(at).Reports[0]; got.Headline != "" || got.Body.Page.Text != "" {
+		t.Fatalf("partial = %+v", got)
+	}
+	s.Apply(l1sTestFrame("x20", 2, at.Add(time.Second), first))
+	if got := s.FeedL1S(at.Add(time.Second)).Reports[0]; got.Headline != "12345678901234567地" {
+		t.Fatalf("complete headline = %q", got.Headline)
+	}
+	diff := page(2, []byte("another ending"))
+	// A different information serial is a separate report.
+	s.Apply(l1sTestFrame("x20", 2, at, l1sTestEdit(diff, l1sTestField{53, 4, 4})))
+	if got := s.FeedL1S(at.Add(time.Second)).Reports[0].Headline; got == "" {
+		t.Fatal("unrelated report invalidated the headline")
+	}
+	s.Apply(l1sTestFrame("x20", 2, at, diff))
+	for _, report := range s.FeedL1S(at.Add(time.Second)).Reports {
+		if report.Headline != "" {
+			t.Fatal("assembled a headline from conflicting page contents")
+		}
 	}
 }

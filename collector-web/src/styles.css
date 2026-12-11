@@ -321,3 +321,10 @@ footer .wrap { padding-block: 26px; color: var(--muted); font-size: 11px; }
 @media (prefers-reduced-motion: no-preference) {
   a, button { transition: color .15s, background-color .15s, border-color .15s; }
 }
+
+.l1s-content { margin-top: .35rem; font-weight: normal; white-space: normal; }
+.l1s-content summary { cursor: pointer; }
+.l1s-content dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem .8rem; }
+.l1s-content dd { margin: 0; }
+.l1s-reports .l1s-instruction { white-space: normal; min-width: 12rem; max-width: 30rem; }
+.l1s-content ul { padding-inline-start: 1.2rem; }

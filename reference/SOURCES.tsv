@@ -33,6 +33,9 @@ EGNOS-SDD-OS.pdf	commit	3a6ddeb601c9c0acdba5c1c6a71eca54f4f513e26107e70b61f444f9
 
 # ---- QZSS (Cabinet Office, Japan) — DCR has an explicit redistribution clause; PNT/L1S/L6 grant use only ----
 QZSS-DCR.pdf	commit	07cc143ea7d03b486392b16f348ca291adf758f9d81ae4c457f3e89a165fa516	3645953	https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcr-016.pdf
+QZSS-DCR-017.pdf	commit	24bc3a2f62b22f0b46d9e01a2ed1cb61bc6c77b257567fc8588baf390a2ab84c	2715367	https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcr-017.pdf
+QZSS-DCX.pdf	local	038dd2c130998514ae4001545cc9ce99905a8a94fe6b3a9ae1ee1018605f299e	2508806	https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcx-004.pdf
+EWSS-CAMF.pdf	local	609f61c2c6f881acdce1f23df0f01bd33c4a164205da4f52237571ff000eb04c	2032409	https://www.gsc-europa.eu/sites/default/files/sites/all/files/EWSS-CAMF_in_force.pdf
 QZSS-PNT-006.pdf	local	ed8097704f2335180aba8cbf5d4a5240518674eeb4d8ba7e752856a3cfbc49fb	4131112	https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-pnt-006.pdf
 QZSS-L1S.pdf	local	26acfb4b803990a1f72beab6e6a3c0fda161cff2255aa3277738206724877b73	1169920	https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-l1s-009.pdf
 QZSS-L6.pdf	local	c7de5e845bdac6815350a717cd486d04ddddd25c09edcc4099a3bef48140a1ff	1505520	https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-l6-008.pdf

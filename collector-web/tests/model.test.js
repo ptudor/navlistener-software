@@ -510,3 +510,21 @@ test('reports are shown only with the terms they are passed on under', () => {
     assert.equal(withheld.slas.satellite, 'J02')
   }
 })
+
+test('JMA and DCX report keys preserve the version and ignore retransmission metadata', () => {
+  const body = { areas: [{ region: { code: 2020, name: '三陸沖西部' }, warning: { code: 21, name: '海上強風警報' } }] }
+  const base = { ...l1sFeed.l1s.reports[0], body, data: '0'.repeat(51) + '400' }
+  const dcx = { ...base, message_type: 'test', severity: 'severe', instruction: { code: 126 } }
+  const snapshot = { l1s: { ...l1sFeed.l1s, reports: [base], dcx: [dcx], dcx_source: 'DCX / CAMF' } }
+  const view = l1sService(snapshot)
+  assert.equal(view.reports[0].body.areas[0].region.name, '三陸沖西部')
+  assert.deepEqual([view.dcx[0].type, view.dcx[0].severity, view.dcxSource, view.relayed], ['test', 'severe', 'DCX / CAMF', 2])
+  const changed = (data) => l1sService({ l1s: { ...snapshot.l1s, dcx: [{ ...dcx, data }] } }).dcx[0].key
+  assert.equal(changed('ffc' + '0'.repeat(48) + '7f0'), view.dcx[0].key)
+  assert.notEqual(changed('0'.repeat(51) + '800'), view.dcx[0].key)
+  assert.notEqual(changed('003' + dcx.data.slice(3)), view.dcx[0].key)
+  assert.equal(l1sService(snapshot, 86400).dcx.length, 0)
+  assert.equal(l1sService(snapshot, 86400).reports.length, 0)
+  assert.equal(l1sService({ l1s: { ...snapshot.l1s, report_terms: null } }).dcx.length, 1)
+  assert.deepEqual(l1sService({ l1s: { ...snapshot.l1s, dcx: [null, { ...dcx, data: '?' }] } }).dcx, [])
+})

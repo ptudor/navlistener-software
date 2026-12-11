@@ -554,6 +554,10 @@ Group delays ride MT30 only. MT34 is a complete clock polynomial with no group-d
 
 ### BeiDou B1C B-CNAV1 (`beidou_bcnav1.go`, `beidou_bcnav_blocks.go`)
 
+The collector also accepts Septentrio BDSRawB1C (4218). Each block carries one full frame.
+The collector verifies the BCH satellite identity, then extracts each systematic LDPC data
+portion whose receiver CRC flag passed and verifies its broadcast CRC.
+
 A B-CNAV1 frame lasts 18 s and has three subframes (BDS-SIS-B1C-1.0 Figure 6-1). A u-blox
 receiver delivers each as its own SFRBX on the data component (sigId 6), told apart by
 length alone, and `DecodeBeiDouBCNAV1(words)` chooses by the number of words:
@@ -700,18 +704,23 @@ first byte is trusted. It returns the type, the data field, and for the types it
   satellites in order. −81.92 m means do not use the satellite. More than 14 selected is
   `ErrL1SMessage`: a message holds no more.
 - **51, satellite health**: the satellites flagged unhealthy, in the mask's layout.
-- **43, disaster and crisis report**: the header every category shares (IS-QZSS-DCR-016):
-  classification, category, month, day, hour and minute of issue, information type and
-  version. `DCReportContent()` is the data field without its last six bits, which the ICD
-  reserves and which count the transmissions of one report: it identifies the report.
+- **43, disaster and crisis report.** The header gives the classification, category, UTC issue
+  time, information type and version. `ReportBody()` decodes all twelve JMA category layouts
+  for wire version 1. It returns place names, warnings, quantities and the areas they apply
+  to, including 40-bit river codes. Unknown values keep their broadcast codes. [DCR specification](https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcr-017.pdf)
+- **44, extended disaster and crisis report.** `DCXDesignation()` reads the satellite status,
+  including on MT44 NULL. `DCXMessage()` decodes the common alert, instruction library,
+  target geometry and applicable Japanese extension. The foreign organization-specific
+  extension is available as raw bits. `IsDCXNull()` tests the complete idle-message pattern.
+  [DCX specification](https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcx-004.pdf)
+
+`ReportContent()` gives the deduplication key within a message type. It masks the six
+reserved bits for both services and the ten designation bits for DCX. `Data` preserves the
+entire 212-bit field. Both report accessors decode on demand.
 
 A mask or health satellite is a `SLASSatellite`: the constellation and the receiver's
 satellite number, so a QZSS PRN of 193 to 201 is 1 to 9. `SLASStationName(code)` names the
 thirteen stations of the ICD's Table 4.1.2-4.
-
-Not read: the fields a report's category adds, which are code tables of Japanese place
-names and warnings, and type 44, the DCX messages, whose definition (IS-QZSS-DCX) is not
-among this project's references. Both are returned as the data field.
 
 Checked on 40 minutes of one receiver's frames, 2,384 messages of types 43, 44 and 47 to
 50 from one satellite. The thirteen stations decode to the table's coordinates, and each

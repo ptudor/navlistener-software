@@ -1159,11 +1159,13 @@ func TestL1SFeed(t *testing.T) {
 		t.Fatalf("l1s before any message = %s", got)
 	}
 
-	// A PRN mask and a marine report as QZS-2 sent them (gnss/frame's L1S tests).
+	// Captured mask, marine report and idle message, plus the published L-Alert example.
 	now := s.now()
 	for _, words := range [][]uint32{
 		{0x9ac25381, 0x40720000, 0x00006200, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x377a9800},
 		{0x53adf62c, 0x51800547, 0xe4a97855, 0x2f32abc7, 0x00000000, 0x00000000, 0x00000013, 0x94582440},
+		{0x53b0604d, 0xe19524cd, 0xa305b2c1, 0xe355b578, 0x00000ccc, 0x00000000, 0x00000010, 0x22a81880},
+		{0x9ab0600d, 0xe0000000, 0, 0, 0, 0, 0x00000002, 0x5cf4fbc0},
 	} {
 		s.store.Apply(&ingest.RawFrame{Source: "observer16", GnssID: gnss.QZSS, SvID: 2, SigID: 1, Recv: now, Words: words})
 	}
@@ -1173,7 +1175,10 @@ func TestL1SFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if l1s.SLAS == nil || l1s.SLAS.Satellite != "J02" || len(l1s.SLAS.Satellites) != 14 || l1s.Relays["J02"].SvID != 2 ||
-		len(l1s.Reports) != 1 || l1s.Reports[0].Category != "marine" || l1s.Reports[0].Classification != "regular" {
+		len(l1s.Reports) != 1 || l1s.Reports[0].Category != "marine" || l1s.Reports[0].Classification != "regular" ||
+		l1s.Reports[0].Body == nil || len(l1s.Reports[0].Body.Areas) != 4 || l1s.Reports[0].Body.Areas[0].Region.Name != "三陸沖西部" ||
+		len(l1s.DCX) != 1 || l1s.DCX[0].DCXReport == nil || l1s.DCX[0].Hazard.Code != 74 ||
+		l1s.Relays["J02"].DCXNull == nil || !*l1s.Relays["J02"].DCXNull {
 		t.Fatalf("l1s = %+v", l1s)
 	}
 }

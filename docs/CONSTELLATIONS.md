@@ -60,9 +60,9 @@ where §2.2 marks its block decoded.
 |---|---|---|---|---|---|---|
 | **GPS** | 0 | G | L1 C/A **LNAV** (subframes 1–5); L2C/L5 **CNAV** (msg 10/11/30–37); L1C **CNAV-2** | L1 1575.42, L2 1227.60, L5 1176.45 MHz | IS-GPS-200 (Rev N, 2022); IS-GPS-705 (L5, Rev J); IS-GPS-800 (L1C, Rev J) | **LNAV and CNAV implemented**, including LNAV almanacs; CNAV-2 planned |
 | **Galileo** | 2 | E | E1-B **I/NAV** (word types 0–10, 16 reduced-CED, 17–20 FEC2, 63 dummy); E5a **F/NAV**; E5b **I/NAV**; E6-B **C/NAV** | E1 1575.42, E5a 1176.45, E5b 1207.14, E6 1278.75 MHz | Galileo OS SIS ICD Issue 2.2 (Nov 2025); Galileo HAS SIS ICD 1.0 (E6) | **E1-B I/NAV (including almanacs) and E5a F/NAV implemented**; E5b has CRC, reception, and signal-specific SHS/DVS/SISA status decoding while its ephemeris/clock application remains deferred; **E6-B C/NAV implemented from u-blox frames**: the High Accuracy Service's messages are recovered and served as the `has` feed (`docs/OUTPUT.md §1.6`) |
-| **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I, and subframes 1–3 on B3I), B-CNAV1 (B1C, from u-blox frames) and B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV3 planned** |
+| **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I, and subframes 1–3 on B3I), B-CNAV1 (B1C, from u-blox and Septentrio) and B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV3 planned** |
 | **GLONASS** | 6 | R | L1OF/L2OF **strings 1–15** (eph strings 1–4, time string 5, almanac 6–15) | L1 ~1602+k·0.5625, L2 ~1246+k·0.4375 MHz (FDMA, k=−7..+6); L3OC 1202.025 (CDMA, future) | GLONASS ICD Ed. 5.1 (2008, FDMA); GLONASS ICD CDMA Gen. Desc. Ed. 1.0 (L3OC) | **L1OF/L2OF implemented**, including almanacs; L3OC planned |
-| **QZSS** 🇯🇵 | 5 | J | L1 C/A **LNAV** (GPS-compatible); L2C/L5 **CNAV**; L1C **CNAV-2**; **L1S** (SLAS + DC Report); **L6** (L6D/L6E CLAS/MADOCA) | L1 1575.42, L2 1227.60, L5 1176.45, L1S 1575.42, L6 1278.75 MHz | IS-QZSS-PNT-005 (2023); IS-QZSS-L1S-009; IS-QZSS-DCR-016; IS-QZSS-L6-005 | LNAV/CNAV validation shipped, including LNAV almanacs; **L1S implemented from u-blox frames**: the SLAS augmentation set and the headers of the disaster and crisis reports, served as the `l1s` feed (`docs/OUTPUT.md §1.7`); **CNAV-2/L6 planned** |
+| **QZSS** 🇯🇵 | 5 | J | L1 C/A **LNAV** (GPS-compatible); L2C/L5 **CNAV**; L1C **CNAV-2**; **L1S** (SLAS, DC Report and DCX); **L6** (L6D/L6E CLAS/MADOCA) | L1 1575.42, L2 1227.60, L5 1176.45, L1S 1575.42, L6 1278.75 MHz | IS-QZSS-PNT-005 (2023); IS-QZSS-L1S-009; IS-QZSS-DCR-017; IS-QZSS-DCX-004; IS-QZSS-L6-005 | LNAV/CNAV validation shipped, including LNAV almanacs; **L1S from u-blox and Septentrio** supplies SLAS corrections, JMA report bodies and DCX reports in the `l1s` feed (`docs/OUTPUT.md §1.7`); **CNAV-2/L6 planned** |
 | **NavIC/IRNSS** 🇮🇳 | 7 | I | L5/S **SPS NAV** (master frame, subframes 1–4); **L1 SPS** NAV (NVS-01 onward) | L5 1176.45, S 2492.028, **L1 1575.42** (NVS-01+) MHz | IRNSS SPS ICD Version 1.1 (Aug 2017); NavIC L1 SPS ICD 1.0 (2023) | **planned / captured raw only; no live decoder** |
 | **SBAS** | 1 | S | L1 C/A **MT 0–63** (integrity, fast/long corrections, iono grid, almanac) | L1 1575.42, L5 1176.45 (DFMC, future) MHz | RTCA DO-229 (MOPS, D/E); ICAO Annex 10 SARPs; SBAS L5 DFMC ICD (L5) | **L1 headers, CRC, and MT0 health implemented**; correction payloads and L5 DFMC planned |
 
@@ -218,14 +218,14 @@ The blocks (the block ID's low 13 bits, ignoring the 3-bit revision):
 | `GALRawINAV` | 4023 | Galileo E1-B/E5b I/NAV page → `GalInav` | decoded; a two-band pair only as an alert page |
 | `GALRawCNAV` | 4024 | Galileo E6-B C/NAV page → `GalCnav` | planned; the u-blox frame of the same page is decoded |
 | `BDSRaw` | 4047 | BeiDou B1I/B3I D1/D2 → `BdsD1`/`BdsD2` | D1 decoded; D2 planned |
-| `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` | planned; the u-blox frames of the same message are decoded |
+| `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` | decoded with a BCH satellite check and independent subframe CRCs |
 | `BDSRawB2a` | 4219 | BeiDou B-CNAV2 → `BdsCnav2` | decoded |
 | `BDSRawB2b` | 4242 | BeiDou B-CNAV3 → `BdsCnav3` | planned |
 | `QZSRawL1CA` | 4066 | **QZSS L1 C/A LNAV** → `QzsLnav` | decoded (L1 C/A) |
 | `QZSRawL2C` | 4067 | QZSS L2C CNAV → `QzsCnav` | decoded |
 | `QZSRawL5` | 4068 | QZSS L5 CNAV → `QzsCnav` | decoded |
 | `QZSRawL6` | 4069 | **QZSS L6D/L6E** → `QzsL6` | planned |
-| `QZSRawL1S` | 4228 | **QZSS L1S** SLAS/DC-report → `QzsL1s` | planned; the u-blox frame of the same message is decoded |
+| `QZSRawL1S` | 4228 | **QZSS L1S** SLAS, DC Report and DCX → `QzsL1s` | decoded after receiver and broadcast CRC checks |
 | `QZSRawL1C` | 4227 | QZSS L1C CNAV-2 → `QzsCnav2` | planned |
 | `NAVICRaw` | **4093** | **NavIC L5/S SPS NAV** → `NavicNav` | planned |
 | `NAVICLNAVRaw` | 4259 | NavIC L1 SPS NAV → `NavicL1Nav` | planned |
@@ -236,8 +236,8 @@ Septentrio block 4093 carries NavIC raw navigation data. Its central decoder
 is part of the planned NavIC support.
 
 > **Block-ID provenance.** The established IDs (4017–4026, 4047, 4066–4068, 4093, 4218/4219,
-> 4024) are confirmed against published SBF reference guides. The newest-generation entries —
-> `QZSRawL1S`/`QZSRawL1C`, `QZSRawL6`, `BDSRawB2b`, `GPSRawL1C`, and especially `NAVICLNAVRaw`
+> 4228, 4024) are confirmed against published SBF reference guides. The newest-generation entries —
+> `QZSRawL1C`, `QZSRawL6`, `BDSRawB2b`, `GPSRawL1C`, and especially `NAVICLNAVRaw`
 > (Septentrio may not yet emit a NavIC-L1 raw block at all) — must be re-verified against the
 > receiver's *shipping* firmware SBF Reference Guide and actual capabilities before
 > implementing live block decoders. Septentrio adds raw-nav blocks per firmware
@@ -296,7 +296,7 @@ framing differs:
   - **Health.** QZSS health is signalled in subframe 1 (like GPS) *and* per-signal in the
     almanac pages; `docs/INTEGRITY.md` details the composite.
 
-### 3.2 L1S — SLAS + DC Report (disaster)
+### 3.2 L1S — SLAS, DC Report and DCX
 QZSS L1S (1575.42 MHz, distinct signal, u-blox sigId 1) carries **250-bit messages at 1 Hz**
 in the SBAS block format: an 8-bit preamble, a 6-bit message type, a 212-bit data field and
 a 24-bit CRC-24Q. The receiver numbers an L1S frame by the satellite number it gives the
@@ -311,14 +311,13 @@ sets, which an SBAS satellite does not.
   satellites not to be used. Type 0 puts the sending satellite's L1S in test mode for a
   minute. The messages carry no time and only two-bit issue numbers, so they are kept per
   satellite and each is used only inside its validity period.
-- **DC Report** (Disaster and Crisis Report) — the Japan Meteorological Agency's
-  earthquake, tsunami, volcano, weather and marine notices, type 43 (IS-QZSS-DCR-016). The
-  header every category shares is decoded: classification, category, time of issue,
-  information type and version. The category's own fields are code tables of Japanese
-  place names and warnings and are served undecoded. They are a messages stream, not a
-  positioning input, and the collector is not a warning service.
-- **DCX** messages, type 44, are defined by IS-QZSS-DCX, which is not among this
-  project's references: they are received and counted.
+- **DC Report** (type 43) carries JMA reports covering earthquakes, tsunami, volcanoes,
+  ash fall, weather, flooding, typhoons and marine conditions. All twelve version 1
+  categories decode with their applicable times, places, quantities and warning codes. [DCR specification](https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcr-017.pdf)
+- **DCX** (type 44) carries the common alert and its country-specific extension. The
+  collector identifies Japanese L-Alert, J-Alert and local-government reports and serves
+  international alerts with the provider’s original extension. Idle MT44 NULL messages
+  update the relay’s designation. [DCX specification](https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcx-004.pdf)
 
 Checked on 40 minutes of one receiver's L1S frames, 2,384 messages from one satellite:
 every one passes its CRC, the thirteen stations of type 47 are the coordinates of the

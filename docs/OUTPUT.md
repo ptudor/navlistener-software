@@ -590,16 +590,19 @@ Like every feed, `has` is built per audience from the stations that audience may
 after the last one). Each QZSS satellite sends one 250-bit message a second on L1S
 (IS-QZSS-L1S-009). Two services share them. The Sub-meter Level Augmentation Service
 (SLAS) is differential corrections from monitoring stations in Japan, for receivers near
-those stations. The disaster and crisis reports are the notices of Japan's disaster
-authorities. The collector serves both as broadcast. It applies no correction, makes no
+those stations. Message type 43 carries JMA disaster and crisis reports. Type 44 carries extended
+reports (DCX) from Japanese and international providers. The collector serves the broadcasts
+received from u-blox receivers and Septentrio QZSRawL1S blocks. It applies no correction, makes no
 statement about accuracy, and is not a warning service.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `last_message`, `last_message_s` | int | when the newest message was received, as epoch seconds and as an age |
-| `relays` | object | the QZSS satellites heard on L1S in the last five minutes, keyed by name (`"J02"`): `svid`, `last_seen_s`, `last_type` (the type of its newest message), `test_mode`, and the ages of its newest augmentation message (`slas_s`), disaster report (`dc_report_s`) and DCX message (`dcx_s`), each absent until one has been received |
+| `relays` | object | the QZSS satellites heard on L1S in the last five minutes, keyed by name (`"J02"`): `svid`, `last_seen_s`, `last_type` (the type of its newest message), `test_mode`, and the ages of its newest augmentation message (`slas_s`), disaster report (`dc_report_s`) and DCX message (`dcx_s`), each absent until one has been received. The latest type 44 also supplies `dcx_null` and `dcx_designation` (type and nine-bit satellite mask, highest bit for satellite 1) |
 | `slas` | object | the augmentation set of one satellite, or `null` when no satellite has a current PRN mask |
 | `reports` | array | the disaster and crisis reports relayed in the last day, the most recently relayed first, at most 64 |
+| `dcx` | array | distinct DCX reports relayed in the last day, newest reception first, at most 64 |
+| `dcx_source` | string | attribution for the DCX and CAMF definitions |
 | `report_terms` | object | the terms the reports are passed on under: `source`, and `disclaimer_of_liability` and `additional_terms_of_use` as arrays of paragraphs |
 
 **Test mode.** A satellite that sends a type 0 message has its L1S in test mode: what it
@@ -632,7 +635,7 @@ by name. `excluded` lists the satellites the station sent as not to be used (a c
 of −81.92 m). An unhealthy station's corrections are never served.
 
 **`reports`.** A report is sent again and again, by every satellite relaying it, and is
-listed once. Only the header every category shares is decoded (IS-QZSS-DCR-016):
+listed once. Its header identifies the category and the version used to decode its body.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -643,17 +646,46 @@ listed once. Only the header every category shares is decoded (IS-QZSS-DCR-016):
 | `version` | int | the report's version number |
 | `first_seen`, `last_seen`, `last_seen_s` | int | when a station first and last received it |
 | `relays` | array | the satellites that relayed it |
-| `data` | string | the 212-bit data field of the newest transmission in hex (27 bytes, four zero bits at the end), for a client that decodes the category's own fields |
+| `data` | string | the newest transmission’s 212-bit data field as 27 hex-encoded bytes with four trailing zero bits |
+| `body` | object | fields for the report’s category. Absent for an unassigned category or unsupported wire version |
 
-The fields a category adds are code tables of Japanese place names and warnings and are not
-decoded: a report says here what kind it is, how urgent and when it was issued, not where
-or what. The last six bits of `data` before the padding are reserved by the ICD and change
-between transmissions of one report; they are not part of what identifies it. DCX messages
-(type 44) are defined by IS-QZSS-DCX, which is not among this project's references: they
-are received and counted, and only `dcx_s` reports them.
+Each of the twelve version 1 categories has its own fields. Coded places, warnings and
+intensities carry the numeric `code` and the table’s `name` when available. Each `areas`
+entry pairs a `region` with its own warning, intensity, height, or arrival. For example,
+a received marine report pairs `{"code":2020,"name":"三陸沖西部"}` (western waters off Sanriku)
+with `{"code":21,"name":"海上強風警報"}` (marine gale warning).
+
+Earthquake reports can include `depth_km`, `magnitude`, an epicenter, and intensity
+limits. A quantity’s `qualifier` distinguishes a bound, an assumed value, or missing
+data. Event and reference times carry the broadcast UTC components, and tsunami arrivals
+can carry a status such as `arrived`. Typhoon reports supply a center position, pressure
+in hPa and available wind speeds in m/s. Nankai Trough headline pages carry their page
+number, total, UTF-8 text when valid, and the unpadded fragment in `bytes_hex`. Page one
+also has a top-level `headline` when the feed contains a complete, unambiguous set.
+The final six reserved data bits can vary across retransmissions. [JMA report layouts and tables](https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcr-017.pdf)
+
+**Extended reports (`dcx`).** Each entry has the same `first_seen`, `last_seen`,
+`last_seen_s`, `relays` and raw `data` as a JMA report. `message_type` distinguishes
+`test`, `alert`, `update` and `all_clear`. Other fields identify the country, provider,
+hazard, severity, onset, duration and instruction. `onset_minute` counts from Monday
+00:00 UTC in `onset_week`, when the wire code is defined. The main `ellipse` has its
+center in degrees, semi-axes in kilometers and azimuth in degrees from east toward north.
+`specific_settings` carries the selected CAMF refinement, hazard position offsets,
+secondary ellipse parameters or hazard-specific codes. [Common Alert Message Format](https://www.gsc-europa.eu/sites/default/files/sites/all/files/EWSS-CAMF_in_force.pdf)
+
+The `extension` identifies the service and version and preserves all 68 extension bits
+in `raw_hex`. Japanese version 1 extensions carry J-Alert prefectures or municipalities,
+an L-Alert municipality, or a local-government municipality and optional evacuation
+ellipse. Providers outside Japan define their own extension contents. MT44 NULL and
+unassigned Japanese providers update relay status without creating reports. The
+designation distinguishes `service_type` (set bits designate service outside Japan) from
+`transmission_status` (set bits designate satellites transmitting MT44). The designation
+and final reserved bits are excluded from report identity. Each report type
+has its own 256-entry retention limit. A report’s presence records reception during the
+last day. [DCX specification](https://qzss.go.jp/en/technical/download/pdf/ps-is-qzss/is-qzss-dcx-004.pdf)
 
 **`report_terms`.** The reports are information of the QZSS DC Report service. Its
-Additional Terms of Use (IS-QZSS-DCR-016, front matter) allow that information to be
+Additional Terms of Use (IS-QZSS-DCR-017, front matter) allow that information to be
 redistributed on two conditions: that the service's Disclaimer of Liability is displayed
 to the users it is redistributed to, and that the Additional Terms of Use are. The feed
 therefore carries both texts, word for word, with the reports. A client that shows the

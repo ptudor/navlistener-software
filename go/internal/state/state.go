@@ -1127,18 +1127,17 @@ func (s *Store) applyGPSCNAV(f *ingest.RawFrame) {
 	s.foldGPSCNAV(f, m, f.LocalRecv())
 }
 
-// applySBFNavigation serves one Septentrio navigation page the receiver verified.
-// A page of a message the collector decodes is rebuilt as the frame a u-blox
-// receiver delivers for the same broadcast (ingest.SBFNavigationWords) and goes
-// through the same decoder, so it passes the collector's own parity or CRC and
-// identity checks before it becomes health, orbit, clock or detector input. A
-// page that fails them gives nothing, as a u-blox frame that fails them does.
-// Every other page stays what it proves: reception of that signal.
+// applySBFNavigation routes verified SBF pages through the same broadcast
+// decoders as u-blox. BDSRawB1C carries all three subframes in one receiver
+// record. Each surviving subframe can contribute data after the identity check.
+// Other recognized signals without a broadcast decoder provide reception only.
 func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigationPage) {
 	at := f.ObservationTime()
 	if f.Source == "" || at.IsZero() {
 		return
 	}
+	nav := *f
+	nav.GnssID, nav.SvID, nav.SigID, nav.FreqID = page.System, page.SvID, page.Signal, page.FreqID
 	var decode func(*ingest.RawFrame) bool
 	switch f.MsgType {
 	case 4018, 4019, 4067, 4068: // GPSRawL2C, GPSRawL5, QZSRawL2C, QZSRawL5
@@ -1184,6 +1183,24 @@ func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigation
 		if (page.Signal == 0 || page.Signal == 4) && !kepler.IsBeiDouGEO(page.System, page.SvID) {
 			decode = s.applyBeiDouD1
 		}
+	case 4218: // BDSRawB1C
+		sf := f.SBFBCNAV1Subframes()
+		nav.Words = sf[0]
+		// SF1 is the identity check for the entire block. The other two
+		// subframes can then independently contribute orbit or health.
+		if !s.foldBeiDouBCNAV1(&nav) {
+			return
+		}
+		for _, words := range sf[1:] {
+			if words != nil {
+				nav.Words = words
+				s.foldBeiDouBCNAV1(&nav)
+			}
+		}
+	case 4228: // QZSRawL1S
+		nav.Words, _ = f.SBFNavigationWords()
+		s.applyQZSSL1S(&nav) // records reception after the broadcast CRC check
+		return
 	case 4219: // BDSRawB2a
 		decode = s.applyBeiDouBCNAV2
 	}
@@ -1194,8 +1211,7 @@ func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigation
 		if !ok || !svIDInRange(page.System, page.SvID) {
 			return
 		}
-		nav := *f
-		nav.GnssID, nav.SvID, nav.SigID, nav.FreqID, nav.Words = page.System, page.SvID, page.Signal, page.FreqID, words
+		nav.Words = words
 		if !decode(&nav) {
 			return
 		}

@@ -374,18 +374,34 @@ export function l1sService(data, elapsed = 0) {
     }
   }
 
-  const reports = (Array.isArray(l1s.reports) ? l1s.reports : [])
-    .filter((report) => report && isNumber(report.last_seen_s) && report.last_seen_s >= 0 && typeof report.data === 'string')
+  // The wire field has 212 bits and four padding bits. The last six data bits
+  // are reserved. DCX also changes its first ten bits with the relay designation.
+  function receptions(entries, dcx = false) {
+    return (Array.isArray(entries) ? entries : []).filter((r) => r && typeof r.data === 'string' && /^[0-9a-f]{54}$/i.test(r.data) &&
+      isNumber(r.last_seen_s) && r.last_seen_s >= 0 && r.last_seen_s + elapsed <= 86400).map((r) => {
+      const data = r.data.toLowerCase()
+      const start = dcx ? (parseInt(data[2], 16) & 3).toString(16) + data.slice(3, 51) : data.slice(0, 51)
+      return { ...r, key: start + (parseInt(data[51], 16) & 12).toString(16), age: r.last_seen_s + elapsed,
+        relays: Array.isArray(r.relays) ? r.relays.filter((name) => typeof name === 'string') : [] }
+    })
+  }
+  const reports = receptions(l1s.reports)
     .map((report) => ({
-      key: report.data.slice(0, 51),
+      key: report.key, age: report.age, relays: report.relays,
+      body: report.body && typeof report.body === 'object' && !Array.isArray(report.body) ? report.body : null,
+      headline: typeof report.headline === 'string' ? report.headline : '',
       classification: Object.hasOwn(DC_REPORT_CLASSIFICATIONS, report.classification) ? report.classification : 'reserved',
       tone: DC_REPORT_CLASSIFICATIONS[report.classification] || '',
       category: DC_REPORT_CATEGORIES.includes(report.category) ? report.category : 'unused',
       categoryCode: isNumber(report.category_code) ? report.category_code : null,
       type: DC_REPORT_TYPES.includes(report.info_type) ? report.info_type : 'reserved',
       issued: isNumber(report.issued) ? report.issued * 1000 : null,
-      age: report.last_seen_s + elapsed,
-      relays: Array.isArray(report.relays) ? report.relays.filter((name) => typeof name === 'string') : [],
+    }))
+  const dcx = receptions(l1s.dcx, true)
+    .map((report) => ({
+      ...report,
+      type: ['test', 'alert', 'update', 'all_clear'].includes(report.message_type) ? report.message_type : 'unknown',
+      severity: ['moderate', 'severe', 'extreme'].includes(report.severity) ? report.severity : 'unknown',
     }))
   // The reports are passed on under terms that must be shown with them. A feed
   // without both texts is one whose reports this page must not show.
@@ -403,8 +419,10 @@ export function l1sService(data, elapsed = 0) {
     relays,
     slas,
     reports,
+    dcx,
+    dcxSource: typeof l1s.dcx_source === 'string' ? l1s.dcx_source : '',
     terms,
     // Reports a satellite sent in the last five minutes are being relayed now.
-    relayed: reports.filter((report) => report.age <= 300).length,
+    relayed: reports.filter((report) => report.age <= 300).length + dcx.filter((report) => report.age <= 300).length,
   }
 }

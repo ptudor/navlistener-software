@@ -132,9 +132,9 @@ test('QZSS L1S has its own section and never fails the page status', async () =>
     for (const name of ['maximum_priority', 'priority', 'regular', 'training_test', 'reserved']) assert.equal(typeof locale.l1s[`classification_${name}`], 'string', name)
     for (const name of ['issue', 'correction', 'cancellation', 'reserved']) assert.equal(typeof locale.l1s[`type_${name}`], 'string', name)
     for (const name of ['relaying', 'test', 'silent']) assert.equal(typeof locale.l1s[`status_${name}`], 'string', name)
-    // The page relays reports; it does not decode their content or warn anyone.
-    assert.match(locale.l1s.feed_note, /their content is not decoded, and this page is not a warning service/)
-    assert.match(locale.l1s.feed_note, /applies nothing and does not assess accuracy/)
+    for (const name of ['test', 'alert', 'update', 'all_clear', 'unknown']) assert.equal(typeof locale.l1s[`dcx_${name}`], 'string', name)
+    assert.match(locale.l1s.feed_note, /JMA and DCX reports as received/)
+    assert.match(locale.l1s.feed_note, /issuing authority for current warnings/)
     assert.match(locale.l1s.terms_summary, /Disclaimer of Liability and Additional Terms of Use/)
   }
 })

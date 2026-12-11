@@ -1,6 +1,6 @@
 # Unreleased
 
-- The collector decodes BeiDou B1C. A receiver that tracks B1C delivers its B-CNAV1 message
+- The collector decodes BeiDou B1C. A u-blox receiver that tracks B1C delivers its B-CNAV1 message
   as three frames, one per subframe, and the collector counted them as `bds_b1c_deferred`.
   It now checks each one (subframe 1 must be an exact codeword and name the receiver's
   satellite; subframes 2 and 3 carry a CRC-24Q) and gives the satellite a `C##@6` row with
@@ -14,7 +14,8 @@
   clock and group delay equalled the B2a set of the same satellite and issue of data bit for
   bit (3,237 frames from 10 satellites, none rejected). Not decoded: the reduced almanacs,
   the earth orientation and BDT-GNSS offset parameters, a page type 60 that is on the air
-  and not in the ICD, and Septentrio's `BDSRawB1C` block. A frame tagged as the B1C pilot is
+  and not in the ICD. Septentrio `BDSRawB1C` (4218) now feeds the same decoder, with
+  independent checks on the orbit and health subframes. A frame tagged as the B1C pilot is
   now counted as `bds_b1c_pilot_deferred`.
 - The collector decodes QZSS L1S, which it counted as `unsupported`. L1S is one message a
   second from each QZSS satellite, carrying two services, and both are served in a new feed,
@@ -24,9 +25,11 @@
   each correction applies to, and each station's position, health and pseudorange
   corrections, every part only inside the validity period of its message and always from one
   satellite. The disaster and crisis reports are listed once each with their category,
-  priority, type and time of issue. Their content is not decoded: it is code tables of
-  Japanese place names and warnings, and the data field is served for a client that reads
-  them. The collector is not a warning service. The reports are passed on under the QZSS DC
+  priority, type and time of issue. All twelve JMA report categories now expose their
+  contents, including Japanese place names, warning codes and region-specific values.
+  The feed also serves DCX tests, alerts, updates and all-clear messages with the
+  issuing authority, instructions and target areas. MT44 NULL updates relay status.
+  The raw data remains available for both report types. The reports are passed on under the QZSS DC
   Report service's terms, which ask that its Disclaimer of Liability and Additional Terms of
   Use be shown with them, so the feed carries both texts and the page shows them. A
   satellite that announces a test has its messages set aside for a minute. Every valid
@@ -36,9 +39,10 @@
   for L1S between passes, as it does for the other QZSS signals. The frames are stored as
   GNF1 type `0x53` (`QzsL1s`). Checked on 40 minutes of one station's frames (2,384 messages
   from one satellite): the monitoring stations decode to the ICD's coordinates and each
-  issue number is the IODE the same receiver decoded from that satellite's LNAV. Not
-  decoded: DCX messages (type 44), whose specification is not among this project's
-  references, and Septentrio's `QZSRawL1S` block.
+  issue number is the IODE the same receiver decoded from that satellite's LNAV.
+  Septentrio `QZSRawL1S` (4228) now feeds the same L1S decoder. The mosaic-G5 observer
+  requests and forwards both new SBF blocks.
+
 - The collector decodes the Galileo High Accuracy Service. A station with an E6-capable
   receiver (a ZED-X20P today) already delivered the E6-B C/NAV pages, and the collector
   counted them as `unsupported`. It now checks each page's CRC, recovers the service's

@@ -39,6 +39,7 @@ var sbfNavSources = [...]struct {
 	7:  {4067, 10, gnss.QZSS, 4},   // QZSRawL2C
 	8:  {4026, 3, gnss.GLONASS, 0}, // GLORawCA, L1
 	11: {4026, 3, gnss.GLONASS, 2}, // GLORawCA, L2
+	13: {4218, 57, gnss.BeiDou, 6}, // BDSRawB1C
 	14: {4219, 18, gnss.BeiDou, 8}, // BDSRawB2a
 	17: {4023, 8, gnss.Galileo, 0}, // GALRawINAV, E1
 	20: {4022, 8, gnss.Galileo, 3}, // GALRawFNAV, E5a
@@ -48,6 +49,7 @@ var sbfNavSources = [...]struct {
 	28: {4047, 10, gnss.BeiDou, 0}, // BDSRaw, B1I
 	29: {4047, 10, gnss.BeiDou, 2}, // BDSRaw, B2I
 	30: {4047, 10, gnss.BeiDou, 4}, // BDSRaw, B3I
+	33: {4228, 8, gnss.QZSS, 1},    // QZSRawL1S
 	38: {4066, 10, gnss.QZSS, 12},  // QZSRawL1CA, L1 C/B
 }
 
@@ -87,7 +89,16 @@ func sbfSatellite(svid byte) (gnss.GNSSID, int, bool) {
 func (f *RawFrame) SBFNavigation() (SBFNavigationPage, bool) {
 	revision, framed := f.SBFRevision()
 	body := f.Bytes
-	if !framed || revision != 0 || len(body) < 12 || body[7] != 1 {
+	if !framed || revision != 0 || len(body) < 12 {
+		return SBFNavigationPage{}, false
+	}
+	// BDSRawB1C has two independent CRC flags. Its BCH-verified first
+	// subframe is present even if neither LDPC subframe passed.
+	if f.MsgType == 4218 {
+		if body[7] > 1 || body[8] > 1 {
+			return SBFNavigationPage{}, false
+		}
+	} else if body[7] != 1 {
 		return SBFNavigationPage{}, false
 	}
 	source := body[9]
@@ -121,11 +132,10 @@ func (f *RawFrame) SBFNavigation() (SBFNavigationPage, bool) {
 // collector's decoder for that message takes, which is the layout a u-blox
 // receiver delivers the same broadcast in, so one decoder serves both receiver
 // families. ok is false for a block that is not a verified navigation page and
-// for SBAS, which has no conversion here.
+// for SBAS. For the multi-subframe BDSRawB1C use SBFBCNAV1Subframes.
 //
 // NAVBits is a run of little-endian U4s with the first received bit in the top
-// bit of the first (§4.2.2). The conversions, each checked against u-blox frames
-// of the same broadcasts (TestSBFNavigationWordsMatchUblox):
+// bit of the first (§4.2.2). The collector consumes the following layouts.
 //
 //   - GPS and QZSS L1 C/A: ten words of 24 source data bits over six parity
 //     bits XORed with the previous word's D30, which is the normalised form
@@ -139,6 +149,7 @@ func (f *RawFrame) SBFNavigation() (SBFNavigationPage, bool) {
 //     128 bits.
 //   - BeiDou B1I, B2I and B3I: 300 contiguous de-interleaved bits, regrouped
 //     into ten 30-bit words.
+//   - QZSS L1S: the 250-bit message in eight words. The decoder ignores the final six bits.
 //   - BeiDou B2a: 576 LDPC-coded symbols. The code is systematic, so the first
 //     288 are the B-CNAV2 message and its CRC, which frame.DecodeBeiDouBCNAV2
 //     checks again.
@@ -165,7 +176,7 @@ func (f *RawFrame) SBFNavigationWords() ([]uint32, bool) {
 		return read(10), true
 	case 4026: // GLORawCA
 		return append(read(3), 0), true
-	case 4022: // GALRawFNAV
+	case 4022, 4228: // GALRawFNAV or the 250-bit QZSRawL1S message
 		return read(8), true
 	case 4023: // GALRawINAV
 		in, words := read(8), make([]uint32, 8)
@@ -191,4 +202,36 @@ func (f *RawFrame) SBFNavigationWords() ([]uint32, bool) {
 		return read(9), true
 	}
 	return nil, false
+}
+
+// SBFBCNAV1Subframes extracts the three messages of one BDSRawB1C block.
+// The receiver supplies deinterleaved symbols (SBF §4.2.2). Subframe 1 uses
+// 72 BCH symbols. In the 1200- and 528-symbol systematic LDPC codewords,
+// the first half contains the message including its CRC (BDS-SIS-B1C §6.2).
+// A failed receiver CRC leaves only that subframe absent.
+func (f *RawFrame) SBFBCNAV1Subframes() (sf [3][]uint32) {
+	if _, ok := f.SBFNavigation(); !ok || f.MsgType != 4218 {
+		return sf
+	}
+	bits := f.Bytes[12:]
+	extract := func(start, n int) []uint32 {
+		words := make([]uint32, (n+31)/32)
+		for i := 0; i < n; i++ {
+			pos := start + i
+			// NAVBits is little-endian in groups of four bytes, MSB first in each group.
+			b := bits[(pos/8)^3]
+			if b&(0x80>>(pos%8)) != 0 {
+				words[i/32] |= 1 << (31 - i%32)
+			}
+		}
+		return words
+	}
+	sf[0] = extract(0, 72)
+	if f.Bytes[7] == 1 {
+		sf[1] = extract(72, 600)
+	}
+	if f.Bytes[8] == 1 {
+		sf[2] = extract(72+1200, 264)
+	}
+	return sf
 }

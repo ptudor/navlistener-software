@@ -22,8 +22,8 @@ unverified rather than filling them in from memory.
   a corrupted or substituted committed ICD breaks the build gate; to prove the whole library,
   `make -C reference missing && make -C reference verify STRICT=1`.
 
-**Edition audit:** 2026-07-17. **Latest pinned retrieval:** 2026-12-01
-(`GAL-OS-SDD-1.3`). Editions were current in force at their audit or addition date; a new
+**Edition audit:** 2026-07-17. **Latest pinned retrieval:** 2026-12-10
+(`QZSS-DCR-017`, `QZSS-DCX`, `EWSS-CAMF`). Editions were current in force at their audit or addition date; a new
 upstream edition means a new row + SHA-256, not an in-place overwrite (that is what `verify`'s
 mismatch detection is for).
 
@@ -45,6 +45,7 @@ mismatch detection is for).
 | **GAL-HAS-SIS-ICD** | Galileo High Accuracy Service SIS ICD (E6-B) | EUSPA / EU | Issue 1.0 | 2022-05 | Conditional © grant (Terms of Use + Annex E unmodified; "© European Union 2022" preserved) | `7b1058520175cf4d135df0fc17c4fb339a95d645804599242204405dd2a88873` |
 | **EGNOS-SDD-OS** | EGNOS Open Service — Service Definition Document | EUSPA / ESSP | Issue 3.0 | 2024 | Conditional © grant — "may be excerpted, copied, printed, republished… only under the conditions that the… 'Terms and Conditions of Use' are… reproduced and transmitted entirely and unmodified… source: 'EGNOS OS SDD, © European Union, 2024'." (use restricted to non-safety-critical) | `3a6ddeb601c9c0acdba5c1c6a71eca54f4f513e26107e70b61f444f91267b5d8` |
 | **QZSS-DCR** | IS-QZSS-DCR (Disaster/Crisis Report / DC Report) | Cabinet Office, Japan | DCR-016 | 2026-04-03 | Explicit redistribution — "you may redistribute the information… to the redistribution-destination users… [if you] display the… Disclaimer of Liability… and this Additional Terms of Use." | `07cc143ea7d03b486392b16f348ca291adf758f9d81ae4c457f3e89a165fa516` |
+| **QZSS-DCR-017** | IS-QZSS-DCR (Disaster/Crisis Report / DC Report) | Cabinet Office, Japan | DCR-017 | 2026-09-02 | Explicit redistribution — "you may redistribute the information… to the redistribution-destination users… [if you] display the… Disclaimer of Liability… and this Additional Terms of Use." | `24bc3a2f62b22f0b46d9e01a2ed1cb61bc6c77b257567fc8588baf390a2ab84c` |
 
 ### 1a. Data-exchange format standards (committed)
 
@@ -72,6 +73,8 @@ citable; only the *bytes* are not redistributed by us.
 | cite-key | title | authority | edition | date | why local-only | SHA-256 |
 |---|---|---|---|---|---|---|
 | **QZSS-PNT-006** | IS-QZSS-PNT (L1C/A, L1C, L2C, L5) | Cabinet Office, Japan | PNT-006 | 2024-07-11 | Grants free *use* of the Services/Document; no explicit redistribution clause (unlike DCR) | `ed8097704f2335180aba8cbf5d4a5240518674eeb4d8ba7e752856a3cfbc49fb` |
+| **QZSS-DCX** | IS-QZSS-DCX (extended disaster and crisis reports) | Cabinet Office, Japan | DCX-004 | 2026-05-29 | Issuer copy used for the MT44 wire format and Japanese instruction library | `038dd2c130998514ae4001545cc9ce99905a8a94fe6b3a9ae1ee1018605f299e` |
+| **EWSS-CAMF** | Common Alert Message Format Specification | European Union / Japan Cabinet Office | Issue 1.2 | 2026-03 | Issuer copy used for the international CAMF libraries and hazard-specific settings. Source: Common Alert Message Format Specification. © European Union/Japan Cabinet Office, 2026. | `609f61c2c6f881acdce1f23df0f01bd33c4a164205da4f52237571ff000eb04c` |
 | **QZSS-L1S** | IS-QZSS-L1S (SLAS sub-metre augmentation) | Cabinet Office, Japan | L1S-009 | 2026-02-20 | Use-only disclaimer, no redistribution clause | `26acfb4b803990a1f72beab6e6a3c0fda161cff2255aa3277738206724877b73` |
 | **QZSS-L6** | IS-QZSS-L6 (CLAS centimetre augmentation) | Cabinet Office, Japan | L6-008 | 2026-03-18 | Use-only disclaimer, no redistribution clause | `c7de5e845bdac6815350a717cd486d04ddddd25c09edcc4099a3bef48140a1ff` |
 | **NAVIC-SPS-L5S** | IRNSS/NavIC SPS ICD (L5 + S band) | ISRO | v1.1 | 2017-08 | **Forbids reproduction** — "shall not be copied in whole, in part or otherwise reproduced… without prior written consent of ISRO" | `321573a6903ebc5d7392a1baa26795ccd6997100449cb79836f849498ea8216f` |

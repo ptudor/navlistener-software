@@ -1,11 +1,12 @@
 <script setup>
+import L1sReportBody from './L1sReportBody.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { count, duration, l1sService, stamp, systemFor } from '../model.js'
 
 // data is the `l1s` feed and elapsed the age of that snapshot in seconds.
 const props = defineProps({ data: Object, elapsed: { type: Number, default: 0 }, note: String, noteTone: String })
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const view = computed(() => l1sService(props.data, props.elapsed))
 
 const statusText = computed(() => view.value.status === 'silent'
@@ -22,6 +23,28 @@ const stationNote = computed(() => {
     ? t('l1s.stations_unhealthy', { stations: slas.unhealthyStations.join(', ') })
     : t('l1s.stations_note', { count: slas.stations.length })
 })
+const named = (item) => item?.name || (Number.isSafeInteger(item?.code) ? t('l1s.code', { code: item.code }) : '')
+const areaNames = (areas) => Array.isArray(areas) ? areas.map(named).filter(Boolean).join(', ') : ''
+function instructions(report) {
+  const i = report.instruction
+  const text = [i?.text, i?.general?.name, i?.monitoring?.name].filter(Boolean).join(' ')
+  if (text || !Number.isSafeInteger(i?.code) || i.code === 0) return text
+  return t('l1s.instruction_code', { code: i.code, version: i.version })
+}
+function onsetText(report) {
+  const minute = report.onset_minute
+  if (!Number.isInteger(minute) || minute < 0 || minute >= 10080) return ''
+  // A known Monday anchors this week-relative field without inventing an event date.
+  const weekday = new Intl.DateTimeFormat(locale.value, { weekday: 'long', timeZone: 'UTC' })
+    .format(Date.UTC(2024, 0, 1 + Math.floor(minute / 1440)))
+  const clock = [Math.floor(minute / 60) % 24, minute % 60].map((n) => String(n).padStart(2, '0')).join(':')
+  return t(report.onset_week === 'next' ? 'l1s.next_week_onset' : 'l1s.current_week_onset', { weekday, clock })
+}
+function ellipseText(ellipse) {
+  if (!ellipse || ![ellipse.latitude_deg, ellipse.longitude_deg, ellipse.semi_major_km, ellipse.semi_minor_km, ellipse.azimuth_deg].every(Number.isFinite)) return ''
+  return t('l1s.ellipse', { lat: ellipse.latitude_deg.toFixed(3), lon: ellipse.longitude_deg.toFixed(3),
+    major: ellipse.semi_major_km.toFixed(3), minor: ellipse.semi_minor_km.toFixed(3), azimuth: ellipse.azimuth_deg.toFixed(2) })
+}
 const stationName = (station) => station.name || t('l1s.station_code', { code: station.code })
 
 // A correction always shows its sign; a true minus keeps the columns aligned.
@@ -67,6 +90,7 @@ function degrees(value, positive, negative) {
               <th scope="col">{{ t('l1s.report_issued') }}</th>
               <th scope="col">{{ t('l1s.report_relayed') }}</th>
               <th scope="col">{{ t('l1s.report_relays') }}</th>
+              <th scope="col">{{ t('l1s.content') }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="report in view.reports" :key="report.key">
@@ -76,12 +100,43 @@ function degrees(value, positive, negative) {
                 <td class="mono">{{ report.issued === null ? '—' : stamp(report.issued) }}</td>
                 <td class="mono">{{ t('l1s.ago', { duration: duration(report.age) }) }}</td>
                 <td class="mono">{{ report.relays.join(', ') || '—' }}</td>
+                <td><L1sReportBody v-if="report.body" :body="report.body" :headline="report.headline" /><span v-else>—</span></td>
               </tr>
             </tbody>
           </table>
         </div>
       </details>
-      <p v-else class="empty">{{ t('l1s.reports_empty') }}</p>
+      <p v-else-if="!view.dcx.length" class="empty">{{ t('l1s.reports_empty') }}</p>
+      <details v-if="view.dcx.length" class="has-details" open>
+        <summary>{{ t('l1s.view_dcx', { count: view.dcx.length }) }}</summary>
+        <div class="table-wrap">
+          <table class="capabilities has-table l1s-reports">
+            <caption class="sr-only">{{ t('l1s.dcx_caption') }}</caption>
+            <thead><tr>
+              <th scope="col">{{ t('l1s.hazard') }}</th><th scope="col">{{ t('l1s.report_type') }}</th>
+              <th scope="col">{{ t('l1s.severity') }}</th><th scope="col">{{ t('l1s.issuer') }}</th>
+              <th scope="col">{{ t('l1s.target_area') }}</th><th scope="col">{{ t('l1s.hazard_onset') }}</th>
+              <th scope="col">{{ t('l1s.instructions') }}</th><th scope="col">{{ t('l1s.report_relayed') }}</th>
+            </tr></thead>
+            <tbody><tr v-for="report in view.dcx" :key="report.key">
+              <th scope="row">{{ named(report.hazard) }}</th>
+              <td>{{ t(`l1s.dcx_${report.type}`) }}</td>
+              <td>{{ t(`l1s.dcx_${report.severity}`) }}</td>
+              <td>{{ [named(report.country), named(report.provider)].filter(Boolean).join(' · ') }}</td>
+              <td>
+                <span>{{ ellipseText(report.ellipse) || areaNames(report.extension?.areas) || '—' }}</span>
+                <p v-if="report.extension?.additional_ellipse" class="receiver-note">
+                  {{ t(report.extension.direction === 'head_to' ? 'l1s.head_to' : 'l1s.leave_area', { area: ellipseText(report.extension.additional_ellipse) }) }}
+                </p>
+              </td>
+              <td>{{ onsetText(report) || '—' }}</td>
+              <td class="l1s-instruction">{{ instructions(report) || '—' }}</td>
+              <td>{{ t('l1s.ago', { duration: duration(report.age) }) }}<span class="receiver-note">{{ report.relays.join(', ') }}</span></td>
+            </tr></tbody>
+          </table>
+        </div>
+        <p v-if="view.dcxSource" class="feed-note">{{ view.dcxSource }}</p>
+      </details>
       <details v-if="view.terms" class="has-details l1s-terms">
         <summary>{{ t('l1s.terms_summary') }}</summary>
         <p class="feed-note">{{ t('l1s.terms_note') }}</p>

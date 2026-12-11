@@ -7,8 +7,8 @@ import (
 	"github.com/ptudor/gnss"
 )
 
-// QZSS L1S decoding (IS-QZSS-L1S-009 §4.1; IS-QZSS-DCR-016 §4.1 for the
-// disaster reports). L1S carries one 250-bit message a second in the SBAS
+// QZSS L1S decoding (IS-QZSS-L1S-009 §4.1; IS-QZSS-DCR-017 §4.1 and
+// IS-QZSS-DCX-004 §4 for disaster reports). L1S carries one 250-bit message a second in the SBAS
 // block format: an 8-bit preamble (0x53, 0x9A, 0xC6 in turn), a 6-bit message
 // type, a 212-bit data field and a CRC-24Q. A u-blox receiver delivers it as
 // one 8-word SFRBX on sigId 1, packed MSB-first, with six zero bits after it,
@@ -18,12 +18,8 @@ import (
 // (SLAS) is differential corrections from monitoring stations in Japan:
 // message types 47 to 51, with type 0 marking a satellite in test mode. The
 // disaster and crisis reports are types 43 (the Japan Meteorological Agency's
-// reports) and 44 (DCX messages). Of a type 43 report only the header every
-// category shares is decoded: its classification, category, time of issue,
-// information type and version. The category's own fields, which are code
-// tables of Japanese place names and warnings, are left in Data. A type 44
-// message is defined by IS-QZSS-DCX, which is not among this project's
-// references: it is returned as its type and data.
+// reports) and 44 (DCX messages). ReportBody and DCXMessage read their
+// service-specific data fields. The original 212 data bits remain available.
 //
 // Checked on 40 minutes of a ZED-X20P's output, 2,384 messages from one
 // satellite: all pass the CRC with a valid preamble. The thirteen monitoring
@@ -210,6 +206,17 @@ func (m *QZSSL1S) DCReportContent() [27]byte {
 	// the high four of byte 26, whose low four are already zero.
 	content[25] &^= 0x03
 	content[26] = 0
+	return content
+}
+
+// ReportContent is the deduplication key within one report type. For DCX
+// the SD mask may change independently of the alert (IS-QZSS-DCX §5.5).
+func (m *QZSSL1S) ReportContent() [27]byte {
+	content := m.DCReportContent()
+	if m.Type == L1STypeDCX {
+		content[0] = 0
+		content[1] &= 0x3f
+	}
 	return content
 }
 

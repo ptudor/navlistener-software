@@ -61,8 +61,10 @@ The QZSS L1S section appears once the collector's `l1s` feed carries a message, 
 needs a public station that receives L1S while a QZSS satellite is in its sky. It shows
 which satellites are relaying, the satellites the augmentation service covers, the
 monitoring stations sending corrections, and the disaster and crisis reports relayed in
-the last day by category, priority, type and time of issue. A report's content is not
-decoded, and the section says it is not a warning service. The corrections open on
+the last day by category, priority, type and time of issue. Each JMA report opens to its
+decoded content, including the places and warnings named in the broadcast. A separate
+table shows DCX tests, alerts, updates and all-clear messages with their provider,
+instructions and target areas. Idle transmissions only update relay status. The corrections open on
 request, one row per monitoring station. Each part of the augmentation set is shown only
 inside the validity period of its message, and the page ages the snapshot itself. The
 reports are information of the QZSS DC Report service, whose terms ask that its Disclaimer

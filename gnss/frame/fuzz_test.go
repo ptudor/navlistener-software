@@ -540,6 +540,19 @@ func FuzzDecodeQZSSL1S(f *testing.F) {
 			}
 			return
 		}
+		if m.Type == L1STypeDCX {
+			if r := m.DCXMessage(); (r != nil) != m.HasDCXReport() || (r != nil && len(r.Extension.Raw) != 17) {
+				t.Fatal("invalid DCX extension or message selection")
+			}
+		}
+		if m.Report != nil {
+			// Exercise the known layout as well as the version found in the input.
+			m.ReportBody()
+			m.Report.Version = 1
+			if b := m.ReportBody(); b != nil && len(b.Areas) > 80 {
+				t.Fatalf("report has %d areas", len(b.Areas))
+			}
+		}
 		if m.Mask != nil && len(m.Mask.Satellites) > SLASMaxSatellites {
 			t.Fatalf("mask of %d satellites", len(m.Mask.Satellites))
 		}

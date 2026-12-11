@@ -66,7 +66,7 @@ its reply.
 | `spps, , , , , , 100` | a 100 ms xPPS pulse in place of the default 5 ms (3.2, `setPPSParameters`), so the board's PPS lamp and the panel's show each pulse, as they do on the u-blox boards. Only the width is named: the interval, polarity, delay, time scale and sync age stay as the receiver has them, and the pulse's leading edge, which carries the time, does not move |
 | `sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1` | the 1 Hz stream |
 | `sso, Res2, COM2, ReceiverSetup, OnChange` | the receiver's identity, every 60 s and on change |
-| `sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5, OnChange` | each navigation page as it is decoded (4.2.2), for the collector; a fixed interval would decimate them |
+| `sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB1C+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5+QZSRawL1S, OnChange` | each navigation page as it is decoded (4.2.2), for the collector; a fixed interval would decimate them |
 | `gst` | the satellites it may track, read as the constellation mask |
 
 The settings are RAM-only, as on the u-blox path: nothing is saved to the receiver's boot
@@ -278,7 +278,7 @@ the `sbf` feed, and the collector must be one that knows the format: an older co
 grant of `ubx` alone, refuses the session, and the P3 then sends nothing, its ObserverDetails
 included. Upgrade the collector and grant `sbf` before this firmware reaches a P3.
 
-Every CRC-checked block of the 19 the commands in section 4 request (`sbf_control_forwarded`)
+Every CRC-checked block of the 21 the commands in section 4 request (`sbf_control_forwarded`)
 goes to the spool whole, sync to padding, as one record stamped with the observer's receive
 time, through the same spool and pusher as u-blox records. A record over the inline DATA size
 is written as the frame header and then the record, never cut short, and the pusher copies a
@@ -288,8 +288,8 @@ forecasts run on `sbf` sessions as on `ubx` ones.
 
 The collector checks each block's sync, Length and CRC, and stores it as it stores a dial-mode
 SBF capture: the block number, the eight original header bytes and the body, which rebuild the
-block byte for byte, with the session and sequence that dedup a replay. It decodes one of them,
-ReceiverStatus, and stores the rest undecoded (section 8).
+block byte for byte, with the session and sequence that dedup a replay. The collector decodes ReceiverStatus and supported
+navigation messages, including QZSS L1S and BeiDou B-CNAV1 (section 8).
 
 **Front-end gains at the collector.** From each ReceiverStatus the collector takes the front
 ends' gains and learns a baseline for each one: the median of its quiet minutes over six
@@ -322,9 +322,9 @@ this rate, under its raw retention.
 - **Collector decoding.** The collector stores the blocks. Its receiver card reports
   parity- or CRC-passed navigation pages by signal and constellation, and derives
   last-seen time from pages and measured ranges. ReceiverStatus supplies the RF gains
-  (section 7). The P3's navigation pages do not update satellite ephemerides, and its PVT, measurement,
-  visibility and RF status blocks do not yet feed the station integrity checks, reception
-  records or interference telemetry the u-blox records feed. Those mappings must keep fields
+  (section 7). The collector uses verified navigation blocks for its satellite rows.
+  QZSRawL1S supplies SLAS, JMA reports and DCX. BDSRawB1C supplies the B1C orbit, clock
+  and health with independently validated subframes. Other blocks have their own mappings. Those mappings must keep fields
   SBF does not provide unavailable rather than invent u-blox equivalents (see the [P3
   integration proposal](../../docs/proposals/OBSERVER-TIME-MOTION-AND-SEPTENTRIO.md#custom-mosaic-g5-p3-observer)).
   The P3's ObserverDetails, including tags 6, 17 and 20 built from this status, go out as on
@@ -334,8 +334,8 @@ this rate, under its raw retention.
   ReceiverStatus blocks, where it keeps their series and a baseline of each gain. They are
   not in ObserverDetails, whose RF fields carry u-blox MON-RF's scales, so the panel and the
   board report do not show them.
-- **Navigation pages of the added signals.** GPS L1C, SBAS L5, BeiDou B2b and QZSS L6, L1C and
-  L1S are tracked and measured (section 4), and their measurements are in the forwarded
+- **Navigation pages of the added signals.** GPS L1C, SBAS L5, BeiDou B2b and QZSS L6 and L1C
+  are tracked and measured (section 4), and their measurements are in the forwarded
   MeasEpoch. Their navigation page blocks are not in `Res3`'s list, so their messages are not
   forwarded yet.
 - **PPS.** The PPS metadata u-blox gives in TIM-TP has no counterpart here, so tag 8's TIM-TP
@@ -355,7 +355,7 @@ this rate, under its raw retention.
    estimate; the receiver status line reports no output congestion.
 4. **Collector.** The pusher log shows `feed=sbf`, the collector's `nav_frames` gains rows with
    an `sbf_header` for this observer, and each rebuilds with `SBFWire`. Navigation page blocks
-   (4017 to 4219) arrive within a minute of a fix.
+   arrive for the signals in view. Look for BDSRawB1C (4218) and QZSRawL1S (4228) when those signals are received.
 5. **Time.** With an antenna and a fix, the RTC is set from GNSS (RTC-SERVICE.md), and its
    second agrees with the receiver's ReceiverTime. The PPS lamp flashes for a tenth of a
    second each second, and the timing record's GNSS pulse width is near 100 ms.

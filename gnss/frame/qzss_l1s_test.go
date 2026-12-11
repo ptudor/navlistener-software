@@ -134,12 +134,14 @@ func TestQZSSDCReportNames(t *testing.T) {
 	}
 }
 
-// A DCX message is defined by a document this project does not hold: it
-// decodes to its type and its data field and nothing is read from it.
-func TestQZSSL1SDCXIsNotInterpreted(t *testing.T) {
+// The receiver captured the MT44 NULL pattern with a nonzero designation.
+func TestQZSSL1SDCXNull(t *testing.T) {
 	m := l1sDecode(t, l1sDCX)
-	if m.Type != L1STypeDCX || m.Report != nil || m.Mask != nil || m.Issue != nil || m.Correction != nil || m.Stations != nil || m.Unhealthy != nil {
-		t.Fatalf("DCX message decoded to %+v", m)
+	if !m.IsDCXNull() || m.DCXMessage() != nil || m.ReportBody() != nil {
+		t.Fatal("the idle transmission produced a report")
+	}
+	if sd := m.DCXDesignation(); sd == nil || sd.Type != "service_type" || sd.Mask != 96 {
+		t.Fatalf("designation = %+v", sd)
 	}
 	if got := hex.EncodeToString(m.Data[:]); got != "180378000000000000000000000000000000000000000000000090" {
 		t.Errorf("data field = %s", got)

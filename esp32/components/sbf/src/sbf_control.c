@@ -13,7 +13,7 @@ static const char *const commands[] = {
     "spps, , , , , , 100\r",
     "sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1\r",
     "sso, Res2, COM2, ReceiverSetup, OnChange\r",
-    "sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5, OnChange\r",
+    "sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB1C+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5+QZSRawL1S, OnChange\r",
     "gst\r",
 };
 enum {
@@ -44,7 +44,8 @@ bool sbf_control_forwarded(uint16_t number)
     case SBF_RECEIVER_STATUS: case SBF_RF_STATUS: case SBF_RECEIVER_SETUP:
     case SBF_GPS_RAW_CA: case SBF_GPS_RAW_L2C: case SBF_GPS_RAW_L5: case SBF_GLO_RAW_CA:
     case SBF_GAL_RAW_FNAV: case SBF_GAL_RAW_INAV: case SBF_GEO_RAW_L1: case SBF_BDS_RAW:
-    case SBF_BDS_RAW_B2A: case SBF_QZS_RAW_L1CA: case SBF_QZS_RAW_L2C: case SBF_QZS_RAW_L5:
+    case SBF_BDS_RAW_B1C: case SBF_BDS_RAW_B2A: case SBF_QZS_RAW_L1S:
+    case SBF_QZS_RAW_L1CA: case SBF_QZS_RAW_L2C: case SBF_QZS_RAW_L5:
         return true;
     default:
         return false;

@@ -28,11 +28,17 @@ const bcnav1Signal = 6
 // because the two messages carry the same blocks. The reduced almanacs (page 2) and the earth
 // orientation and BDT-GNSS offset parameters (page 3) are not decoded, as
 // B-CNAV2's types 31 to 33 are not.
-func (s *Store) applyBeiDouBCNAV1(f *ingest.RawFrame) (accepted bool) {
+func (s *Store) applyBeiDouBCNAV1(f *ingest.RawFrame) {
+	if s.foldBeiDouBCNAV1(f) && f.Source != "" {
+		s.recordCapability(f, f.GnssID, f.SigID, f.LocalRecv())
+	}
+}
+
+func (s *Store) foldBeiDouBCNAV1(f *ingest.RawFrame) bool {
 	m, err := frame.DecodeBeiDouBCNAV1(f.Words)
 	if err != nil {
 		s.countDecodeFailure(f, kindBCNAV1, err)
-		return
+		return false
 	}
 	// The PRN is inside the subframe's own code (ICD Figure 6-5) and the
 	// receiver's satellite number is outside it. A subframe that is sound and
@@ -43,16 +49,12 @@ func (s *Store) applyBeiDouBCNAV1(f *ingest.RawFrame) (accepted bool) {
 		if !s.projection {
 			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "prn_mismatch").Inc()
 		}
-		return
+		return false
 	}
 	if !s.projection {
 		metrics.DecodeTotal.WithLabelValues(gnssIDLabel(f.GnssID), "bcnav1").Inc()
 	}
 	recv := f.LocalRecv()
-	accepted = true
-	if f.Source != "" {
-		s.recordCapability(f, f.GnssID, f.SigID, recv)
-	}
 
 	key := Key{G: f.GnssID, Sv: f.SvID, Sig: f.SigID}
 	sh := s.shardFor(key)
@@ -77,7 +79,7 @@ func (s *Store) applyBeiDouBCNAV1(f *ingest.RawFrame) (accepted bool) {
 			s.foldBCNAV1Page(st, f, m)
 		}
 	}
-	return accepted
+	return true
 }
 
 // foldBCNAV1Page applies a defined subframe 3 page. The health, the flags and

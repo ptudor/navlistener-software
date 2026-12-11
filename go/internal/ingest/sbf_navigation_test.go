@@ -24,6 +24,7 @@ func TestSBFNavigationPages(t *testing.T) {
 		{"Galileo E5a", 4022, 8, 80, 20, gnss.Galileo, 3, 10}, {"SBAS L1", 4020, 8, 215, 24, gnss.SBAS, 0, 158},
 		{"BeiDou B1I", 4047, 10, 141, 28, gnss.BeiDou, 0, 1}, {"BeiDou B2I", 4047, 10, 180, 29, gnss.BeiDou, 2, 40},
 		{"BeiDou B3I", 4047, 10, 223, 30, gnss.BeiDou, 4, 41}, {"BeiDou B2a", 4219, 18, 245, 14, gnss.BeiDou, 8, 63},
+		{"BeiDou B1C", 4218, 57, 170, 13, gnss.BeiDou, 6, 30}, {"QZSS L1S", 4228, 8, 182, 33, gnss.QZSS, 1, 2},
 		{"QZSS L1CA", 4066, 10, 181, 6, gnss.QZSS, 0, 1}, {"QZSS L1CB", 4066, 10, 183, 38, gnss.QZSS, 12, 3},
 		{"QZSS L2", 4067, 10, 187, 7, gnss.QZSS, 4, 7}, {"QZSS L5", 4068, 10, 190, 26, gnss.QZSS, 8, 10},
 	} {
@@ -49,6 +50,10 @@ func TestSBFNavigationRejectsUnverifiedPages(t *testing.T) {
 		block, rev, size   int
 		svid, pass, source byte
 	}{
+		{"B1C truncated", 4218, 0, 236, 170, 1, 13}, {"B1C reserved source bits", 4218, 0, 240, 170, 1, 45},
+		{"B1C wrong constellation", 4218, 0, 240, 182, 1, 13}, {"B1C unsupported revision", 4218, 1, 240, 170, 1, 13},
+		{"L1S CRC flag", 4228, 0, 44, 182, 0, 33}, {"L1S reserved source bits", 4228, 0, 44, 182, 1, 65},
+		{"L1S wrong size", 4228, 0, 40, 182, 1, 33}, {"L1S wrong constellation", 4228, 0, 44, 170, 1, 33},
 		{"parity failed", 4023, 0, 44, 71, 0, 17}, {"reserved parity status", 4023, 0, 44, 71, 2, 17},
 		{"truncated", 4023, 0, 40, 71, 1, 17}, {"missing header fields", 4023, 0, 8, 71, 1, 17},
 		{"unexpected size", 4026, 0, 28, 38, 1, 8}, {"unsupported revision", 4023, 1, 44, 71, 1, 17},

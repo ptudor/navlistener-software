@@ -16,6 +16,7 @@ can be validated, routed and stored.
 | `rawframe.go` | The `RawFrame` type and the package doc. |
 | `ubx.go` | UBX framing and the RXM-SFRBX / RXM-RAWX / MON-RF / MON-HW / NAV-SAT parsers. |
 | `sbf.go` | Septentrio SBF block framing. |
+| `sbf_navigation.go` | Navigation block validation and word extraction, including the 250-bit QZSRawL1S message and the three BDSRawB1C subframes. |
 | `sbf_receiver_status.go` | The ReceiverStatus block (4014) decoder: the receiver's state and each front end's AGC gain. |
 | `rtcm.go` | RTCM3 message framing. |
 | `ntrip.go` | The NTRIP caster client transport. |

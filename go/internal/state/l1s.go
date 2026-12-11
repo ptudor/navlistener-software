@@ -1,10 +1,13 @@
 package state
 
 import (
+	"bytes"
 	"encoding/hex"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ptudor/gnss"
 	"github.com/ptudor/gnss/frame"
@@ -12,7 +15,7 @@ import (
 	"github.com/ptudor/navlistener/internal/metrics"
 )
 
-// QZSS L1S (docs/OUTPUT.md §1.7; IS-QZSS-L1S-009, IS-QZSS-DCR-016).
+// QZSS L1S (docs/OUTPUT.md §1.7; IS-QZSS-L1S-009, IS-QZSS-DCR-017, IS-QZSS-DCX-004).
 //
 // Each QZSS satellite sends one 250-bit message a second on L1S. Two services
 // share them: the Sub-meter Level Augmentation Service (SLAS), which is
@@ -91,13 +94,15 @@ func newSLASState() slasState {
 }
 
 type l1sRelay struct {
-	lastSeen time.Time
-	lastType int
-	testAt   time.Time // the newest type 0
-	slasAt   time.Time // the newest augmentation message taken
-	reportAt time.Time
-	dcxAt    time.Time
-	slas     slasState
+	lastSeen       time.Time
+	lastType       int
+	testAt         time.Time // the newest type 0
+	slasAt         time.Time // the newest augmentation message taken
+	reportAt       time.Time
+	dcxAt          time.Time
+	dcxDesignation frame.DCXDesignation
+	dcxNull        bool
+	slas           slasState
 }
 
 // testing reports whether the satellite's messages observed at are set aside:
@@ -107,21 +112,23 @@ func (r *l1sRelay) testing(at time.Time) bool {
 }
 
 type l1sReport struct {
-	header frame.QZSSDCReport
-	data   [27]byte // the newest transmission, as broadcast
-	first  time.Time
-	last   time.Time
-	relays map[int]time.Time
+	message *frame.QZSSL1S // newest transmission, including its reserved and designation bits
+	first   time.Time
+	last    time.Time
+	relays  map[int]time.Time
 }
+
+type l1sReports map[[27]byte]*l1sReport
 
 type l1sService struct {
 	relays      map[int]*l1sRelay
-	reports     map[[27]byte]*l1sReport
+	reports     l1sReports
+	dcx         l1sReports
 	lastMessage time.Time
 }
 
 func newL1SService() l1sService {
-	return l1sService{relays: make(map[int]*l1sRelay), reports: make(map[[27]byte]*l1sReport)}
+	return l1sService{relays: make(map[int]*l1sRelay), reports: make(l1sReports), dcx: make(l1sReports)}
 }
 
 func l1sTypeLabel(messageType int) string {
@@ -206,10 +213,14 @@ func (s *Store) applyQZSSL1S(f *ingest.RawFrame) {
 		if at.After(relay.reportAt) {
 			relay.reportAt = at
 		}
-		h.foldReport(f.SvID, m, at)
+		h.reports.fold(f.SvID, m, at)
 	case frame.L1STypeDCX:
-		if at.After(relay.dcxAt) {
-			relay.dcxAt = at
+		null := m.IsDCXNull()
+		if !at.Before(relay.dcxAt) {
+			relay.dcxAt, relay.dcxDesignation, relay.dcxNull = at, *m.DCXDesignation(), null
+		}
+		if m.HasDCXReport() {
+			h.dcx.fold(f.SvID, m, at)
 		}
 	case frame.L1STypeStations, frame.L1STypeMask, frame.L1STypeIssue, frame.L1STypeCorrection, frame.L1STypeHealth:
 		if at.After(relay.slasAt) {
@@ -271,37 +282,42 @@ func (a *slasState) fold(m *frame.QZSSL1S, at time.Time) {
 	}
 }
 
-// foldReport records one transmission of a disaster report.
-func (h *l1sService) foldReport(sv int, m *frame.QZSSL1S, at time.Time) {
-	key := m.DCReportContent()
-	report := h.reports[key]
+// fold records one transmission of a JMA or DCX report.
+func (reports l1sReports) fold(sv int, m *frame.QZSSL1S, at time.Time) {
+	key := m.ReportContent()
+	report := reports[key]
 	if report == nil {
-		if len(h.reports) >= l1sReportLimit {
-			h.dropOldestReport()
+		if len(reports) >= l1sReportLimit && !reports.makeRoom(key, at) {
+			return
 		}
-		report = &l1sReport{header: *m.Report, first: at, relays: make(map[int]time.Time)}
-		h.reports[key] = report
+		report = &l1sReport{first: at, last: at, message: m, relays: make(map[int]time.Time)}
+		reports[key] = report
 	}
 	if at.Before(report.first) {
 		report.first = at
 	}
 	if !at.Before(report.last) {
-		report.last, report.data = at, m.Data
+		report.last, report.message = at, m
 	}
 	if at.After(report.relays[sv]) {
 		report.relays[sv] = at
 	}
 }
 
-func (h *l1sService) dropOldestReport() {
-	var oldest [27]byte
-	var oldestAt time.Time
-	for key, report := range h.reports {
-		if oldestAt.IsZero() || report.last.Before(oldestAt) {
-			oldest, oldestAt = key, report.last
+// makeRoom retains the most recently seen reports even when a station replays
+// an older spool. Equal timestamps use the content key as a stable tie-breaker.
+func (reports l1sReports) makeRoom(key [27]byte, at time.Time) bool {
+	oldest, oldestAt := key, at
+	for candidate, report := range reports {
+		if report.last.Before(oldestAt) || (report.last.Equal(oldestAt) && bytes.Compare(candidate[:], oldest[:]) > 0) {
+			oldest, oldestAt = candidate, report.last
 		}
 	}
-	delete(h.reports, oldest)
+	if oldest == key {
+		return false
+	}
+	delete(reports, oldest)
+	return true
 }
 
 // expireL1S drops satellites and reports unheard for l1sRetain and refreshes
@@ -326,9 +342,11 @@ func (s *Store) expireL1S(now time.Time) {
 			}
 		}
 	}
-	for key, report := range h.reports {
-		if now.Sub(report.last) > l1sRetain {
-			delete(h.reports, key)
+	for _, reports := range []l1sReports{h.reports, h.dcx} {
+		for key, report := range reports {
+			if now.Sub(report.last) > l1sRetain {
+				delete(reports, key)
+			}
 		}
 	}
 	if s.projection {
@@ -349,7 +367,7 @@ func (s *Store) expireL1S(now time.Time) {
 	reports := map[string]int{"maximum_priority": 0, "priority": 0, "regular": 0, "training_test": 0, "reserved": 0}
 	for _, report := range h.reports {
 		if now.Sub(report.last) <= l1sRelayWindow {
-			reports[report.header.ClassificationName()]++
+			reports[report.message.Report.ClassificationName()]++
 		}
 	}
 	for classification, n := range reports {
@@ -395,7 +413,9 @@ type L1SFeed struct {
 	SLAS *SLASFeed `json:"slas"`
 	// Reports are the disaster and crisis reports relayed in the last day,
 	// the most recently relayed first.
-	Reports []DCReport `json:"reports"`
+	Reports   []DCReport `json:"reports"`
+	DCX       []DCXEntry `json:"dcx"`
+	DCXSource string     `json:"dcx_source"`
 	// ReportTerms are the terms the reports are passed on under, which
 	// require that they be shown with them (l1s_terms.go).
 	ReportTerms *DCReportTerms `json:"report_terms"`
@@ -408,10 +428,12 @@ type L1SRelay struct {
 	LastType  int `json:"last_type"`
 	// TestMode is true for a minute after the satellite sends a type 0. Its
 	// messages are counted in that time and nothing is taken from them.
-	TestMode    bool `json:"test_mode"`
-	SLASAgeS    *int `json:"slas_s,omitempty"`
-	DCReportAge *int `json:"dc_report_s,omitempty"`
-	DCXAge      *int `json:"dcx_s,omitempty"`
+	TestMode       bool                  `json:"test_mode"`
+	SLASAgeS       *int                  `json:"slas_s,omitempty"`
+	DCReportAge    *int                  `json:"dc_report_s,omitempty"`
+	DCXAge         *int                  `json:"dcx_s,omitempty"`
+	DCXDesignation *frame.DCXDesignation `json:"dcx_designation,omitempty"`
+	DCXNull        *bool                 `json:"dcx_null,omitempty"`
 }
 
 // SLASFeed is the augmentation set of the satellite it names. A part is served
@@ -470,8 +492,20 @@ type DCReport struct {
 	// Issued is the report's own time of issue. The message gives it without a
 	// year, which is taken to be the one that puts it nearest its reception;
 	// absent when the fields are no date.
-	Issued    *int64   `json:"issued,omitempty"`
-	Version   int      `json:"version"`
+	Issued   *int64              `json:"issued,omitempty"`
+	Version  int                 `json:"version"`
+	Body     *frame.DCReportBody `json:"body,omitempty"`
+	Headline string              `json:"headline,omitempty"` // complete Nankai text, on page one
+	ReportReception
+}
+
+type DCXEntry struct {
+	*frame.DCXReport
+	ReportReception
+}
+
+// ReportReception identifies the newest transmission and its relay satellites.
+type ReportReception struct {
 	FirstSeen int64    `json:"first_seen"`
 	LastSeen  int64    `json:"last_seen"`
 	LastSeenS int      `json:"last_seen_s"`
@@ -520,55 +554,134 @@ func (s *Store) FeedL1S(now time.Time) *L1SFeed {
 		LastMessageS: int(now.Sub(h.lastMessage).Seconds()),
 		Relays:       make(map[string]L1SRelay),
 		Reports:      []DCReport{},
+		DCX:          []DCXEntry{},
+		DCXSource:    "IS-QZSS-DCX-004, Cabinet Office, Government of Japan. Source: Common Alert Message Format Specification. © European Union/Japan Cabinet Office, 2026.",
 		ReportTerms:  dcReportTermsCopy(),
 	}
 	for sv, relay := range h.relays {
 		if now.Sub(relay.lastSeen) > l1sRelayWindow {
 			continue
 		}
-		feed.Relays[hasSatelliteName(gnss.QZSS, sv)] = L1SRelay{
+		entry := L1SRelay{
 			SvID: sv, LastSeenS: int(now.Sub(relay.lastSeen).Seconds()), LastType: relay.lastType,
 			TestMode: relay.testing(now), SLASAgeS: l1sAge(now, relay.slasAt),
 			DCReportAge: l1sAge(now, relay.reportAt), DCXAge: l1sAge(now, relay.dcxAt),
 		}
+		if !relay.dcxAt.IsZero() {
+			designation, null := relay.dcxDesignation, relay.dcxNull
+			entry.DCXDesignation, entry.DCXNull = &designation, &null
+		}
+		feed.Relays[hasSatelliteName(gnss.QZSS, sv)] = entry
 	}
 	if sv, relay := h.slasSource(now); relay != nil {
 		feed.SLAS = relay.slas.feed(sv, now)
 	}
 
-	reports := make([]*l1sReport, 0, len(h.reports))
-	for _, report := range h.reports {
-		reports = append(reports, report)
-	}
-	sort.Slice(reports, func(i, j int) bool {
-		a, b := reports[i], reports[j]
-		if !a.last.Equal(b.last) {
-			return a.last.After(b.last)
-		}
-		return hex.EncodeToString(a.data[:]) < hex.EncodeToString(b.data[:])
-	})
-	if len(reports) > l1sReportFeedLimit {
-		reports = reports[:l1sReportFeedLimit]
-	}
-	for _, report := range reports {
+	for _, report := range h.reports.recent(now) {
+		header := report.message.Report
 		entry := DCReport{
-			Classification: report.header.ClassificationName(), ClassificationCode: report.header.Classification,
-			Category: report.header.CategoryName(), CategoryCode: report.header.Category,
-			InfoType: report.header.InfoTypeName(), Version: report.header.Version,
-			FirstSeen: report.first.Unix(), LastSeen: report.last.Unix(), LastSeenS: int(now.Sub(report.last).Seconds()),
-			Relays: make([]string, 0, len(report.relays)), Data: hex.EncodeToString(report.data[:]),
+			Classification: header.ClassificationName(), ClassificationCode: header.Classification,
+			Category: header.CategoryName(), CategoryCode: header.Category, InfoType: header.InfoTypeName(), Version: header.Version,
+			Body: report.message.ReportBody(), ReportReception: report.reception(now),
 		}
-		if issued, ok := l1sIssued(report.header, report.first); ok {
+		if issued, ok := l1sIssued(*header, report.first); ok {
 			unix := issued.Unix()
 			entry.Issued = &unix
 		}
-		for sv := range report.relays {
-			entry.Relays = append(entry.Relays, hasSatelliteName(gnss.QZSS, sv))
-		}
-		sort.Strings(entry.Relays)
 		feed.Reports = append(feed.Reports, entry)
 	}
+	assembleL1SHeadlines(feed.Reports)
+	for _, report := range h.dcx.recent(now) {
+		feed.DCX = append(feed.DCX, DCXEntry{DCXReport: report.message.DCXMessage(), ReportReception: report.reception(now)})
+	}
 	return feed
+}
+
+// assembleL1SHeadlines joins Nankai headline pages from the same issued report.
+// A missing or conflicting page leaves the individual wire fragments available.
+func assembleL1SHeadlines(reports []DCReport) {
+	type identity struct {
+		issued int64
+		class  int
+		info   string
+		serial uint64
+	}
+	type headline struct {
+		first    *DCReport
+		total    int
+		pages    map[int]string
+		conflict bool
+	}
+	sets := make(map[identity]*headline)
+	for i := range reports {
+		r := &reports[i]
+		if r.Issued == nil || r.Body == nil || r.Body.Page == nil {
+			continue
+		}
+		page := r.Body.Page
+		if page.Number < 1 || page.Number > page.Total {
+			continue
+		}
+		key := identity{*r.Issued, r.ClassificationCode, r.InfoType, r.Body.Serial.Code}
+		h := sets[key]
+		if h == nil {
+			h = &headline{total: page.Total, pages: make(map[int]string)}
+			sets[key] = h
+		}
+		old, exists := h.pages[page.Number]
+		if h.total != page.Total || (exists && old != page.Bytes) {
+			h.conflict = true
+		}
+		h.pages[page.Number] = page.Bytes
+		if page.Number == 1 {
+			h.first = r
+		}
+	}
+	for _, h := range sets {
+		if h.conflict || h.first == nil || len(h.pages) != h.total {
+			continue
+		}
+		var fragments strings.Builder
+		for n := 1; n <= h.total; n++ {
+			fragments.WriteString(h.pages[n])
+		}
+		raw, err := hex.DecodeString(fragments.String())
+		if err == nil && utf8.Valid(raw) {
+			h.first.Headline = string(raw)
+		}
+	}
+}
+
+func (reports l1sReports) recent(now time.Time) []*l1sReport {
+	out := make([]*l1sReport, 0, len(reports))
+	for _, report := range reports {
+		if now.Sub(report.last) <= l1sRetain {
+			out = append(out, report)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if !a.last.Equal(b.last) {
+			return a.last.After(b.last)
+		}
+		return bytes.Compare(a.message.Data[:], b.message.Data[:]) < 0
+	})
+	if len(out) > l1sReportFeedLimit {
+		out = out[:l1sReportFeedLimit]
+	}
+	return out
+}
+
+func (r *l1sReport) reception(now time.Time) ReportReception {
+	entry := ReportReception{
+		FirstSeen: r.first.Unix(), LastSeen: r.last.Unix(), LastSeenS: int(now.Sub(r.last).Seconds()),
+		Data: hex.EncodeToString(r.message.Data[:]), Relays: make([]string, 0, len(r.relays)),
+	}
+	for sv := range r.relays {
+		entry.Relays = append(entry.Relays, hasSatelliteName(gnss.QZSS, sv))
+	}
+	sort.Strings(entry.Relays)
+	return entry
 }
 
 // feed resolves one satellite's messages against its PRN mask. A message is
