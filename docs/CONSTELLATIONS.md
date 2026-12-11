@@ -59,7 +59,7 @@ where §2.2 marks its block decoded.
 | Constellation | gnssId | Letter | Navigation formats | Signals / freqs | Source ICD (doc # / edition) | Status |
 |---|---|---|---|---|---|---|
 | **GPS** | 0 | G | L1 C/A **LNAV** (subframes 1–5); L2C/L5 **CNAV** (msg 10/11/30–37); L1C **CNAV-2** | L1 1575.42, L2 1227.60, L5 1176.45 MHz | IS-GPS-200 (Rev N, 2022); IS-GPS-705 (L5, Rev J); IS-GPS-800 (L1C, Rev J) | **LNAV and CNAV implemented**, including LNAV almanacs; CNAV-2 planned |
-| **Galileo** | 2 | E | E1-B **I/NAV** (word types 0–10, 16 reduced-CED, 17–20 FEC2, 63 dummy); E5a **F/NAV**; E5b **I/NAV**; E6-B **C/NAV** | E1 1575.42, E5a 1176.45, E5b 1207.14, E6 1278.75 MHz | Galileo OS SIS ICD Issue 2.2 (Nov 2025); Galileo HAS SIS ICD 1.0 (E6) | **E1-B I/NAV (including almanacs) and E5a F/NAV implemented**; E5b has CRC, reception, and signal-specific SHS/DVS/SISA status decoding while its ephemeris/clock application remains deferred; E6 C/NAV planned |
+| **Galileo** | 2 | E | E1-B **I/NAV** (word types 0–10, 16 reduced-CED, 17–20 FEC2, 63 dummy); E5a **F/NAV**; E5b **I/NAV**; E6-B **C/NAV** | E1 1575.42, E5a 1176.45, E5b 1207.14, E6 1278.75 MHz | Galileo OS SIS ICD Issue 2.2 (Nov 2025); Galileo HAS SIS ICD 1.0 (E6) | **E1-B I/NAV (including almanacs) and E5a F/NAV implemented**; E5b has CRC, reception, and signal-specific SHS/DVS/SISA status decoding while its ephemeris/clock application remains deferred; **E6-B C/NAV implemented from u-blox frames**: the High Accuracy Service's messages are recovered and served as the `has` feed (`docs/OUTPUT.md §1.6`) |
 | **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I, and subframes 1–3 on B3I) + B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV1/B-CNAV3 planned** |
 | **GLONASS** | 6 | R | L1OF/L2OF **strings 1–15** (eph strings 1–4, time string 5, almanac 6–15) | L1 ~1602+k·0.5625, L2 ~1246+k·0.4375 MHz (FDMA, k=−7..+6); L3OC 1202.025 (CDMA, future) | GLONASS ICD Ed. 5.1 (2008, FDMA); GLONASS ICD CDMA Gen. Desc. Ed. 1.0 (L3OC) | **L1OF/L2OF implemented**, including almanacs; L3OC planned |
 | **QZSS** 🇯🇵 | 5 | J | L1 C/A **LNAV** (GPS-compatible); L2C/L5 **CNAV**; L1C **CNAV-2**; **L1S** (SLAS + DC Report); **L6** (L6D/L6E CLAS/MADOCA) | L1 1575.42, L2 1227.60, L5 1176.45, L1S 1575.42, L6 1278.75 MHz | IS-QZSS-PNT-005 (2023); IS-QZSS-L1S-005; IS-QZSS-L6-005 | LNAV/CNAV validation shipped, including LNAV almanacs; **CNAV-2/L1S/L6 planned** |
@@ -100,10 +100,11 @@ freqId` (GLONASS FDMA channel, `k = freqId − 7`), `numWords`, and `numWords` l
 1. **De-interleaves** each word: u-blox stores every 32-bit word little-endian; the ICD bit
    order is MSB-first within the constellation's native word length. We reassemble the native
    bit stream (GPS/QZSS: 10×30-bit words per subframe; Galileo I/NAV: 8 words → a 240-bit
-   page; F/NAV: a 244-bit page; GLONASS: a 85-bit string in 3 words; BeiDou D1/D2: 10×30-bit;
-   SBAS: a 250-bit block in 8 words) into a big-endian `bitreader`.
+   page; F/NAV: a 244-bit page; C/NAV: a 492-bit page in 16 words; GLONASS: a 85-bit string
+   in 3 words; BeiDou D1/D2: 10×30-bit; SBAS: a 250-bit block in 8 words) into a big-endian
+   `bitreader`.
 2. **Checks integrity** using the coding actually present in SFRBX: GPS/QZSS CNAV, Galileo
-   I/NAV and F/NAV, BeiDou B-CNAV2, and SBAS use central **CRC-24Q** checks (polynomial
+   I/NAV, F/NAV and C/NAV, BeiDou B-CNAV2, and SBAS use central **CRC-24Q** checks (polynomial
    `0x1864CFB`); GLONASS uses its central ICD Hamming check; BeiDou D1 centrally verifies the
    delivered, de-interleaved **BCH(15,11,1)** blocks. GPS/QZSS LNAV word parity is verified
    too: u-blox delivers each word D30*-normalised — the whole word, parity bits included,
@@ -130,6 +131,7 @@ table):
 | 2 Gal | 0,1 | E1 C/B | `GalInav` |
 | 2 Gal | 3,4 | E5a I/Q | `GalFnav` |
 | 2 Gal | 5,6 | E5b I/Q | `GalInav` — the CRC-valid status subset is decoded on `E##@5`: word 3 SISA, word 5 E5b SHS/DVS/GST week, dummy pages, and alert-page evidence. Reception and the `2:5` capability are served. Ephemeris/clock application remains deferred until the E5b-specific group-delay path is capture-validated; E5b never fabricates E1-only OSNMA |
+| 2 Gal | 8 | E6-B | `GalCnav` — every C/NAV page that passes its CRC-24Q is reception at `E##@8` and the `2:8` capability, a dummy page included. A data page is one row of a High Accuracy Service message; the message is recovered from the pages of one station and served as the `has` feed (`docs/OUTPUT.md §1.6`). The page carries no health of its own satellite, so the row stays reception only. E6-C (9) is a pilot and E6-A (10) is not public |
 | 3 BDS | 0 | B1I D1 | `BdsD1` |
 | 3 BDS | 1,3 | B1I/B2I D2 | not decoded (`BdsD2` reserved), counted `bds_d2_deferred`; a subframe that passes BCH parity is reception only, at the D1 signal's row (`C##@0`, `C##@2`) |
 | 3 BDS | 2 | B2I D1 | not decoded (needs capture-verified ID mapping), counted `bds_b2i_deferred`; reception only at `C##@2` |
@@ -211,7 +213,7 @@ The blocks (the block ID's low 13 bits, ignoring the 3-bit revision):
 | `GLORawCA` | 4026 | GLONASS L1/L2 OF string → `GloNav` | decoded |
 | `GALRawFNAV` | 4022 | Galileo E5a F/NAV page → `GalFnav` | decoded |
 | `GALRawINAV` | 4023 | Galileo E1-B/E5b I/NAV page → `GalInav` | decoded; a two-band pair only as an alert page |
-| `GALRawCNAV` | 4024 | Galileo E6-B C/NAV page → `GalCnav` | planned |
+| `GALRawCNAV` | 4024 | Galileo E6-B C/NAV page → `GalCnav` | planned; the u-blox frame of the same page is decoded |
 | `BDSRaw` | 4047 | BeiDou B1I/B3I D1/D2 → `BdsD1`/`BdsD2` | D1 decoded; D2 planned |
 | `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` | planned |
 | `BDSRawB2a` | 4219 | BeiDou B-CNAV2 → `BdsCnav2` | decoded |
@@ -444,7 +446,7 @@ use §1, §2.1 and §2.2 for current coverage.
 | 0x12 | `GpsCnav2` (reserved/planned) | GPS L1C CNAV-2 | subframe 2 (600b / 1200 symbols) + TOI + sf3 | SBF 4221 |
 | 0x20 | `GalInav` | Galileo E1-B / E5b I/NAV (same page layout; complete E1 navigation decode and E5b status-subset decode) | 240-bit page (2×120b half-pages) | UBX (2,0/1/5/6) / SBF 4023 |
 | 0x21 | `GalFnav` | Galileo E5a F/NAV | 244-bit page | UBX (2,3/4) / SBF 4022 |
-| 0x22 | `GalCnav` (reserved/planned) | Galileo E6-B C/NAV | 486-bit page | SBF 4024 |
+| 0x22 | `GalCnav` | Galileo E6-B C/NAV, the High Accuracy Service | 492-bit page in sixteen words (14 reserved bits, the 448-bit HAS page, CRC-24Q, tail) | UBX (2,8); SBF 4024 planned |
 | 0x30 | `BdsD1` | BeiDou B1I and B3I D1 (MEO/IGSO) | 300-bit subframe | UBX (3,0/4) / SBF 4047 |
 | 0x31 | `BdsD2` (reserved/planned) | BeiDou B1I D2 (GEO) | 300-bit subframe | raw capture only |
 | 0x32 | `BdsCnav1` (reserved/planned) | BeiDou B1C B-CNAV1 | frame (1800 symbols → payload) | raw capture only |

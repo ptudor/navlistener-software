@@ -115,7 +115,7 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
 // in opposite orders: GPS 3 is L2 CL and 4 is L2 CM, QZSS 4 is L2 CM and 5 is L2 CL.
 const SIGNAL_NAMES = {
   '0:3': 'L2C L', '0:4': 'L2C M', '0:6': 'L5 I', '0:7': 'L5 Q',
-  '2:3': 'E5a', '2:5': 'E5b',
+  '2:3': 'E5a', '2:5': 'E5b', '2:8': 'E6',
   '3:2': 'B2I', '3:4': 'B3I', '3:8': 'B2a',
   '5:4': 'L2C M', '5:5': 'L2C L', '5:8': 'L5 I', '5:9': 'L5 Q', '5:12': 'L1 C/B',
   '6:2': 'L2OF',
@@ -130,7 +130,7 @@ export function signalName(signal) {
 // numbering, where a satellite row names the component that carries the message.
 const CAPABILITY_NAMES = {
   '0:3': 'L2C', '0:6': 'L5',
-  '2:3': 'E5a', '2:5': 'E5b',
+  '2:3': 'E5a', '2:5': 'E5b', '2:8': 'E6',
   '3:2': 'B2I', '3:4': 'B3I', '3:5': 'B1C', '3:8': 'B2a',
   '5:1': 'L1S', '5:4': 'L2C', '5:8': 'L5', '5:12': 'L1 C/B',
   '6:2': 'L2OF',
@@ -191,5 +191,63 @@ export function validateEnvelope(key, envelope) {
   if (key === 'svs' && (!data.svs || typeof data.svs !== 'object' || Array.isArray(data.svs))) return null
   if (key === 'observers' && !Array.isArray(data.observers)) return null
   if (key === 'global' && !['total_live_svs', 'total_live_signals', 'total_live_receivers'].every((field) => isNumber(data[field]) && data[field] >= 0)) return null
+  // null until the collector has received a High Accuracy Service page.
+  if (key === 'has' && (data.has === undefined || (data.has !== null && (typeof data.has !== 'object' || Array.isArray(data.has))))) return null
   return { data, time }
+}
+
+const HAS_STATUS_TONES = { operational: 'ok', test: 'warning', do_not_use: 'error', reserved: '' }
+
+// The Galileo High Accuracy Service as the page shows it, from the `has` feed.
+// elapsed is the age of the snapshot in seconds: every age grows by it, and a
+// block of corrections is shown only while it is inside its own validity. null
+// when the feed has no service to show.
+export function hasService(data, elapsed = 0) {
+  const has = data?.has
+  if (!has || typeof has !== 'object' || !isNumber(has.last_page_s) || has.last_page_s < 0) return null
+  const pageAge = has.last_page_s + elapsed
+  // With no page for five minutes the last status describes the past.
+  const heard = pageAge <= 300
+  const status = heard && Object.hasOwn(HAS_STATUS_TONES, has.status) ? has.status : heard ? 'reserved' : 'silent'
+  const block = (value) => {
+    if (!value || !isNumber(value.age_s) || !isNumber(value.validity_s) || !isNumber(value.time)) return null
+    return value.age_s + elapsed <= value.validity_s ? { time: value.time * 1000, validity: value.validity_s } : null
+  }
+  const blocks = { orbit: block(has.orbit), clock: block(has.clock), codeBias: block(has.code_bias) }
+  const satellites = Object.entries(has.satellites && typeof has.satellites === 'object' ? has.satellites : {})
+    .filter(([, satellite]) => satellite && isNumber(satellite.gnssid) && isNumber(satellite.svid))
+    .map(([name, satellite]) => ({
+      name,
+      id: satellite.gnssid,
+      svid: satellite.svid,
+      orbit: blocks.orbit && satellite.orbit_state === 'ok' && [satellite.radial_m, satellite.in_track_m, satellite.cross_track_m].every(isNumber)
+        ? { radial: satellite.radial_m, inTrack: satellite.in_track_m, crossTrack: satellite.cross_track_m } : null,
+      orbitState: blocks.orbit ? satellite.orbit_state || '' : '',
+      issue: blocks.orbit && isNumber(satellite.iod_ref) ? satellite.iod_ref : null,
+      clock: blocks.clock && satellite.clock_state === 'ok' && isNumber(satellite.clock_m) ? satellite.clock_m : null,
+      clockState: blocks.clock ? satellite.clock_state || '' : '',
+      codeBiases: blocks.codeBias && satellite.code_bias_m && typeof satellite.code_bias_m === 'object'
+        ? Object.entries(satellite.code_bias_m).filter(([, bias]) => isNumber(bias)).map(([signal, bias]) => ({ signal, bias })) : [],
+    }))
+    .filter((satellite) => satellite.orbitState || satellite.clockState || satellite.codeBiases.length)
+    .sort((left, right) => left.id - right.id || left.svid - right.svid)
+  const relays = Object.entries(has.relays && typeof has.relays === 'object' ? has.relays : {})
+    .filter(([, relay]) => relay && isNumber(relay.svid) && isNumber(relay.last_seen_s) && relay.last_seen_s + elapsed <= 300)
+    .map(([name, relay]) => ({ name, svid: relay.svid, data: relay.data === true }))
+    .sort((left, right) => left.svid - right.svid)
+  const corrected = [...new Set(satellites.map((satellite) => satellite.id))]
+    .map((id) => ({ id, count: satellites.filter((satellite) => satellite.id === id).length }))
+  return {
+    status,
+    tone: status === 'silent' ? 'warning' : HAS_STATUS_TONES[status],
+    pageAge,
+    messageAge: isNumber(has.last_message_s) && has.last_message_s >= 0 ? has.last_message_s + elapsed : null,
+    blocks,
+    satellites,
+    corrected,
+    // Satellites the service itself tells its users to leave out.
+    excluded: satellites.filter((satellite) => satellite.clockState === 'do_not_use').map((satellite) => satellite.name),
+    relays,
+    relaying: relays.filter((relay) => relay.data).length,
+  }
 }

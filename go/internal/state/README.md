@@ -17,6 +17,7 @@ stream of bits into an opinion about whether a satellite is behaving.
 | `rf.go` | PNT-defense Tier-0: RF telemetry → per-station jamming and spoof-gate metrics. |
 | `integrity.go` | Per-station integrity checks: receiver solutions, board pulse timing, NAV-SAT fits and MON-RF reports feed `internal/integrity`; `FeedStationIntegrity` serves the assessments. |
 | `iono.go` | The measured dual-frequency ionosphere per receiver. |
+| `has.go` | The Galileo High Accuracy Service: E6-B pages assembled into messages per station, the corrections they carry, and the `has` feed. |
 | `snapshot.go` | The compact `/debug/state` diagnostic view. |
 | `*_test.go` | 27 test files — per-constellation folding, disco computation, health, expiry, capability, RF, and the regression guards. |
 | `README.md` | This file. |
@@ -59,13 +60,14 @@ func New(n int) *Store
 func (s *Store) Apply(f *ingest.RawFrame)          // fold one frame
 func (s *Store) Propagate(now time.Time)           // re-propagate every current ephemeris
 func (s *Store) Expire(now, ttl)                   // drop SVs unseen for ttl
-func (s *Store) ExpireStations(now)                // drop stale sbas/rf/almanac entries
+func (s *Store) ExpireStations(now)                // drop stale sbas/rf/almanac/has entries
 
 func (s *Store) FeedSVs(now) map[string]FeedSV     // the svs feed
 func (s *Store) FeedGlobal(now) GlobalFeed
 func (s *Store) FeedAlmanac(now) map[string]AlmanacEntry
 func (s *Store) FeedAlmanacRecords(now) []AlmanacRecord
 func (s *Store) FeedSBAS(now) map[string]SBASEntry
+func (s *Store) FeedHAS(now) *HASFeed              // nil until a service page arrives
 func (s *Store) FeedStationRF(now) map[string]StationRF
 func (s *Store) FeedStationCapabilities(now) map[string][]StationCapability
 func (s *Store) FeedCapabilityReports(now) map[string]StationCapReport
@@ -96,6 +98,7 @@ One frame in, one fold. The dispatch routes on `(gnssId, sigId)`:
 | GPS or QZSS, L2C/L5 | `applyGPSCNAV` | Keyed to its own sigId entry. |
 | Galileo sigId 0/1 (E1-B/C) | `applyGalileoINAV` | The `@0` entry. |
 | Galileo sigId 3/4 (E5a-I/Q) | `applyGalileoFNAV` | A separate `E##@3` entry. |
+| Galileo sigId 8 (E6-B) | `applyGalileoHAS` | Reception at `E##@8`; the page goes to the High Accuracy Service state. |
 | BeiDou B1I | `applyBeiDouD1` | |
 | BeiDou B2a | `applyBeiDouBCNAV2` | The `C##@8` entry. |
 | GLONASS | `applyGLONASS` | Strings, plus almanac pairs. |
@@ -160,6 +163,34 @@ Health is not one bit, and this package refuses to pretend it is.
 - **SBAS** health is not keyed on the last message: a GEO interleaves MT 0 with its normal stream
   (the DO-229 "MT0/2" pattern that EGNOS-SDD-OS §4.1 warns about), so naive last-message keying
   flapped OK ↔ do-not-use.
+
+### The High Accuracy Service (`has.go`)
+
+E6-B is the one signal here whose content is not about its own satellite. Every Galileo
+satellite with an uplink relays rows of the same correction messages, so the service is
+store-global, like SBAS health, and a page does two unrelated things: it is the station's
+reception of that satellite's E6 signal (a capability and a reception-only row, dummy pages
+included), and, if it carries data, it is one row of a message.
+
+- **Pages are assembled per station.** A message is named only by a five-bit ID that is reused
+  within minutes, so a page belongs to a message by arriving within 150 s of its other pages
+  (ICD §6.4.1). Two stations' clocks can differ by more than the reuse period, and the code
+  recovers a wrong message from mixed rows without an error, so rows from different stations
+  are never combined. The key includes the observer behind the frame, because the anonymous
+  public bucket gives several stations one source name.
+- **A recovered message keeps being checked.** Later pages under its ID must be the rows it
+  encodes to. One that is not starts a new message and is counted `inconsistent`.
+- **Masks expire.** A clock message names its satellites through a Mask ID. The mask is used
+  for 30 minutes from its reference time (ICD §7.6.1) and not after: read against the ID's
+  previous definition, the corrections land on the wrong satellites.
+- **One set is served.** Orbit and clock corrections relate only within one Mask ID and IOD
+  Set ID. When a newer message names another set, the older set's corrections are dropped,
+  and a late message of a superseded set contributes only its mask.
+- **"Don't use" is a hold, and it ends.** A page with that status discards every correction
+  and stops assembly for a minute after the last such page. Nothing latches.
+- **Reference times follow the station's clock, tolerantly.** The time of hour is placed in
+  the hour of reception, or the hour before when it would otherwise be in the future, except
+  that a time up to five minutes ahead is taken as a slow station clock.
 
 ### The capability fingerprint
 
@@ -251,7 +282,8 @@ conversion shifts by 1 s, which is about 3.9 km of satellite motion.
 ### Expiry, and keeping it in sync with detect
 
 `Expire` drops SVs unseen for `[state].sv_ttl`; `ExpireStations` drops stale SBAS, RF,
-GLONASS-almanac, and Kepler-family almanac/source-record entries.
+GLONASS-almanac, and Kepler-family almanac/source-record entries, and the High Accuracy
+Service's expired corrections, masks and idle page assemblies.
 
 **regression fix is a standing coupling to respect:** the expiry window must stay comfortably longer
 than the detector's silence thresholds. If state expires an SV before `detect` can observe it

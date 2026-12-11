@@ -100,6 +100,7 @@ counter is the unconditional signal for longer outages.
 | `navlistener_decode_errors_total` | counter | gnssid (+ sentinel), kind |
 | `navlistener_decode_panics_total` | counter | gnssid |
 | `navlistener_captured_only_frames_total` | counter | — |
+| `navlistener_has_messages_total` | counter | result |
 
 **`frames_total`** counts navigation frames as they are received, before any decode: a
 u-blox word frame under its constellation, and a Septentrio navigation page the receiver
@@ -125,6 +126,18 @@ its message is decoded; one the receiver marked as failing its check stays here.
 ReceiverStatus block is decoded and is not counted here; one that fails to decode is, and is
 also counted as `sbf_receiver_status` under `ingest_errors_total` (dial) or
 `push_errors_total` (push).
+
+**`has_messages_total`** counts Galileo High Accuracy Service messages, which are not
+frames: a message is one to 32 E6-B pages, relayed by several satellites. The pages are
+counted with the frames, under `decode_total{gnssid="2"}` as `has_page` or `has_dummy` (a
+satellite with nothing to relay), and a rejected page under `decode_errors_total` as `has`
+(malformed), `has_reserved` (a reserved header value) or `has_page_id` (a row the code never
+transmits). `result` says what became of a message once its pages were in: `decoded`;
+`mask_pending`, recovered but naming a mask not received yet, which is routine in the first
+minute and after each change of mask; `incomplete`, timed out short of its pages, which
+tracks how well E6 is being received; `inconsistent`, pages that disagree with each other or
+with the message already recovered; and `malformed`. The last two should stay at zero: they
+mean pages of different messages were combined or a message did not read as the ICD defines.
 
 ### Push ingest
 
@@ -153,6 +166,9 @@ matters, because an expired push certificate takes the entire fleet offline at o
 | `navlistener_svs_expired_total` | counter |
 | `navlistener_spoof_gates_wired` | gauge |
 | `navlistener_spoof_gate_quorum` | gauge |
+| `navlistener_has_relaying_satellites` | gauge (content) |
+| `navlistener_has_corrected_satellites` | gauge (constellation, block) |
+| `navlistener_has_last_message_timestamp_seconds` | gauge |
 
 The two spoof-gate metrics make the PNT-defense fusion rule observable: `spoof_gates_wired` is
 how many independent physics domains are actually implemented (the maximum the fusion can count),
@@ -160,6 +176,13 @@ and `spoof_gate_quorum` is how many must agree before `spoofing_suspected` fires
 quorum` would mean the detector is dormant** — it could not fire at all. That is exactly the kind of
 silently-disabled state a fusion rule needs to expose, and it's why both gauges exist rather than
 just one.
+
+The three `has_` gauges describe the Galileo High Accuracy Service as the collector holds it,
+refreshed on the expiry tick: how many Galileo satellites were heard on E6-B in the last five
+minutes, split by `content` into those relaying `data` and those sending only `dummy` pages; how
+many satellites hold a correction inside its validity, by `constellation` and `block` (`orbit`,
+`clock`); and when the last message was decoded. With satellites relaying data and the timestamp
+standing still, the pages are arriving and the messages are not completing.
 
 ### Store
 

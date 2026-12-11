@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { capabilityName, duration, framesPerMinute, groupSatellites, health, signalHealth, signalName, skyView, validateEnvelope } from '../src/model.js'
+import { capabilityName, duration, framesPerMinute, groupSatellites, hasService, health, signalHealth, signalName, skyView, validateEnvelope } from '../src/model.js'
 
 test('satellites retain every signal health category and reception age', () => {
   const satellites = groupSatellites({ svs: {
@@ -207,4 +207,87 @@ test('age and broadcast health formatting preserve dashboard semantics', () => {
   assert.equal(duration(3665), '1h 1m')
   assert.equal(health([{ health_code: 3 }]).name, 'Do not use')
   assert.equal(health([{ health_code: 1 }]).kind, 'ok')
+})
+
+const hasFeed = Object.freeze({ has: {
+  status: 'operational', last_page: 1000, last_page_s: 2, last_message: 995, last_message_s: 7,
+  relays: {
+    E36: { svid: 36, last_seen_s: 2, data: true, last_data_s: 2, status: 'operational' },
+    E05: { svid: 5, last_seen_s: 1, data: false },
+    E02: { svid: 2, last_seen_s: 280, data: true, last_data_s: 280, status: 'operational' },
+  },
+  mask_id: 20, iod_set_id: 1,
+  orbit: { time: 900, age_s: 100, validity_s: 300, mask_id: 20, iod_set_id: 1 },
+  clock: { time: 990, age_s: 10, validity_s: 60, mask_id: 20, iod_set_id: 1 },
+  code_bias: { time: 900, age_s: 100, validity_s: 3600, mask_id: 20, iod_set_id: 1 },
+  systems: [{ gnssid: 0, satellites: 2, signals: ['L1 C/A'], nav_message: 0 }, { gnssid: 2, satellites: 1, signals: ['E1-C'], nav_message: 0 }],
+  satellites: {
+    E36: { gnssid: 2, svid: 36, iod_ref: 107, orbit_state: 'ok', radial_m: -0.21, in_track_m: 0.224, cross_track_m: 0.184, clock_state: 'ok', clock_m: -0.2675, code_bias_m: { 'E1-C': 1.94 } },
+    G12: { gnssid: 0, svid: 12, iod_ref: 0, orbit_state: 'not_available', clock_state: 'not_available' },
+    G05: { gnssid: 0, svid: 5, iod_ref: 68, orbit_state: 'ok', radial_m: -0.045, in_track_m: 0.32, cross_track_m: -0.52, clock_state: 'do_not_use' },
+  },
+} })
+
+test('the High Accuracy Service view orders satellites and keeps what the service withholds', () => {
+  const view = hasService(hasFeed)
+  assert.equal(view.status, 'operational')
+  assert.equal(view.tone, 'ok')
+  assert.equal(view.messageAge, 7)
+  assert.deepEqual(view.satellites.map(({ name }) => name), ['G05', 'G12', 'E36'])
+  assert.deepEqual(view.corrected, [{ id: 0, count: 2 }, { id: 2, count: 1 }])
+  const [g05, g12, e36] = view.satellites
+  assert.deepEqual(e36.orbit, { radial: -0.21, inTrack: 0.224, crossTrack: 0.184 })
+  assert.equal(e36.issue, 107)
+  assert.equal(e36.clock, -0.2675)
+  assert.deepEqual(e36.codeBiases, [{ signal: 'E1-C', bias: 1.94 }])
+  // Not available is a state the service sent, not a zero correction.
+  assert.equal(g12.orbit, null)
+  assert.equal(g12.orbitState, 'not_available')
+  assert.equal(g12.clock, null)
+  assert.equal(g05.clockState, 'do_not_use')
+  assert.deepEqual(view.excluded, ['G05'])
+  // Relays are the satellites heard in the last five minutes; one sends dummy pages.
+  assert.deepEqual(view.relays.map(({ name, data }) => [name, data]), [['E02', true], ['E05', false], ['E36', true]])
+  assert.equal(view.relaying, 2)
+})
+
+test('High Accuracy Service corrections age out with the snapshot', () => {
+  // The clock set is 10 s old and valid for 60: 51 s after the snapshot it has expired.
+  const view = hasService(hasFeed, 51)
+  assert.equal(view.blocks.clock, null)
+  assert.ok(view.blocks.orbit)
+  assert.equal(view.satellites.find(({ name }) => name === 'E36').clock, null)
+  assert.equal(view.satellites.find(({ name }) => name === 'G05').clockState, '')
+  assert.deepEqual(view.excluded, [])
+  assert.deepEqual(view.relays.map(({ name }) => name), ['E05', 'E36'])
+  // Past the orbit block too, the code biases still list their satellite.
+  assert.deepEqual(hasService(hasFeed, 250).satellites.map(({ name }) => name), ['E36'])
+  // Five minutes without a page: the last status is no longer the present one.
+  const silent = hasService(hasFeed, 300)
+  assert.equal(silent.status, 'silent')
+  assert.equal(silent.tone, 'warning')
+  assert.equal(silent.pageAge, 302)
+  assert.deepEqual(silent.relays, [])
+})
+
+test('High Accuracy Service status keeps the broadcast meaning', () => {
+  const withStatus = (status) => hasService({ has: { ...hasFeed.has, status } })
+  assert.equal(withStatus('test').tone, 'warning')
+  assert.equal(withStatus('do_not_use').tone, 'error')
+  assert.equal(withStatus('reserved').tone, '')
+  assert.equal(withStatus('something new').status, 'reserved')
+  assert.equal(hasService({ has: null }), null)
+  assert.equal(hasService(null), null)
+  assert.equal(hasService({ has: { status: 'operational' } }), null)
+})
+
+test('the has envelope is null or an object and E6 is a named signal', () => {
+  const envelope = { ok: true, time: '2026-12-10T12:00:00Z', data: { schema: '2.0', audience: 'public', has: null } }
+  assert.ok(validateEnvelope('has', envelope))
+  assert.ok(validateEnvelope('has', { ...envelope, data: { ...envelope.data, has: hasFeed.has } }))
+  assert.equal(validateEnvelope('has', { ...envelope, data: { schema: '2.0', audience: 'public' } }), null)
+  assert.equal(validateEnvelope('has', { ...envelope, data: { ...envelope.data, has: [] } }), null)
+  assert.equal(validateEnvelope('has', { ...envelope, data: { ...envelope.data, audience: 'private' } }), null)
+  assert.equal(signalName({ gnssid: 2, sigid: 8 }), 'E6')
+  assert.equal(capabilityName({ gnss: 2, sig: 8 }), 'E6')
 })

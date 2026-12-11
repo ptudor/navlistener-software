@@ -35,6 +35,20 @@ unchanged. It is the collector's limit, not a flag on the satellite, so it has a
 neutral tone and no summary count. A decoded health value or an additional flag
 always takes precedence.
 
+The High Accuracy Service section appears once the collector's `has` feed carries the
+service, which needs a public station that receives Galileo E6. It shows the status the
+satellites broadcast, when the last message was decoded, which satellites are relaying it
+and which send dummy pages, and the corrections in a table that opens on request. A set of
+corrections is shown only inside the validity it was broadcast with, and the page ages the
+snapshot itself, so a clock set valid for a minute can leave the table between two refreshes.
+After five minutes without an E6 page the status reads as silence, not as the last status
+heard. The section reports the broadcast: it applies no correction and makes no accuracy
+claim. Its feed is fetched with the others but is not part of the page's status line,
+because a collector that hears no E6 has not failed to update.
+
+A Galileo satellite heard on E6 also gains an `E6` signal row. E6-B carries the service,
+not its own satellite's health, so that row is always `Reception only`.
+
 OSNMA is displayed only as protocol-data observation on Galileo E1-B. The
 collector does not yet verify the TESLA root, chain keys or navigation-data tags,
 so the dashboard never labels the current `osnma`/`osnma_data_status` evidence as

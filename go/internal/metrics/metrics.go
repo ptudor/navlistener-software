@@ -139,6 +139,29 @@ var (
 		Help: "Valid raw frames persisted but intentionally not decoded into live state.",
 	}, []string{"source", "format"})
 
+	// HASMessagesTotal counts Galileo High Accuracy Service messages by what
+	// became of them. Pages are frames and are counted with the frames
+	// (decode_total has_page and has_dummy); a message is several pages.
+	HASMessagesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "navlistener_has_messages_total",
+		Help: "Galileo HAS messages assembled from E6-B pages, by result: decoded, mask_pending (its mask not received yet), incomplete (timed out short of its pages), inconsistent (pages that disagree), malformed.",
+	}, []string{"result"})
+	// HASRelays is how many Galileo satellites were heard on E6-B in the last
+	// five minutes, split by whether they relayed HAS data or only dummy pages.
+	HASRelays = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "navlistener_has_relaying_satellites",
+		Help: "Galileo satellites heard on E6-B in the last five minutes, by page content (data, dummy).",
+	}, []string{"content"})
+	// HASCorrectedSatellites is how many satellites hold a current correction.
+	HASCorrectedSatellites = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "navlistener_has_corrected_satellites",
+		Help: "Satellites with a current Galileo HAS correction, by constellation and block (orbit, clock).",
+	}, []string{"constellation", "block"})
+	HASLastMessageTimestamp = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "navlistener_has_last_message_timestamp_seconds",
+		Help: "Unix time the last Galileo HAS message was decoded.",
+	})
+
 	// LiveSVs is the current count of SVs held in live state, by constellation.
 	LiveSVs = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "navlistener_live_svs",

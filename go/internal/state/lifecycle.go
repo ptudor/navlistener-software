@@ -30,6 +30,11 @@ func (s *Store) Reset() {
 		shard.m = make(map[Key]*svState)
 	}
 	s.sbas = make(map[int]*sbasState)
+	// A withdrawn station's pages may be part of a message under assembly and
+	// its messages may be the corrections served.
+	s.hasMu.Lock()
+	s.has = newHASService()
+	s.hasMu.Unlock()
 	s.gloAlmanac = make(map[int]gloAlmSlot)
 	s.gloNA = 0
 	s.almanacs = make(map[almanacKey]keplerAlmanac)

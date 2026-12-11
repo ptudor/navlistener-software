@@ -43,7 +43,7 @@ const (
 // docs/CONSTELLATIONS.md §6.1; "-" means "no mapping" (unsupported or deliberately reserved).
 var frameTypeNames = map[int]string{
 	0x10: "GpsLnav", 0x11: "GpsCnav",
-	0x20: "GalInav", 0x21: "GalFnav",
+	0x20: "GalInav", 0x21: "GalFnav", 0x22: "GalCnav",
 	0x30: "BdsD1", 0x33: "BdsCnav2",
 	0x40: "GloNav",
 	0x50: "QzsLnav", 0x51: "QzsCnav",

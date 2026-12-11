@@ -163,7 +163,7 @@ type Serve struct {
 	Audience        string            `toml:"audience"`
 	AudienceContext identity.Audience `toml:"-"`
 
-	RefreshFasts string        `toml:"refresh_interval"` // svs/global/observers/sbas, default "30s"
+	RefreshFasts string        `toml:"refresh_interval"` // svs/global/observers/sbas/has, default "30s"
 	RefreshFast  time.Duration `toml:"-"`
 	RefreshSlows string        `toml:"almanac_refresh_interval"` // almanac source/position feeds, default "90s"
 	RefreshSlow  time.Duration `toml:"-"`

@@ -36,6 +36,7 @@ uint8_t gnf1_frame_type(unsigned gnss_id, unsigned sig_id)
     case 2: // Galileo: 0x20 = I/NAV page layout (E1-B; E5b-I same layout, collector dispatch deferred regression fix), E5a F/NAV
         if (sig_id == 0 || sig_id == 1 || sig_id == 5 || sig_id == 6) return 0x20;
         if (sig_id == 3 || sig_id == 4) return 0x21;
+        if (sig_id == 8) return 0x22;                                // E6-B C/NAV, the High Accuracy Service
         return 0;
     case 3:                                                          // BeiDou: shipped B1I D1 + B2a B-CNAV2 only
         if (sig_id == 0) return 0x30;

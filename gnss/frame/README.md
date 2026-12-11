@@ -27,6 +27,8 @@ every decoder is fuzzed. It starts hardened, on purpose.
 | `gps_cnav.go` | GPS/QZSS L2C·L5 CNAV | 10 × 32-bit words (300 bits) | preamble + CRC-24Q over all 300 bits |
 | `galileo_inav.go` | Galileo E1-B I/NAV | 8 × 32-bit words (256-bit page) | page-type flags + CRC-24Q over the reconstructed 196 protected bits + their CRC |
 | `galileo_fnav.go` | Galileo E5a F/NAV | 8 × 32-bit words | CRC-24Q over 238 bits |
+| `galileo_cnav.go` | Galileo E6-B C/NAV page | 16 × 32-bit words (492-bit page) | CRC-24Q over 486 bits; reserved page ID |
+| `galileo_has.go` | Galileo High Accuracy Service message | 1–32 pages of 53 octets | Reed-Solomon recovery from any k pages, field ranges, the closing padding |
 | `beidou_d1.go` | BeiDou B1I D1 NAV (MEO/IGSO) | 10 × 30-bit words | BCH(15,11,1) on every code block |
 | `beidou_bcnav2.go` | BeiDou B2a B-CNAV2 | 9 × 32-bit words (288 bits) | CRC-24Q |
 | `glonass_string.go` | GLONASS L1OF/L2OF strings + almanac | 4 × 32-bit words (85-bit string) | ICD §4.7 Hamming (detect-only) + field range gates |
@@ -37,10 +39,11 @@ every decoder is fuzzed. It starts hardened, on purpose.
 
 `primitives_test.go`, `bitreader_test.go`, `bitreader_signed_test.go`, `crc_test.go`,
 `gps_lnav_test.go`, `gps_lnav_almanac_test.go`, `gps_cnav_test.go`, `galileo_inav_test.go`,
-`galileo_inav_almanac_test.go`, `beidou_d1_test.go`, `beidou_d1_almanac_test.go`,
+`galileo_inav_almanac_test.go`, `galileo_has_test.go` (with the ICD's vectors in
+`galileo_has_vectors_test.go`), `beidou_d1_test.go`, `beidou_d1_almanac_test.go`,
 `beidou_bcnav2_test.go`, `beidou_bcnav2_almanac_test.go`, `glonass_string_test.go`,
 `glonass_almanac_guard_test.go`, `sbas_l1_test.go`, `navic_test.go`, and `fuzz_test.go` —
-eighteen fuzz targets covering every exported decoder except the constant-error NavIC stub
+twenty-one fuzz targets covering every exported decoder except the constant-error NavIC stub
 (which parses nothing), the LNAV, I/NAV, D1 and B-CNAV2 almanac payloads inside integrity-valid
 pages, plus the primitives.
 
@@ -392,6 +395,67 @@ where I/NAV's Table 51 does the opposite. Same GGTO semantics, different layout.
 Still undecoded and honestly so: the NeQuick ai0/ai1/ai2 coefficients (no NeQuick model exists in
 `gnss/iono` yet) and the GST-UTC block (the standing regression fix broadcast-UTC work).
 
+### Galileo E6-B C/NAV and the High Accuracy Service (`galileo_cnav.go`, `galileo_has.go`)
+
+E6-B does not carry a navigation message about its own satellite. It carries the High Accuracy
+Service (GAL-HAS-SIS-ICD 1.0): corrections to the broadcast orbits and clocks of GPS and Galileo
+and biases for their signals. Decoding it is three steps, each its own function, because the
+unit changes at each one.
+
+**A page.** `DecodeGalileoCNAV(words)` takes the sixteen words of one one-second page: 14
+reserved bits, a 24-bit header, a 424-bit encoded page, CRC-24Q, six tail bits and word padding.
+The checksum covers the first 462 bits (§2.3.3), so it runs over bits 0–485. The header gives
+the HAS Status, the message type, a five-bit message ID, the message's size in pages and this
+page's ID. The header `0xAF3BC3` is a dummy page from a satellite with nothing to relay, and
+is returned as `Dummy` with no other field. Page ID 0 is reserved and is `ErrHASReserved`.
+The layout was taken from the ICD's own sample page, which Annex C prints in the same sixteen
+words, and from pages a ZED-X20P delivered.
+
+**A message.** A message of k pages is coded column by column with a systematic Reed-Solomon
+code RS(255,32,224) over GF(256): its k rows become 255, and the satellites share those rows so
+that a receiver hearing several of them completes the message sooner. Any k different rows
+recover it. `RecoverHASMessage(size, pages)` solves the k×k system the received rows form
+(§6.4). The generator matrix is computed from the generator polynomial at start-up and is not
+vendored: `TestHASGeneratorMatchesICD` checks it against Table 42 and against the SHA-256 of
+the matrix the ICD attaches as Annex B.
+
+The code corrects erasures, not errors. Given a row of some other message it returns a wrong
+message without complaint, and a message ID is five bits that come round again within minutes.
+Keeping the pages of two messages apart is therefore the caller's job (the collector does it
+per station and by reception time), and two checks catch what slips through:
+`EncodeHASPage(message, id)` gives the row a recovered message encodes to, so every further page
+of that message can be compared with it, and the parser's padding rule below. Rows k+1 to 32 are
+the zero fill of the code's information vector. They are never transmitted and are refused.
+
+**The content.** `ParseHASMessage(message, known)` reads Message Type 1: a 32-bit header (time
+of hour, six block flags, Mask ID, IOD Set ID) and whichever of the mask, orbit, full clock,
+clock subset, code bias and phase bias blocks the flags announce (§5). Every block after the
+mask is a list whose length and meaning come from the mask, and most messages do not carry
+one: they name it by its Mask ID. The caller passes the mask it holds under that ID, and a
+message that needs one it was not given returns `ErrHASMaskUnknown`, which is not a fault in
+the message. `ParseHASHeader` reads the header alone, to find which mask to look up.
+
+- **The values that are not values.** A correction field at its most negative value means
+  "data not available", and a clock correction at its most positive means "the satellite shall
+  not be used" (Tables 25, 31, 37, 40). They are returned as states (`Available`,
+  `HASClockNotAvailable`, `HASClockDoNotUse`), never as the −10.24 m they would scale to.
+- **The clock multiplier.** A clock correction is the 13-bit field times 0.0025 m times a
+  per-constellation multiplier of 1 to 4 (Table 29). `Correction` has it applied. Annex D
+  prints the values before the multiplier, and its GPS multiplier is 3.
+- **Only GPS and Galileo.** The other constellation IDs are reserved, and the length of a
+  reserved constellation's reference issue of data is not defined, so a mask naming one cannot
+  be used to find any later field. The message is `ErrHASMessage`.
+- **The padding is a check.** A message is filled to whole pages with `0101…` (§4). When none
+  of the four reserved flags is set, everything after the last block must be that pattern. A
+  message read against a mask of another size ends in the wrong place and fails here; it is the
+  only thing that tells a correctly recovered message read with the wrong mask from a good one.
+  A reserved flag announces content a later issue may define, and then the rest is not checked.
+
+Both worked examples of Annex D decode to the published values (`TestParseHASMessageICDExample1`
+and `2`), and `TestHASCapturedPages` runs 62 pages captured over 36 seconds from three
+satellites: an eleven-page mask and orbit message relayed by two of them, the clock messages
+around it, and nine further pages that each match the recovered message.
+
 ### BeiDou B1I D1 NAV (`beidou_d1.go`)
 
 For MEO/IGSO satellites. Each 300-bit subframe arrives as 10 × 30-bit words with the BCH(15,11,1)
@@ -628,11 +692,15 @@ metric labels:
 | `ErrWrongMsgType` | A valid object in the wrong positional slot — an argument transposition, distinguishable from an IOD mismatch. |
 | `ErrBadTLMPreamble` | LNAV word 1 lacks the 0x8B preamble. |
 | `ErrBadPreamble` | A CNAV message's leading byte isn't 0x8B. |
-| `ErrBadCRC` | CRC-24Q failed (CNAV, I/NAV, F/NAV, B-CNAV2, SBAS). |
+| `ErrBadCRC` | CRC-24Q failed (CNAV, I/NAV, F/NAV, C/NAV, B-CNAV2, SBAS). |
 | `ErrBadBCH` | A BeiDou D1 BCH(15,11,1) block failed. |
 | `ErrGLONASSHamming` | A GLONASS string failed the §4.7 check. |
 | `ErrGalileoAlertPage` | A structurally paired, CRC-valid Galileo I/NAV alert page — a transmission mode, not corruption. |
 | `ErrGalileoPagePair` | Galileo I/NAV Even/Odd or Page Type halves do not form one pair; malformed input, not an alert. |
+| `ErrHASReserved` | A CRC-valid C/NAV page with the reserved page ID 0. |
+| `ErrHASPages` | A set of HAS pages that cannot recover a message: the wrong number, a repeated or impossible page ID. |
+| `ErrHASMaskUnknown` | A HAS message that names a mask the caller did not supply. The message is intact. |
+| `ErrHASMessage` | A recovered HAS message that is not a well-formed Message Type 1. |
 | `ErrNavICDeferred` | The NavIC decoder is an explicit deferral. |
 | `ErrParity` | Declared for the future raw-signal path; **no decoder returns it today.** |
 
@@ -658,6 +726,9 @@ by this package's tests and by the daemon's `internal/state` and `internal/serve
 All four stampers leave a short slice unchanged. `StampGLONASSHamming` needs at least
 four words to write its check bits. Production ingest never synthesizes strings.
 
+C/NAV has a builder in place of a stamper: `EncodeGalileoCNAV(page)` returns the sixteen words
+of a page with its checksum, and with `EncodeHASPage` a test can relay any rows of a message.
+
 ---
 
 ## Tests and fuzzing
@@ -670,6 +741,7 @@ malformed input returns an error; a nil result never accompanies a nil error.**
 FuzzBitReader   FuzzCRC24Q   FuzzGPSParity   FuzzSignedAgainstReference
 FuzzGPSLNAV     FuzzDecodeGPSCNAV
 FuzzDecodeGalileoINAV   FuzzDecodeGalileoFNAV
+FuzzDecodeGalileoCNAV   FuzzRecoverHASMessage     FuzzParseHASMessage
 FuzzDecodeBeiDouD1      FuzzDecodeBeiDouBCNAV2
 FuzzDecodeGLONASSString FuzzDecodeGLONASSFrameNA  FuzzGLONASSAlmanac
 FuzzDecodeSBASL1
@@ -730,6 +802,8 @@ meanings), `docs/INTEGRITY.md §9` (the untrusted-input contract). Primary ICDs:
 - **GAL-OS-SIS-ICD-2.2** §4.2 (F/NAV), §4.3 (I/NAV), §5.1.5/§5.1.8/§5.1.12, Tables 30, 33, 38, 39,
   46, 51, 69, 71, 72, 76, 79, 81, 83, 84, 91.
 - **GAL-OSNMA-SIS-ICD** §2 — the OSNMA field structure.
+- **GAL-HAS-SIS-ICD 1.0** §2.3 (the C/NAV page), §3 (the page header), §5 (Message Type 1),
+  §6 (the Reed-Solomon code), Annexes B, C and D.
 - **BDS-SIS-B1I-3.0** §5.1.3 (BCH), §5.2 / §5.2.4 with Figures 5-8…5-10 and Tables 5-5…5-10.
 - **BDS-SIS-B2a-1.0** §6.2 Figures 6-1…6-16, §7 Tables 7-2…7-20, §7.6.2, §7.16.
 - **GLO-ICD-5.1** §3.3.1.1 (the FDMA plan), §4.1/§4.4/§4.5 (the message), §4.7 + Table 4.13

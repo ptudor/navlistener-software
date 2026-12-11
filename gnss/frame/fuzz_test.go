@@ -1,6 +1,8 @@
 package frame
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math"
 	"testing"
@@ -355,5 +357,96 @@ func FuzzGPSParity(f *testing.F) {
 	f.Add(uint32(0x22c000), uint32(0), uint32(0))
 	f.Fuzz(func(t *testing.T, word, d29star, d30star uint32) {
 		_, _ = GPSParity(word, d29star, d30star)
+	})
+}
+
+// FuzzDecodeGalileoCNAV asserts the C/NAV page decoder never panics on arbitrary
+// words, and that a page built from arbitrary header fields decodes to them.
+func FuzzDecodeGalileoCNAV(f *testing.F) {
+	raw, _ := hex.DecodeString(icdCNAVPage)
+	f.Add(raw, uint8(1), uint8(1), uint8(15), uint8(15), uint8(55))
+	f.Add([]byte{}, uint8(3), uint8(0), uint8(31), uint8(32), uint8(255))
+	f.Fuzz(func(t *testing.T, data []byte, status, messageType, messageID, messageSize, pageID uint8) {
+		words := make([]uint32, len(data)/4)
+		for i := range words {
+			words[i] = binary.BigEndian.Uint32(data[i*4:])
+		}
+		if page, err := DecodeGalileoCNAV(words); err == nil && page == nil {
+			t.Fatal("nil page without error")
+		}
+		want := GalileoCNAV{Status: HASStatus(status), MessageType: int(messageType), MessageID: int(messageID),
+			MessageSize: int(messageSize), PageID: int(pageID)}
+		copy(want.Encoded[:], data)
+		built, ok := EncodeGalileoCNAV(want)
+		if !ok {
+			return
+		}
+		got, err := DecodeGalileoCNAV(built)
+		if err != nil {
+			t.Fatalf("built page rejected: %v", err)
+		}
+		// A header that happens to spell the dummy pattern is a dummy page.
+		if !got.Dummy && *got != want {
+			t.Fatalf("round trip = %+v, want %+v", *got, want)
+		}
+	})
+}
+
+// FuzzRecoverHASMessage asserts the Reed-Solomon recovery never panics, and
+// that a message it returns encodes back to every page it was given.
+func FuzzRecoverHASMessage(f *testing.F) {
+	f.Add(uint8(2), []byte{61, 151}, []byte{203, 86, 176, 248, 240, 236})
+	f.Add(uint8(32), []byte{}, []byte{})
+	f.Fuzz(func(t *testing.T, size uint8, ids, octets []byte) {
+		pages := make([]HASEncodedPage, len(ids))
+		for i, id := range ids {
+			pages[i].PageID = int(id)
+			if start := i * HASPageOctets; start < len(octets) {
+				copy(pages[i].Octets[:], octets[start:])
+			}
+		}
+		message, err := RecoverHASMessage(int(size), pages)
+		if err != nil {
+			if message != nil {
+				t.Fatal("message with an error")
+			}
+			return
+		}
+		if len(message) != int(size)*HASPageOctets {
+			t.Fatalf("%d octets for %d pages", len(message), size)
+		}
+		for _, page := range pages {
+			if encoded, err := EncodeHASPage(message, page.PageID); err != nil || encoded != page.Octets {
+				t.Fatalf("page %d does not encode back (%v)", page.PageID, err)
+			}
+		}
+	})
+}
+
+// FuzzParseHASMessage asserts the Message Type 1 parser never panics or reads
+// out of bounds, with and without a mask, and never pairs a nil message with a
+// nil error.
+func FuzzParseHASMessage(f *testing.F) {
+	first, _ := hex.DecodeString(icdHASExample1.message)
+	second, _ := hex.DecodeString(icdHASExample2.message)
+	f.Add(first, false)
+	f.Add(second, true)
+	f.Add(make([]byte, HASPageOctets), true)
+	mask := &HASMask{Systems: []HASSystemMask{
+		{GNSS: gnss.GPS, Satellites: []int{1, 2, 3}, Signals: []int{0, 7}, Cells: [][]bool{{true, false}, {false, false}, {true, true}}},
+		{GNSS: gnss.Galileo, Satellites: []int{4, 36}, Signals: []int{1}},
+	}}
+	f.Fuzz(func(t *testing.T, data []byte, withMask bool) {
+		var known *HASMask
+		if withMask {
+			known = mask
+		}
+		m, err := ParseHASMessage(data, known)
+		if (m == nil) == (err == nil) {
+			t.Fatalf("message %v with error %v", m != nil, err)
+		}
+		if _, err := ParseHASHeader(data); err == nil && len(data) < 4 {
+			t.Fatal("header read from fewer than four octets")
+		}
 	})
 }

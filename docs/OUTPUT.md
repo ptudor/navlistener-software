@@ -17,7 +17,7 @@ current responses. Consumer migration requirements are recorded in §6.1. See
 ## 0. The contract at a glance
 
 - **One API**, versioned: the `/gnss/api/v2/` feeds (`audiences`, `svs`, `global`,
-  `observers`, `almanac`, `almanac-records`, `sbas`), the GPS YUMA download at
+  `observers`, `almanac`, `almanac-records`, `sbas`, `has`), the GPS YUMA download at
   `/gnss/api/v2/almanac/gps.yuma`, plus the operational endpoints (§2), event API,
   and SSE stream (§3).
 - **Envelope** on every JSON response:
@@ -536,6 +536,54 @@ served** : the SBAS state is currently store-global per PRN, with no
 per-observer reception map; the field will appear when per-station SBAS attribution
 lands.
 
+### 1.6 `has` — the Galileo High Accuracy Service
+
+`has` is one object, or `null` until a High Accuracy Service data page has been received
+(and again a day after the last one). HAS is Galileo's free correction service
+(GAL-HAS-SIS-ICD 1.0): orbit and clock corrections and signal biases for GPS and Galileo,
+sent on E6-B. It is one stream of messages, not a property of a satellite. Each second
+every Galileo satellite connected to an uplink transmits one page, which is one row of a
+Reed-Solomon coded message, and the others send a dummy page. The collector recovers each
+message from the pages one station received (`docs/CONSTELLATIONS.md §2.1`) and serves the
+corrections as broadcast. It does not apply them and makes no statement about their
+accuracy.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | string | the HAS Status of the newest data page: `operational`, `test`, `do_not_use` or `reserved`. `do_not_use` holds for 60 s after its last page, and while it holds no page is assembled and no correction is served |
+| `last_page`, `last_page_s` | int | when the newest data page was received, as epoch seconds and as an age. `status` describes that moment: with an age over a few minutes it describes the past |
+| `last_message`, `last_message_s` | int | when the newest message was decoded; absent until one has been |
+| `relays` | object | the Galileo satellites heard on E6-B in the last five minutes, keyed by name (`"E36"`): `svid`, `last_seen_s`, `data` (true when the satellite sent HAS data in that time, false when every page was a dummy page) and, with data, `last_data_s` and the `status` of its newest data page |
+| `mask_id`, `iod_set_id` | int | the Mask ID and IOD Set ID of the newest decoded message; absent until one has been |
+| `orbit`, `clock`, `code_bias`, `phase_bias` | object | one per block of corrections being served: `time` (the message's reference time, epoch seconds), `age_s`, `validity_s` (how long the block holds from `time`) and its `mask_id` and `iod_set_id`. A block is absent once `age_s` passes `validity_s` |
+| `systems` | array | the newest message's mask, when it has been received: per constellation `gnssid`, `satellites` (how many are corrected), `signals` (the names of the signals with biases, as the ICD's Table 20 names them) and `nav_message` (the index of the navigation message corrected: 0 is I/NAV for Galileo and LNAV for GPS) |
+| `satellites` | object | the corrections being served, keyed by satellite name (`"G05"`, `"E36"`) |
+
+Each entry of `satellites` has `gnssid` and `svid` and, from the blocks being served:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `iod_ref` | int | the issue of data of the broadcast navigation message the orbit and clock corrections apply to: IODnav for Galileo, IODE for GPS |
+| `orbit_state` | string | `ok`, or `not_available` when the service sent the correction as not available |
+| `radial_m`, `in_track_m`, `cross_track_m` | number | the orbit correction in metres, with `orbit_state` `ok` |
+| `clock_state` | string | `ok`, `not_available`, or `do_not_use` when the service tells its users not to use the satellite |
+| `clock_m` | number | the clock correction in metres with its multiplier applied, with `clock_state` `ok` |
+| `code_bias_m` | object | code biases in metres, keyed by signal name |
+| `phase_bias_cycles`, `phase_discontinuity` | object | phase biases in cycles and their discontinuity counters, keyed by signal name |
+
+A correction is served only while it can be related to the others. Orbit and clock
+corrections relate only within one Mask ID and one IOD Set ID (ICD §7.6.1), so when a
+message of a new set is decoded, the orbit and clock corrections of the old one are
+withdrawn, and the biases with them when the mask changed. A satellite can therefore have
+a clock correction and no orbit correction for some seconds, or the reverse.
+
+A message that only names its mask, as every clock message does, cannot be read until that
+mask has been received, and a mask is trusted for 30 minutes, after which its ID may name
+other satellites. A station that hears E6 intermittently therefore serves corrections
+intermittently: `last_message_s` and the absence of blocks say so.
+
+Like every feed, `has` is built per audience from the stations that audience may see.
+
 ---
 
 ## 2. Operational endpoints, enums
@@ -722,7 +770,7 @@ CREATE TRIGGER gnss_event_notify AFTER INSERT ON gnss_events
 CREATE TABLE gnss_snapshots (
     time     TIMESTAMPTZ NOT NULL,
     audience TEXT        NOT NULL,
-    endpoint TEXT        NOT NULL,   -- 'svs' | 'global' | 'observers' | 'almanac' | 'almanac-records' | 'sbas'
+    endpoint TEXT        NOT NULL,   -- 'svs' | 'global' | 'observers' | 'almanac' | 'almanac-records' | 'sbas' | 'has'
     data     JSONB       NOT NULL
 );
 SELECT create_hypertable('gnss_snapshots','time', if_not_exists => TRUE);
@@ -870,7 +918,7 @@ Refresh cadence (satellites move slowly; over-polling wastes cache):
 
 | Feed | Cadence |
 |---|---|
-| `svs`, `global`, `observers`, `sbas` | 30 s |
+| `svs`, `global`, `observers`, `sbas`, `has` | 30 s |
 | `almanac`, `almanac-records` | 60–120 s |
 | `/gnss/events` SSE | push-on-change (server-driven) |
 

@@ -39,11 +39,13 @@ const (
 	kindD1
 	kindBCNAV2
 	kindGLO
+	kindHAS
 )
 
 var decodeKindLabels = [...]struct{ name, alert string }{
 	{"cnav", "cnav_alert"}, {"sbas", "sbas_alert"}, {"lnav", "lnav_alert"}, {"inav", "inav_alert"},
 	{"fnav", "fnav_alert"}, {"d1", "d1_alert"}, {"bcnav2", "bcnav2_alert"}, {"glo", "glo_alert"},
+	{"has", "has_alert"},
 }
 
 func gnssIDLabel(id gnss.GNSSID) string {
@@ -700,6 +702,12 @@ type Store struct {
 	sbasMu sync.Mutex
 	sbas   map[int]*sbasState
 
+	// The Galileo High Accuracy Service: one stream of messages relayed by many
+	// satellites, so it is store-global like SBAS health (has.go). hasMu is a
+	// leaf lock.
+	hasMu sync.Mutex
+	has   hasService
+
 	// GLONASS almanac, keyed by subject slot (nA), plus the frame day-number NA. Any
 	// satellite's frame carries the whole constellation's almanac (strings 6–15), so
 	// this is a store-global map, separate from the per-SV ephemeris shards.
@@ -765,6 +773,7 @@ func New(n int) *Store {
 		monitoringRoster: make(map[monitoringKey]map[string]time.Time),
 		receivedSignals:  make(map[Key]time.Time),
 		sbas:             make(map[int]*sbasState),
+		has:              newHASService(),
 		gloAlmanac:       make(map[int]gloAlmSlot),
 		almanacs:         make(map[almanacKey]keplerAlmanac),
 		almanacRecords:   make(map[almanacRecordKey]almanacSourceRecord),
@@ -889,6 +898,8 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		// subset on its own @5 row; ephemeris/clock application remains deferred
 		// until that E5b-specific clock path is capture-validated.
 		s.applyGalileoE5b(f)
+	case f.GnssID == gnss.Galileo && f.SigID == hasSignal: // E6-B C/NAV, the High Accuracy Service
+		s.applyGalileoHAS(f)
 	case f.GnssID == gnss.BeiDou && (f.SigID == 0 || f.SigID == 4): // B1I and B3I D1 NAV
 		s.applyBeiDouD1(f)
 	case f.GnssID == gnss.BeiDou && f.SigID == 8: // B2a data component, B-CNAV2
@@ -3094,6 +3105,7 @@ func (s *Store) ExpireStations(now time.Time) {
 	s.gloAlmMu.Unlock()
 
 	s.expireKeplerAlmanacs(now)
+	s.expireHAS(now)
 }
 
 // wnRolloverGraceS tolerates the legitimate broadcast-WN lag across the weekly

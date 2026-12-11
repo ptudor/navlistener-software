@@ -640,7 +640,7 @@ func TestPrivateObservationCannotChangePublicFeedBytes(t *testing.T) {
 func TestEnvelopeAndSchema(t *testing.T) {
 	s := testServer(nil)
 	s.refreshAll()
-	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas"} {
+	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas", "has"} {
 		rr := httptest.NewRecorder()
 		s.serveFeed(feed)(rr, httptest.NewRequest(http.MethodGet, "/gnss/api/v2/"+feed, nil))
 		if rr.Code != http.StatusOK {
@@ -679,7 +679,7 @@ func TestSnapshotFeeds(t *testing.T) {
 	}
 	s.refreshAll()
 	snap := s.SnapshotFeeds()
-	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas"} {
+	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas", "has"} {
 		body, ok := snap[feed]
 		if !ok || len(body) == 0 {
 			t.Fatalf("feed %q missing from snapshot", feed)
@@ -1091,5 +1091,51 @@ func TestObserversCarryRF(t *testing.T) {
 	}
 	if got := env.Data.Observers[0].RF.RFTrust; got != 1.0 {
 		t.Errorf("rf_trust = %v, want 1.0 (clear sky)", got)
+	}
+}
+
+// The has feed is null until a High Accuracy Service page arrives, then
+// carries the service as the audience's own state received it.
+func TestHASFeed(t *testing.T) {
+	s := testServer(nil)
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		s.refresh("has")
+		rr := httptest.NewRecorder()
+		s.serveFeed("has")(rr, httptest.NewRequest(http.MethodGet, "/gnss/api/v2/has", nil))
+		var env struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil || rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %v", rr.Code, err)
+		}
+		return env.Data
+	}
+	if got := string(get()["has"]); got != "null" {
+		t.Fatalf("has before any page = %s", got)
+	}
+
+	// A one-page message that carries only its header: time of hour 5, mask 1,
+	// reference set 2, then the padding. Its single page is the message itself.
+	var page frame.GalileoCNAV
+	page.Status, page.MessageType, page.MessageID, page.MessageSize, page.PageID = frame.HASStatusOperational, 1, 9, 1, 1
+	copy(page.Encoded[:], []byte{0x00, 0x50, 0x00, 0x22})
+	for i := 4; i < len(page.Encoded); i++ {
+		page.Encoded[i] = 0x55
+	}
+	words, ok := frame.EncodeGalileoCNAV(page)
+	if !ok {
+		t.Fatal("encode")
+	}
+	now := s.now()
+	s.store.Apply(&ingest.RawFrame{Source: "observer16", GnssID: gnss.Galileo, SvID: 34, SigID: 8, Recv: now, Words: words})
+
+	var has state.HASFeed
+	if err := json.Unmarshal(get()["has"], &has); err != nil {
+		t.Fatal(err)
+	}
+	if has.Status != "operational" || has.LastMessage == nil || has.MaskID == nil || *has.MaskID != 1 || *has.IODSetID != 2 ||
+		!has.Relays["E34"].Data || len(has.Satellites) != 0 || has.Systems == nil {
+		t.Fatalf("has = %+v", has)
 	}
 }

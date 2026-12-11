@@ -1,5 +1,23 @@
 # Unreleased
 
+- The collector decodes the Galileo High Accuracy Service. A station with an E6-capable
+  receiver (a ZED-X20P today) already delivered the E6-B C/NAV pages, and the collector
+  counted them as `unsupported`. It now checks each page's CRC, recovers the service's
+  messages from the pages the satellites relay (a Reed-Solomon code over 255 rows, any k of
+  which rebuild a k-page message) and reads the corrections: per satellite, for GPS and
+  Galileo, the orbit correction, the clock correction, code and phase biases, and the
+  satellites the service says not to use. They are served as a new feed,
+  `/gnss/api/v2/has` (`docs/OUTPUT.md §1.6`), with the service's status and the satellites
+  relaying it, and shown in a new section of the collector page. The collector reports what
+  was broadcast; it does not apply the corrections or judge their accuracy. Every page that
+  passes its CRC also counts as reception of E6 from that satellite: stations gain the `2:8`
+  capability and satellites an `E##@8` row, reception only. A station that receives E6 with
+  gaps of more than 15 minutes will therefore raise `capability_signal_lost` for it, as for
+  any other signal. E6-B frames are stored as GNF1 type `0x22` (`GalCnav`); the mapping is
+  the same in the collector, the C feeder and the ESP32, and frames from firmware that still
+  sends type 0 are stored under `0x22` too. The decoder reproduces both worked examples of the
+  ICD and its generator matrix, and was run on six hours of pages from one station (7,172
+  pages, 157 messages read, none inconsistent). Not decoded: Septentrio's `GALRawCNAV` block.
 - A station reports when its RTC's backup did not hold. No board can measure its cell, so
   the firmware judges it by what a loss of main power showed and keeps the verdict across
   restarts: `unproven`, `proven` (the clock counted through a loss, which an MCP79412

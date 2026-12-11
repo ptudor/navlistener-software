@@ -74,3 +74,23 @@ test('receiver and statistical copy stays direct', async () => {
     assert.doesNotMatch(locale.about.context_copy, /GNSS is the family|little context/i)
   }
 })
+
+test('the High Accuracy Service has its own section and never fails the page status', async () => {
+  const app = await readFile(path.join(root, 'src/App.vue'), 'utf8')
+  const section = await readFile(path.join(root, 'src/components/HighAccuracyService.vue'), 'utf8')
+  // The section's feed is fetched with the others but an absent service is not a failed update.
+  assert.match(app, /const FEED_KEYS = \['global', 'svs', 'observers'\]/)
+  assert.match(app, /const SECTION_FEED_KEYS = \[\.\.\.FEED_KEYS, 'has'\]/)
+  assert.match(app, /Promise\.allSettled\(SECTION_FEED_KEYS\.map\(fetchFeed\)\)/)
+  assert.match(app, /<HighAccuracyService :data="feeds\.has\.data" :elapsed="elapsed\(feeds\.has\)"/)
+  // Nothing is drawn until the collector has received the service.
+  assert.match(section, /<section v-if="view" id="has"/)
+  assert.match(section, /hasService\(props\.data, props\.elapsed\)/)
+  assert.doesNotMatch(section, /\s:style=/)
+  for (const localeName of SUPPORTED_LOCALES) {
+    const locale = JSON.parse(await readFile(path.join(root, `src/i18n/locales/${localeName}.json`), 'utf8'))
+    assert.equal(locale.has.heading, 'High Accuracy Service')
+    // The view reports the broadcast and claims nothing about a position.
+    assert.match(locale.has.feed_note, /does not apply the corrections or assess their accuracy/)
+  }
+})

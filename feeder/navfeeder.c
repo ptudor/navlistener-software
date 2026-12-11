@@ -1242,6 +1242,7 @@ static uint8_t frame_type(unsigned gnssId, unsigned sigId) {
 	         * the collector dispatches on (gnssId,sigId) and defers E5b */
 		if (sigId == 0 || sigId == 1 || sigId == 5 || sigId == 6) return 0x20;
 		if (sigId == 3 || sigId == 4) return 0x21;
+		if (sigId == 8) return 0x22;                             /* E6-B C/NAV, the High Accuracy Service */
 		return 0;
 	case 3:                                                  /* BeiDou: shipped B1I D1 + B2a B-CNAV2 only */
 		if (sigId == 0) return 0x30;

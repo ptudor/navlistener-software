@@ -281,6 +281,11 @@ func (f *RawFrame) NavType() int {
 			return 0x20 // GalInav
 		case 3, 4:
 			return 0x21 // GalFnav
+		case 8:
+			// E6-B, the data component: the C/NAV pages of the High Accuracy
+			// Service (frame.DecodeGalileoCNAV, checked against a ZED-X20P
+			// capture). E6-C (9) is a pilot and E6-A (10) is not public.
+			return 0x22 // GalCnav
 		default:
 			return 0
 		}

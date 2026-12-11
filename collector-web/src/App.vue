@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CoverageMap from './components/CoverageMap.vue'
+import HighAccuracyService from './components/HighAccuracyService.vue'
 import StationSensors from './components/StationSensors.vue'
 import { LOCALE_LABELS, SUPPORTED_LOCALES } from './i18n/localeLabels.js'
 import {
@@ -31,12 +32,16 @@ const props = defineProps({
 
 const { t } = useI18n()
 const FEED_KEYS = ['global', 'svs', 'observers']
+// The High Accuracy Service has its own section and its own absence: no service
+// received is not a failed update, so it stays out of the page's status line.
+const SECTION_FEED_KEYS = [...FEED_KEYS, 'has']
 const FEED_LABEL_KEYS = { global: 'status.overview', svs: 'status.satellites', observers: 'status.receivers' }
+const FEED_NOTE_KEYS = { svs: 'satellite.feed_note', observers: 'receiver.feed_note', has: 'has.feed_note' }
 const PAGE_SIZE = 12
 const TRUST_LABEL_KEYS = new Map([['trusted', 'receiver.trust_locked'], ['open', 'receiver.trust_unlocked'], ['test', 'receiver.trust_test']])
 
 const feeds = reactive(Object.fromEntries(
-  FEED_KEYS.map((key) => [key, { data: null, error: false, time: 0, age: 0, received: 0 }]),
+  SECTION_FEED_KEYS.map((key) => [key, { data: null, error: false, time: 0, age: 0, received: 0 }]),
 ))
 const opened = reactive(new Set())
 const receiverOpened = reactive(new Set())
@@ -297,7 +302,7 @@ function feedNote(key) {
   const parts = []
   if (feed.error) parts.push(t('satellite.update_unavailable'))
   if (feed.data) parts.push(t('satellite.snapshot', { time: stamp(feed.time) }))
-  parts.push(t(key === 'svs' ? 'satellite.feed_note' : 'receiver.feed_note'))
+  parts.push(t(FEED_NOTE_KEYS[key]))
   return parts.join(' ')
 }
 
@@ -420,7 +425,7 @@ async function refresh() {
   busy.value = true
   clearTimeout(refreshTimer)
   try {
-    await Promise.allSettled(FEED_KEYS.map(fetchFeed))
+    await Promise.allSettled(SECTION_FEED_KEYS.map(fetchFeed))
   } finally {
     busy.value = false
     schedule()
@@ -646,6 +651,8 @@ onBeforeUnmount(() => {
       </div>
       <p class="feed-note" :data-tone="feedNoteTone('observers')">{{ feedNote('observers') }}</p>
     </section>
+
+    <HighAccuracyService :data="feeds.has.data" :elapsed="elapsed(feeds.has)" :note="feedNote('has')" :note-tone="feedNoteTone('has')" />
 
     <section id="about" class="explainer" :aria-label="t('about.label')">
       <div><h3>{{ t('about.context_heading') }}</h3><p>{{ t('about.context_copy') }}</p></div>
