@@ -74,9 +74,9 @@ make deploy-local DEPLOY_DIR=/another/document/root
 ```
 
 The first conversion and ownership contract are in `deploy/freebsd/QUICKSTART.md`.
-Pass the dedicated connection files through `SSH_CONF` and `SSH_KEY` when they
-are not already set in your shell; their machine-specific paths stay outside
-the public repository.
+Both deployment targets use the registered `junia` alias by default. Its deployment
+account can run the website release script with the full commit ID for either a dry
+run or a release. Set `SSH_CONF` and `SSH_KEY` to the dedicated connection files.
 
 For Apache httpd, the essential shape is:
 

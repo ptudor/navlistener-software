@@ -12,7 +12,7 @@
 # away from any future sibling trees under /usr/local/www/navlistener/.
 SITE_DIR   = /usr/local/www/navlistener
 DEPLOY_DIR = $(SITE_DIR)/web
-HOST       ?= junia-daybreak
+HOST       ?= junia
 SSH_CONF   ?=
 SSH_KEY    ?=
 REMOTE_REPO ?= /home/daybreak2026/Git/apps/navlistener-software
