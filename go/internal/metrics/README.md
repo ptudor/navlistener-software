@@ -101,6 +101,7 @@ counter is the unconditional signal for longer outages.
 | `navlistener_decode_panics_total` | counter | gnssid |
 | `navlistener_captured_only_frames_total` | counter | — |
 | `navlistener_has_messages_total` | counter | result |
+| `navlistener_l1s_messages_total` | counter | type |
 
 **`frames_total`** counts navigation frames as they are received, before any decode: a
 u-blox word frame under its constellation, and a Septentrio navigation page the receiver
@@ -139,6 +140,20 @@ tracks how well E6 is being received; `inconsistent`, pages that disagree with e
 with the message already recovered; and `malformed`. The last two should stay at zero: they
 mean pages of different messages were combined or a message did not read as the ICD defines.
 
+**`l1s_messages_total`** counts QZSS L1S messages by what they are: `test` (type 0),
+`dc_report` (43), `dcx` (44), `stations` (47), `mask` (48), `issue` (49), `correction` (50),
+`health` (51), `null` (63) and `other`. Each is also a decoded frame, under
+`decode_total{gnssid="5",msg_type="l1s"}`. A rejected one is under `nav_crc_fail_total` for a
+failed CRC or a wrong preamble, and under `decode_errors_total` as `l1s` when it passes
+both and breaks a rule of its type. `test` should stay at zero: a nonzero rate is a
+satellite announcing that its L1S is under test.
+
+BeiDou B1C frames are counted under `decode_total{gnssid="3",msg_type="bcnav1"}`, one per
+subframe. A subframe 1 that names another satellite than the receiver did is under
+`decode_errors_total` as `prn_mismatch`, a frame of no subframe's length or with a reserved
+value as `bcnav1`, and a frame tagged as the B1C pilot component as
+`bds_b1c_pilot_deferred`.
+
 ### Push ingest
 
 | Metric | Type | Labels |
@@ -169,6 +184,17 @@ matters, because an expired push certificate takes the entire fleet offline at o
 | `navlistener_has_relaying_satellites` | gauge (content) |
 | `navlistener_has_corrected_satellites` | gauge (constellation, block) |
 | `navlistener_has_last_message_timestamp_seconds` | gauge |
+| `navlistener_l1s_relaying_satellites` | gauge (mode) |
+| `navlistener_l1s_dc_reports` | gauge (classification) |
+| `navlistener_l1s_slas_satellites` | gauge (constellation) |
+
+The three L1S gauges describe the last five minutes: `l1s_relaying_satellites` is the QZSS
+satellites heard on L1S, by `mode` (`normal`, or `test` for a minute after a type 0);
+`l1s_dc_reports` is the distinct disaster and crisis reports relayed, by `classification`
+(`maximum_priority`, `priority`, `regular`, `training_test`, `reserved`), so a
+`maximum_priority` value above zero is an earthquake or tsunami warning on the air; and
+`l1s_slas_satellites` is the satellites in the PRN mask of the augmentation set being
+served, by constellation, zero when no mask is current.
 
 The two spoof-gate metrics make the PNT-defense fusion rule observable: `spoof_gates_wired` is
 how many independent physics domains are actually implemented (the maximum the fusion can count),

@@ -162,6 +162,30 @@ var (
 		Help: "Unix time the last Galileo HAS message was decoded.",
 	})
 
+	// L1SMessagesTotal counts QZSS L1S messages by what they are. Every one is
+	// also a decoded frame (decode_total l1s).
+	L1SMessagesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "navlistener_l1s_messages_total",
+		Help: "QZSS L1S messages received, by type: test, dc_report, dcx, stations, mask, issue, correction, health, null, other.",
+	}, []string{"type"})
+	// L1SRelays is how many QZSS satellites were heard on L1S in the last five
+	// minutes, split by whether they are in test mode.
+	L1SRelays = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "navlistener_l1s_relaying_satellites",
+		Help: "QZSS satellites heard on L1S in the last five minutes, by mode (normal, test).",
+	}, []string{"mode"})
+	// L1SReports is how many distinct disaster and crisis reports were relayed
+	// in the last five minutes.
+	L1SReports = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "navlistener_l1s_dc_reports",
+		Help: "Distinct QZSS disaster and crisis reports relayed in the last five minutes, by classification (maximum_priority, priority, regular, training_test, reserved).",
+	}, []string{"classification"})
+	// L1SSLASSatellites is how many satellites the current SLAS mask augments.
+	L1SSLASSatellites = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "navlistener_l1s_slas_satellites",
+		Help: "Satellites in the current QZSS SLAS PRN mask, by constellation.",
+	}, []string{"constellation"})
+
 	// LiveSVs is the current count of SVs held in live state, by constellation.
 	LiveSVs = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "navlistener_live_svs",

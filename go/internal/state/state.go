@@ -40,12 +40,14 @@ const (
 	kindBCNAV2
 	kindGLO
 	kindHAS
+	kindBCNAV1
+	kindL1S
 )
 
 var decodeKindLabels = [...]struct{ name, alert string }{
 	{"cnav", "cnav_alert"}, {"sbas", "sbas_alert"}, {"lnav", "lnav_alert"}, {"inav", "inav_alert"},
 	{"fnav", "fnav_alert"}, {"d1", "d1_alert"}, {"bcnav2", "bcnav2_alert"}, {"glo", "glo_alert"},
-	{"has", "has_alert"},
+	{"has", "has_alert"}, {"bcnav1", "bcnav1_alert"}, {"l1s", "l1s_alert"},
 }
 
 func gnssIDLabel(id gnss.GNSSID) string {
@@ -708,6 +710,11 @@ type Store struct {
 	hasMu sync.Mutex
 	has   hasService
 
+	// QZSS L1S: the augmentation messages and the disaster reports each
+	// satellite relays (l1s.go). l1sMu is a leaf lock.
+	l1sMu sync.Mutex
+	l1s   l1sService
+
 	// GLONASS almanac, keyed by subject slot (nA), plus the frame day-number NA. Any
 	// satellite's frame carries the whole constellation's almanac (strings 6–15), so
 	// this is a store-global map, separate from the per-SV ephemeris shards.
@@ -774,6 +781,7 @@ func New(n int) *Store {
 		receivedSignals:  make(map[Key]time.Time),
 		sbas:             make(map[int]*sbasState),
 		has:              newHASService(),
+		l1s:              newL1SService(),
 		gloAlmanac:       make(map[int]gloAlmSlot),
 		almanacs:         make(map[almanacKey]keplerAlmanac),
 		almanacRecords:   make(map[almanacRecordKey]almanacSourceRecord),
@@ -924,11 +932,14 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		// B3I D2 (u-blox (3,10)): the GEO belt's message on the third band,
 		// deferred with the other D2 signals above.
 		s.applyReception(f, "bds_d2_deferred", kindD1, beidouParity(f.Words))
-	case f.GnssID == gnss.BeiDou && (f.SigID == 5 || f.SigID == 6):
-		// B1C pilot/data, B-CNAV1 (u-blox (3,5)/(3,6)) — planned (CONSTELLATIONS.md
-		// marks BdsCnav1 reserved), deferred with its own label.
+	case f.GnssID == gnss.BeiDou && f.SigID == bcnav1Signal: // B1C data component, B-CNAV1
+		s.applyBeiDouBCNAV1(f)
+	case f.GnssID == gnss.BeiDou && f.SigID == 5:
+		// B1C pilot component (u-blox (3,5)). B-CNAV1 arrives on the data
+		// component (sigId 6, decoded above); a pilot-tagged frame is counted
+		// separately, as the B2a pilot's is below.
 		if !s.projection {
-			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "bds_b1c_deferred").Inc()
+			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "bds_b1c_pilot_deferred").Inc()
 		}
 	case f.GnssID == gnss.BeiDou && f.SigID == 7:
 		// B2a pilot component (u-blox (3,7)). B-CNAV2 arrives on the data
@@ -948,6 +959,8 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		s.applyGPSCNAV(f)
 	case f.GnssID == gnss.SBAS && f.SigID == 0: // L1 C/A message stream
 		s.applySBAS(f)
+	case f.GnssID == gnss.QZSS && f.SigID == l1sSignal: // L1S: SLAS and the disaster reports
+		s.applyQZSSL1S(f)
 	case f.GnssID == gnss.NavIC:
 		// NavIC (IRNSS SPS) — STUB / TRACKED DEFERRAL, not decoded.
 		// Unlike Galileo F/NAV (already decoded, this pass just wired dispatch), NavIC's L5 SPS
@@ -2179,7 +2192,7 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 		// describes the satellite PRNa.
 		st.accKind, st.accIdx = accSISAIRaw, m.SISAIoe<<11|m.SISAIocb<<6|m.SISAIoc1<<3|m.SISAIoc2
 		if m.Almanac != nil {
-			s.applyBeiDouAlmanac(st.key.Sv, m.Almanac, f.Recv)
+			s.applyBeiDouAlmanac(almanacSourceBeiDouBCNAV2, st.key.Sv, m.Almanac, f.Recv)
 		}
 		return
 	default:
@@ -3106,6 +3119,7 @@ func (s *Store) ExpireStations(now time.Time) {
 
 	s.expireKeplerAlmanacs(now)
 	s.expireHAS(now)
+	s.expireL1S(now)
 }
 
 // wnRolloverGraceS tolerates the legitimate broadcast-WN lag across the weekly

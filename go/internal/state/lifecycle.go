@@ -35,6 +35,11 @@ func (s *Store) Reset() {
 	s.hasMu.Lock()
 	s.has = newHASService()
 	s.hasMu.Unlock()
+	// A withdrawn station's messages may be the augmentation set and the
+	// reports served.
+	s.l1sMu.Lock()
+	s.l1s = newL1SService()
+	s.l1sMu.Unlock()
 	s.gloAlmanac = make(map[int]gloAlmSlot)
 	s.gloNA = 0
 	s.almanacs = make(map[almanacKey]keplerAlmanac)

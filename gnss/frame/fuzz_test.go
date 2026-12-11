@@ -450,3 +450,113 @@ func FuzzParseHASMessage(f *testing.F) {
 		}
 	})
 }
+
+// FuzzDecodeBeiDouBCNAV1 asserts the B-CNAV1 decoder never panics on arbitrary
+// words of any length, and that a subframe 2 or 3 with arbitrary message bits
+// and a matching CRC decodes or fails cleanly: an ephemeris it accepts
+// propagates to a finite position or an error, never NaN.
+func FuzzDecodeBeiDouBCNAV1(f *testing.F) {
+	seed := func(words []uint32) []byte {
+		buf := make([]byte, len(words)*4)
+		for i, w := range words {
+			binary.BigEndian.PutUint32(buf[i*4:], w)
+		}
+		return buf
+	}
+	f.Add(seed(bcnav1C30Subframe1))
+	f.Add(seed(bcnav1C30Subframe2))
+	f.Add(seed(bcnav1C30Page1))
+	f.Add(seed(bcnav1C30Page4))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		words := make([]uint32, len(data)/4)
+		for i := range words {
+			words[i] = binary.BigEndian.Uint32(data[i*4:])
+		}
+		if m, err := DecodeBeiDouBCNAV1(words); err == nil && m == nil {
+			t.Fatal("nil subframe without error")
+		}
+		if len(words) != bcnav1Subframe2Words && len(words) != bcnav1Subframe3Words {
+			return
+		}
+		m, err := DecodeBeiDouBCNAV1(bcnav1Patched(words, func([]byte) {}))
+		if err != nil {
+			return
+		}
+		if m.Subframe == 2 {
+			eph, clk, err := m.Ephemeris(30)
+			if err != nil {
+				t.Fatalf("subframe 2 gave no ephemeris: %v", err)
+			}
+			if math.IsNaN(clk.Af0) || math.IsNaN(clk.TGD) {
+				t.Fatalf("clock is not a number: %+v", clk)
+			}
+			if pos, err := kepler.Propagate(eph, eph.Toe); err == nil &&
+				(math.IsNaN(pos.X) || math.IsNaN(pos.Y) || math.IsNaN(pos.Z)) {
+				t.Fatalf("position is not a number for %+v", eph)
+			}
+		}
+		if m.Almanac != nil {
+			if eph, err := m.Almanac.Ephemeris(); err == nil {
+				if pos, err := kepler.Propagate(eph, eph.Toe); err == nil &&
+					(math.IsNaN(pos.X) || math.IsNaN(pos.Y) || math.IsNaN(pos.Z)) {
+					t.Fatalf("almanac position is not a number for %+v", eph)
+				}
+			}
+		}
+	})
+}
+
+// FuzzDecodeQZSSL1S asserts the L1S decoder never panics on arbitrary words,
+// and that a message of any type with arbitrary data and a matching CRC decodes
+// within the limits of its type or fails cleanly.
+func FuzzDecodeQZSSL1S(f *testing.F) {
+	seed := func(words []uint32) []byte {
+		buf := make([]byte, len(words)*4)
+		for i, w := range words {
+			binary.BigEndian.PutUint32(buf[i*4:], w)
+		}
+		return buf
+	}
+	for _, words := range [][]uint32{l1sDCReport, l1sDCX, l1sStations12, l1sMask, l1sIssue, l1sCorrection9} {
+		f.Add(seed(words))
+	}
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		words := make([]uint32, len(data)/4)
+		for i := range words {
+			words[i] = binary.BigEndian.Uint32(data[i*4:])
+		}
+		if m, err := DecodeQZSSL1S(words); err == nil && m == nil {
+			t.Fatal("nil message without error")
+		}
+		if len(words) < 8 {
+			return
+		}
+		m, err := DecodeQZSSL1S(l1sPatched(words[:8], func(buf []byte) { buf[0] = 0x9A }))
+		if err != nil {
+			if !errors.Is(err, ErrL1SMessage) {
+				t.Fatalf("a message with a valid preamble and CRC failed: %v", err)
+			}
+			return
+		}
+		if m.Mask != nil && len(m.Mask.Satellites) > SLASMaxSatellites {
+			t.Fatalf("mask of %d satellites", len(m.Mask.Satellites))
+		}
+		if c := m.Correction; c != nil {
+			if c.Count > SLASMaxCorrections {
+				t.Fatalf("%d corrections", c.Count)
+			}
+			for i := 0; i < c.Count; i++ {
+				if c.PRC[i] < -81.92 || c.PRC[i] > 81.88 || c.DoNotUse[i] != (c.PRC[i] == -81.92) {
+					t.Fatalf("correction %d = %v, do not use %v", i, c.PRC[i], c.DoNotUse[i])
+				}
+			}
+		}
+		for _, station := range m.Stations {
+			if station.Code == SLASNoStation || math.Abs(station.Latitude) > 81.92 || station.Longitude < 33 || station.Longitude > 197 {
+				t.Fatalf("station %+v", station)
+			}
+		}
+	})
+}

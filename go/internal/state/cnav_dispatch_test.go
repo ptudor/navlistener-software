@@ -67,7 +67,7 @@ func TestCNAVAndNavICStateDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		id  gnss.GNSSID
 		sig int
-	}{{gnss.QZSS, 1}, {gnss.GPS, 5}} {
+	}{{gnss.QZSS, 2}, {gnss.GPS, 5}} { // QZSS 1 is L1S, which has its own decoder
 		s := New(2)
 		counter := metrics.DecodeErrorsTotal.WithLabelValues(fmt.Sprint(int(tc.id)), "unsupported")
 		before := testutil.ToFloat64(counter)

@@ -472,6 +472,31 @@ func TestBdsIntegrityFlagClassifies(t *testing.T) {
 	}
 }
 
+// The B1C row (sigId 6) carries the B1C signal's flags from B-CNAV1 and the B2a
+// row those of B2a: each event names its own signal.
+func TestBdsIntegrityFlagNamesItsSignal(t *testing.T) {
+	for _, tc := range []struct {
+		sig  int
+		want string
+	}{{6, "C27 B1C integrity flags sif"}, {8, "C27 B2a integrity flags sif"}} {
+		d := New(time.Minute)
+		t0 := time.Unix(6_000_000, 0)
+		f, tr, sm := false, true, 3
+		sv := gps("C27", 27, 1)
+		sv.GnssID, sv.SigID = 3, tc.sig
+		sv.Dif, sv.Sif, sv.Aif, sv.Sismai = &f, &f, &f, &sm
+		key := "C27@" + string(rune('0'+tc.sig))
+		d.Tick(t0, map[string]state.FeedSV{key: sv}, nil, 1)
+		sv.Sif = &tr
+		m := map[string]state.FeedSV{key: sv}
+		d.Tick(t0.Add(10*time.Second), m, nil, 1)
+		e, ok := find(d.Tick(t0.Add(80*time.Second), m, nil, 1), "bds_integrity_flag")
+		if !ok || e.Message != tc.want {
+			t.Errorf("sigId %d: event %+v (found %v), want message %q", tc.sig, e, ok, tc.want)
+		}
+	}
+}
+
 // TestRawAccIndexChangeClassifies guards an accuracy index flagged
 // raw-only (BeiDou B-CNAV2 SISAI — no published metres table) must classify
 // each index VALUE as its own state, so a broadcast accuracy revision fires a

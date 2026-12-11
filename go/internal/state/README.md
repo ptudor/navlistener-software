@@ -18,8 +18,10 @@ stream of bits into an opinion about whether a satellite is behaving.
 | `integrity.go` | Per-station integrity checks: receiver solutions, board pulse timing, NAV-SAT fits and MON-RF reports feed `internal/integrity`; `FeedStationIntegrity` serves the assessments. |
 | `iono.go` | The measured dual-frequency ionosphere per receiver. |
 | `has.go` | The Galileo High Accuracy Service: E6-B pages assembled into messages per station, the corrections they carry, and the `has` feed. |
+| `l1s.go`, `l1s_terms.go` | QZSS L1S: each satellite's SLAS augmentation messages, the disaster and crisis reports kept once each, the `l1s` feed, and the terms the reports are passed on under. |
+| `beidou_bcnav1.go` | BeiDou B1C: the three B-CNAV1 subframes folded into the `C##@6` entry. |
 | `snapshot.go` | The compact `/debug/state` diagnostic view. |
-| `*_test.go` | 27 test files — per-constellation folding, disco computation, health, expiry, capability, RF, and the regression guards. |
+| `*_test.go` | The test files — per-constellation folding, disco computation, health, expiry, capability, RF, and the regression guards. |
 | `README.md` | This file. |
 
 Imports `github.com/ptudor/gnss` (all of it), `internal/ingest` (for `RawFrame`), and
@@ -60,7 +62,7 @@ func New(n int) *Store
 func (s *Store) Apply(f *ingest.RawFrame)          // fold one frame
 func (s *Store) Propagate(now time.Time)           // re-propagate every current ephemeris
 func (s *Store) Expire(now, ttl)                   // drop SVs unseen for ttl
-func (s *Store) ExpireStations(now)                // drop stale sbas/rf/almanac/has entries
+func (s *Store) ExpireStations(now)                // drop stale sbas/rf/almanac/has/l1s entries
 
 func (s *Store) FeedSVs(now) map[string]FeedSV     // the svs feed
 func (s *Store) FeedGlobal(now) GlobalFeed
@@ -68,6 +70,7 @@ func (s *Store) FeedAlmanac(now) map[string]AlmanacEntry
 func (s *Store) FeedAlmanacRecords(now) []AlmanacRecord
 func (s *Store) FeedSBAS(now) map[string]SBASEntry
 func (s *Store) FeedHAS(now) *HASFeed              // nil until a service page arrives
+func (s *Store) FeedL1S(now) *L1SFeed              // nil until an L1S message arrives
 func (s *Store) FeedStationRF(now) map[string]StationRF
 func (s *Store) FeedStationCapabilities(now) map[string][]StationCapability
 func (s *Store) FeedCapabilityReports(now) map[string]StationCapReport
@@ -101,6 +104,8 @@ One frame in, one fold. The dispatch routes on `(gnssId, sigId)`:
 | Galileo sigId 8 (E6-B) | `applyGalileoHAS` | Reception at `E##@8`; the page goes to the High Accuracy Service state. |
 | BeiDou B1I | `applyBeiDouD1` | |
 | BeiDou B2a | `applyBeiDouBCNAV2` | The `C##@8` entry. |
+| BeiDou sigId 6 (B1C data) | `applyBeiDouBCNAV1` | The `C##@6` entry, served from its first subframe 2. |
+| QZSS sigId 1 (L1S) | `applyQZSSL1S` | Reception at `J##@1`; the message goes to the L1S state. |
 | GLONASS | `applyGLONASS` | Strings, plus almanac pairs. |
 | SBAS | `applySBAS` | Message-type tracking and MT 0. |
 | NavIC | — | Counted under `navic_deferred` and dropped. |

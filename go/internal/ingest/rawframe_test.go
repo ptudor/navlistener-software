@@ -10,8 +10,8 @@ import (
 // TestNavTypeMatchesConstellationsTable guards NavType must match every
 // (gnssId, sigId) -> GNF1 type byte row in docs/CONSTELLATIONS.md §6's u-blox
 // table and §6.1's byte registry. Signals whose decoder has not shipped and
-// whose ID mapping is not capture-verified (BeiDou D2/B2I/B-CNAV1 and
-// the B2a companion, like QZSS L1S and NavIC) map to 0 — their type bytes stay
+// whose ID mapping is not capture-verified (BeiDou D2/B2I, the B1C pilot and
+// the B2a companion, like NavIC) map to 0 — their type bytes stay
 // reserved, not emitted as supported.
 func TestNavTypeMatchesConstellationsTable(t *testing.T) {
 	cases := []struct {
@@ -33,17 +33,18 @@ func TestNavTypeMatchesConstellationsTable(t *testing.T) {
 		{gnss.Galileo, 4, 0x21, "GalFnav"},
 		{gnss.Galileo, 5, 0x20, "GalInav"},
 		{gnss.Galileo, 6, 0x20, "GalInav"},
+		{gnss.Galileo, 8, 0x22, "GalCnav"},
 		{gnss.Galileo, 2, 0, "GalUnknown"},
 		{gnss.BeiDou, 0, 0x30, "BdsD1"},
 		{gnss.BeiDou, 1, 0, "BdsD2PlannedUnsupported"},
 		{gnss.BeiDou, 2, 0, "BdsB2ID1PlannedUnsupported"},
 		{gnss.BeiDou, 3, 0, "BdsD2PlannedUnsupported"},
-		{gnss.BeiDou, 5, 0, "BdsCnav1PlannedUnsupported"},
-		{gnss.BeiDou, 6, 0, "BdsCnav1PlannedUnsupported"},
+		{gnss.BeiDou, 5, 0, "BdsB1CPilotUnsupported"},
+		{gnss.BeiDou, 6, 0x32, "BdsCnav1"},
 		{gnss.BeiDou, 7, 0, "BdsCnav2CompanionUnverified"},
 		{gnss.BeiDou, 8, 0x33, "BdsCnav2"},
 		{gnss.QZSS, 0, 0x50, "QzsLnav"},
-		{gnss.QZSS, 1, 0, "QzsL1sPlannedUnsupported"},
+		{gnss.QZSS, 1, 0x53, "QzsL1s"},
 		{gnss.QZSS, 4, 0x51, "QzsCnav"},
 		{gnss.QZSS, 5, 0x51, "QzsCnav"},
 		{gnss.QZSS, 8, 0x51, "QzsCnav"},

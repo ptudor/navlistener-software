@@ -73,7 +73,7 @@ const (
 
 // fastFeeds and slowFeeds are the historian's fixed snapshot feed set (§4);
 // coverage is cached too but is never part of that set (docs/MONITORING-MAP.md).
-var fastFeeds = []string{"svs", "global", "observers", "sbas", "has"}
+var fastFeeds = []string{"svs", "global", "observers", "sbas", "has", "l1s"}
 var slowFeeds = []string{"almanac", "almanac-records"}
 
 func snapshotFeedNames() []string {
@@ -237,6 +237,7 @@ func NewForAudience(addr string, st *state.Store, events EventStore, sources []c
 	mux.HandleFunc("/gnss/api/v2/almanac/gps.yuma", s.serveGPSYUMA)
 	mux.HandleFunc("/gnss/api/v2/sbas", s.serveFeed("sbas"))
 	mux.HandleFunc("/gnss/api/v2/has", s.serveFeed("has"))
+	mux.HandleFunc("/gnss/api/v2/l1s", s.serveFeed("l1s"))
 	mux.HandleFunc("/gnss/api/v2/audiences", s.serveAudiences)
 	mux.HandleFunc("/gnss/api/v2/station-snapshot", func(w http.ResponseWriter, r *http.Request) {
 		if s.receptionControls == nil {
@@ -326,7 +327,7 @@ func (s *Server) Start(ln net.Listener) error {
 }
 
 // Run drives the refresh tickers until ctx is cancelled. The fast tick rebuilds the
-// per-SV/global/observer/sbas/has feeds; the slow tick rebuilds the almanac.
+// per-SV/global/observer/sbas/has/l1s feeds; the slow tick rebuilds the almanac.
 func (s *Server) Run(ctx context.Context) {
 	fast := time.NewTicker(s.fast)
 	defer fast.Stop()
@@ -688,6 +689,9 @@ func (s *Server) buildFeedOnce(feed string, selected identity.Audience, st *stat
 	case "has":
 		// null until a High Accuracy Service page has been received.
 		data["has"] = st.FeedHAS(now)
+	case "l1s":
+		// null until a QZSS L1S message has been received.
+		data["l1s"] = st.FeedL1S(now)
 	case "coverage":
 		data["reference"] = s.mapReferenceSnapshot(now)
 		data["observations"] = st.MonitoringSatellites(now)

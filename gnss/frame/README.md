@@ -31,8 +31,11 @@ every decoder is fuzzed. It starts hardened, on purpose.
 | `galileo_has.go` | Galileo High Accuracy Service message | 1–32 pages of 53 octets | Reed-Solomon recovery from any k pages, field ranges, the closing padding |
 | `beidou_d1.go` | BeiDou B1I D1 NAV (MEO/IGSO) | 10 × 30-bit words | BCH(15,11,1) on every code block |
 | `beidou_bcnav2.go` | BeiDou B2a B-CNAV2 | 9 × 32-bit words (288 bits) | CRC-24Q |
+| `beidou_bcnav1.go` | BeiDou B1C B-CNAV1 | three subframes of 3, 19 and 9 × 32-bit words (72 symbols, 600 and 264 bits) | subframe 1 an exact BCH(21,6) + BCH(51,8) codeword; CRC-24Q on subframes 2 and 3 |
+| `beidou_bcnav_blocks.go` | the data blocks B-CNAV1 and B-CNAV2 share | — | field ranges: toe, toc, toa, reserved orbit type |
 | `glonass_string.go` | GLONASS L1OF/L2OF strings + almanac | 4 × 32-bit words (85-bit string) | ICD §4.7 Hamming (detect-only) + field range gates |
 | `sbas_l1.go` | SBAS L1 C/A | 8 × 32-bit words (250 bits) | CRC-24Q over 250 bits |
+| `qzss_l1s.go` | QZSS L1S: SLAS and the disaster reports | 8 × 32-bit words (250 bits) | CRC-24Q over 250 bits, preamble, per-type limits |
 | `navic.go` | NavIC (IRNSS) SPS | — | **deferred stub** — see below |
 
 ### Tests
@@ -41,9 +44,10 @@ every decoder is fuzzed. It starts hardened, on purpose.
 `gps_lnav_test.go`, `gps_lnav_almanac_test.go`, `gps_cnav_test.go`, `galileo_inav_test.go`,
 `galileo_inav_almanac_test.go`, `galileo_has_test.go` (with the ICD's vectors in
 `galileo_has_vectors_test.go`), `beidou_d1_test.go`, `beidou_d1_almanac_test.go`,
-`beidou_bcnav2_test.go`, `beidou_bcnav2_almanac_test.go`, `glonass_string_test.go`,
-`glonass_almanac_guard_test.go`, `sbas_l1_test.go`, `navic_test.go`, and `fuzz_test.go` —
-twenty-one fuzz targets covering every exported decoder except the constant-error NavIC stub
+`beidou_bcnav2_test.go`, `beidou_bcnav2_almanac_test.go`, `beidou_bcnav1_test.go`,
+`glonass_string_test.go`, `glonass_almanac_guard_test.go`, `sbas_l1_test.go`,
+`qzss_l1s_test.go`, `navic_test.go`, and `fuzz_test.go` —
+twenty-three fuzz targets covering every exported decoder except the constant-error NavIC stub
 (which parses nothing), the LNAV, I/NAV, D1 and B-CNAV2 almanac payloads inside integrity-valid
 pages, plus the primitives.
 
@@ -548,6 +552,48 @@ ISC_B2ad, which is ns-scale, the same order as the 2.5 ns time-disco threshold.
 
 Group delays ride MT30 only. MT34 is a complete clock polynomial with no group-delay field.
 
+### BeiDou B1C B-CNAV1 (`beidou_bcnav1.go`, `beidou_bcnav_blocks.go`)
+
+A B-CNAV1 frame lasts 18 s and has three subframes (BDS-SIS-B1C-1.0 Figure 6-1). A u-blox
+receiver delivers each as its own SFRBX on the data component (sigId 6), told apart by
+length alone, and `DecodeBeiDouBCNAV1(words)` chooses by the number of words:
+
+- **Subframe 1, three words**: the 72 symbols as broadcast, BCH(21,6) of the PRN then
+  BCH(51,8) of the seconds of hour. Table 6-1 gives each code a polynomial of degree k, and
+  Figure 6-2 a k-stage register: a codeword is the k information bits followed by the
+  sequence the register generates from them. The decoder accepts only an exact codeword
+  (`ErrBadBCH` otherwise) and corrects nothing. Every subframe 1 of the capture is one.
+- **Subframe 2, nineteen words**: 600 bits, CRC-24Q over the first 576. The week, the hour of
+  week, IODC and IODE, then one complete ephemeris and clock set and three group delays.
+  Nothing is assembled across messages. **`Ephemeris(svid)`** returns the set; its clock's
+  TGD is **TGD_B1Cp + ISC_B1Cd**, eq. 7-5, the data component's correction.
+- **Subframe 3, nine words**: 264 bits, CRC-24Q over the first 240. One page: its type, the
+  health and the B1C integrity flags, then by page the accuracy indices (raw, as in
+  B-CNAV2), the BDGIM coefficients and BDT-UTC offset (page 1) or a midi almanac (page 4).
+  The reduced almanacs of page 2 and the earth orientation and BDT-GNSS offset parameters
+  of page 3 are not decoded.
+
+The bits after the last message bit of subframes 2 and 3 are the receiver's and are
+ignored. Subframes 2 and 3 carry no satellite identity: the caller attributes them by the
+receiver's satellite number, as it does a GPS LNAV subframe, and checks subframe 1's PRN
+against it.
+
+**Page types the ICD does not define are on the air.** The capture holds a page type 60.
+Such a page passes its CRC, so it was received, and `Defined()` is false: it is returned
+with its page type and nothing else, because reading flags from an undefined layout would
+invent them.
+
+**The blocks are B-CNAV2's.** Ephemeris I and II, the clock, the BDGIM coefficients, the
+BDT-UTC offset and the midi almanac have the same bit allocations and scale factors in both
+ICDs, so one set of readers in `beidou_bcnav_blocks.go` serves both decoders, each passing
+the offset of the block in its message. A satellite also sends the same values in both: in
+40 minutes of one receiver's B1C and B2a frames every B-CNAV1 ephemeris, clock and group
+delay equalled the B-CNAV2 set with the same IODE bit for bit, which
+`TestBCNAV1AgreesWithBCNAV2` holds for two satellites. No IGSO or GEO satellite is in the
+capture: the 42,162,200 m reference axis is tested with a built frame.
+
+`EncodeBeiDouBCNAV1Subframe1(prn, soh)` builds a subframe 1 for tests.
+
 ### GLONASS strings and almanac (`glonass_string.go`)
 
 Each 85-bit string arrives as 4 words = a 128-bit block. The mapping is **block bit = 85 − (ICD
@@ -636,6 +682,43 @@ tracks message type per GEO and flags MT 0.
 `SBASProvider(prn)` maps PRN to augmentation system. Two assignments carry explicit warnings
 : **PRN 124 was reassigned from EGNOS to SouthPAN in April 2024** — do not move it back —
 and PRN 120 is EGNOS's last holder of that code.
+
+### QZSS L1S (`qzss_l1s.go`)
+
+L1S uses the SBAS block format: 250 bits in 8 words, an 8-bit preamble, a 6-bit type, a
+212-bit data field and a CRC-24Q. `DecodeQZSSL1S(words)` checks the CRC and then the
+preamble, here an error (`ErrBadPreamble`) because nothing else of a message with another
+first byte is trusted. It returns the type, the data field, and for the types it reads:
+
+- **47, monitoring stations**: up to five of code, latitude, longitude and height. Code 63 is
+  an empty slot. Longitude is sent as an offset from 115° east and height from −100 m.
+- **48, PRN mask**: the issue number IODP and the satellites augmented, in the order every
+  type 49 and 50 with that IODP refers to them. More than 23 is `ErrL1SMessage`.
+- **49, issue numbers**: 23 selection bits and the IODE each selected satellite's corrections
+  apply to. The numbers belong to the set bits in order (ICD §4.1.2.8 (3)).
+- **50, corrections**: one station's pseudorange corrections, 0.04 m each, for the selected
+  satellites in order. −81.92 m means do not use the satellite. More than 14 selected is
+  `ErrL1SMessage`: a message holds no more.
+- **51, satellite health**: the satellites flagged unhealthy, in the mask's layout.
+- **43, disaster and crisis report**: the header every category shares (IS-QZSS-DCR-016):
+  classification, category, month, day, hour and minute of issue, information type and
+  version. `DCReportContent()` is the data field without its last six bits, which the ICD
+  reserves and which count the transmissions of one report: it identifies the report.
+
+A mask or health satellite is a `SLASSatellite`: the constellation and the receiver's
+satellite number, so a QZSS PRN of 193 to 201 is 1 to 9. `SLASStationName(code)` names the
+thirteen stations of the ICD's Table 4.1.2-4.
+
+Not read: the fields a report's category adds, which are code tables of Japanese place
+names and warnings, and type 44, the DCX messages, whose definition (IS-QZSS-DCX) is not
+among this project's references. Both are returned as the data field.
+
+Checked on 40 minutes of one receiver's frames, 2,384 messages of types 43, 44 and 47 to
+50 from one satellite. The thirteen stations decode to the table's coordinates, and each
+type 49 issue number is the IODE of the LNAV ephemeris the same receiver decoded from that
+satellite (312 comparisons). Every satellite of those masks was selected, so the capture
+does not tell "the numbers follow the set bits" from "one number per mask position": that
+rule is the ICD's text. No type 0, 51 or 63 was captured.
 
 ### NavIC (`navic.go`) — a deferred stub, on purpose
 
@@ -742,9 +825,9 @@ FuzzBitReader   FuzzCRC24Q   FuzzGPSParity   FuzzSignedAgainstReference
 FuzzGPSLNAV     FuzzDecodeGPSCNAV
 FuzzDecodeGalileoINAV   FuzzDecodeGalileoFNAV
 FuzzDecodeGalileoCNAV   FuzzRecoverHASMessage     FuzzParseHASMessage
-FuzzDecodeBeiDouD1      FuzzDecodeBeiDouBCNAV2
+FuzzDecodeBeiDouD1      FuzzDecodeBeiDouBCNAV2    FuzzDecodeBeiDouBCNAV1
 FuzzDecodeGLONASSString FuzzDecodeGLONASSFrameNA  FuzzGLONASSAlmanac
-FuzzDecodeSBASL1
+FuzzDecodeSBASL1        FuzzDecodeQZSSL1S
 ```
 
 `FuzzSignedAgainstReference` is the differential one: `Signed` is checked against an independent

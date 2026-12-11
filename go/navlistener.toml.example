@@ -65,7 +65,7 @@ session_recheck_interval = "10s" # active feeder sessions close after revocation
 [serve]
 # addr                    = "127.0.0.1:8080"
 audience                 = "public" # public (default) | operator; operator requires an authenticated private front
-refresh_interval        = "30s"  # svs/global/observers/sbas/has
+refresh_interval        = "30s"  # svs/global/observers/sbas/has/l1s
 almanac_refresh_interval = "90s" # almanac (longer-life, all-SV view)
 snapshot_interval        = "5m"  # persist each feed to the historian for replay/backfill; "0s" disables (needs [store].dsn)
 # /gnss/map/ shows audience-scoped monitoring gaps over NASA Earth imagery.

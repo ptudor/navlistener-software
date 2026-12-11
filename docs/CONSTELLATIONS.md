@@ -60,9 +60,9 @@ where §2.2 marks its block decoded.
 |---|---|---|---|---|---|---|
 | **GPS** | 0 | G | L1 C/A **LNAV** (subframes 1–5); L2C/L5 **CNAV** (msg 10/11/30–37); L1C **CNAV-2** | L1 1575.42, L2 1227.60, L5 1176.45 MHz | IS-GPS-200 (Rev N, 2022); IS-GPS-705 (L5, Rev J); IS-GPS-800 (L1C, Rev J) | **LNAV and CNAV implemented**, including LNAV almanacs; CNAV-2 planned |
 | **Galileo** | 2 | E | E1-B **I/NAV** (word types 0–10, 16 reduced-CED, 17–20 FEC2, 63 dummy); E5a **F/NAV**; E5b **I/NAV**; E6-B **C/NAV** | E1 1575.42, E5a 1176.45, E5b 1207.14, E6 1278.75 MHz | Galileo OS SIS ICD Issue 2.2 (Nov 2025); Galileo HAS SIS ICD 1.0 (E6) | **E1-B I/NAV (including almanacs) and E5a F/NAV implemented**; E5b has CRC, reception, and signal-specific SHS/DVS/SISA status decoding while its ephemeris/clock application remains deferred; **E6-B C/NAV implemented from u-blox frames**: the High Accuracy Service's messages are recovered and served as the `has` feed (`docs/OUTPUT.md §1.6`) |
-| **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I, and subframes 1–3 on B3I) + B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV1/B-CNAV3 planned** |
+| **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I, and subframes 1–3 on B3I), B-CNAV1 (B1C, from u-blox frames) and B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV3 planned** |
 | **GLONASS** | 6 | R | L1OF/L2OF **strings 1–15** (eph strings 1–4, time string 5, almanac 6–15) | L1 ~1602+k·0.5625, L2 ~1246+k·0.4375 MHz (FDMA, k=−7..+6); L3OC 1202.025 (CDMA, future) | GLONASS ICD Ed. 5.1 (2008, FDMA); GLONASS ICD CDMA Gen. Desc. Ed. 1.0 (L3OC) | **L1OF/L2OF implemented**, including almanacs; L3OC planned |
-| **QZSS** 🇯🇵 | 5 | J | L1 C/A **LNAV** (GPS-compatible); L2C/L5 **CNAV**; L1C **CNAV-2**; **L1S** (SLAS + DC Report); **L6** (L6D/L6E CLAS/MADOCA) | L1 1575.42, L2 1227.60, L5 1176.45, L1S 1575.42, L6 1278.75 MHz | IS-QZSS-PNT-005 (2023); IS-QZSS-L1S-005; IS-QZSS-L6-005 | LNAV/CNAV validation shipped, including LNAV almanacs; **CNAV-2/L1S/L6 planned** |
+| **QZSS** 🇯🇵 | 5 | J | L1 C/A **LNAV** (GPS-compatible); L2C/L5 **CNAV**; L1C **CNAV-2**; **L1S** (SLAS + DC Report); **L6** (L6D/L6E CLAS/MADOCA) | L1 1575.42, L2 1227.60, L5 1176.45, L1S 1575.42, L6 1278.75 MHz | IS-QZSS-PNT-005 (2023); IS-QZSS-L1S-009; IS-QZSS-DCR-016; IS-QZSS-L6-005 | LNAV/CNAV validation shipped, including LNAV almanacs; **L1S implemented from u-blox frames**: the SLAS augmentation set and the headers of the disaster and crisis reports, served as the `l1s` feed (`docs/OUTPUT.md §1.7`); **CNAV-2/L6 planned** |
 | **NavIC/IRNSS** 🇮🇳 | 7 | I | L5/S **SPS NAV** (master frame, subframes 1–4); **L1 SPS** NAV (NVS-01 onward) | L5 1176.45, S 2492.028, **L1 1575.42** (NVS-01+) MHz | IRNSS SPS ICD Version 1.1 (Aug 2017); NavIC L1 SPS ICD 1.0 (2023) | **planned / captured raw only; no live decoder** |
 | **SBAS** | 1 | S | L1 C/A **MT 0–63** (integrity, fast/long corrections, iono grid, almanac) | L1 1575.42, L5 1176.45 (DFMC, future) MHz | RTCA DO-229 (MOPS, D/E); ICAO Annex 10 SARPs; SBAS L5 DFMC ICD (L5) | **L1 headers, CRC, and MT0 health implemented**; correction payloads and L5 DFMC planned |
 
@@ -101,12 +101,14 @@ freqId` (GLONASS FDMA channel, `k = freqId − 7`), `numWords`, and `numWords` l
    order is MSB-first within the constellation's native word length. We reassemble the native
    bit stream (GPS/QZSS: 10×30-bit words per subframe; Galileo I/NAV: 8 words → a 240-bit
    page; F/NAV: a 244-bit page; C/NAV: a 492-bit page in 16 words; GLONASS: a 85-bit string
-   in 3 words; BeiDou D1/D2: 10×30-bit; SBAS: a 250-bit block in 8 words) into a big-endian
-   `bitreader`.
+   in 3 words; BeiDou D1/D2: 10×30-bit; B-CNAV1: three subframes of 3, 19 and 9 words; SBAS
+   and QZSS L1S: a 250-bit block in 8 words) into a big-endian `bitreader`.
 2. **Checks integrity** using the coding actually present in SFRBX: GPS/QZSS CNAV, Galileo
-   I/NAV, F/NAV and C/NAV, BeiDou B-CNAV2, and SBAS use central **CRC-24Q** checks (polynomial
-   `0x1864CFB`); GLONASS uses its central ICD Hamming check; BeiDou D1 centrally verifies the
-   delivered, de-interleaved **BCH(15,11,1)** blocks. GPS/QZSS LNAV word parity is verified
+   I/NAV, F/NAV and C/NAV, BeiDou B-CNAV1 subframes 2 and 3 and B-CNAV2, SBAS and QZSS L1S
+   use central **CRC-24Q** checks (polynomial `0x1864CFB`); GLONASS uses its central ICD
+   Hamming check; BeiDou D1 centrally verifies the delivered, de-interleaved
+   **BCH(15,11,1)** blocks, and B-CNAV1 subframe 1 must be an exact codeword of its
+   BCH(21,6) and BCH(51,8) codes. GPS/QZSS LNAV word parity is verified
    too: u-blox delivers each word D30*-normalised — the whole word, parity bits included,
    inverted when the previous transmitted D30 was 1 (3 130/3 130 words on two independent
    captures) — so carrying the transmitted D29*/D30* through the subframe checks all 60 parity
@@ -137,11 +139,12 @@ table):
 | 3 BDS | 2 | B2I D1 | not decoded (needs capture-verified ID mapping), counted `bds_b2i_deferred`; reception only at `C##@2` |
 | 3 BDS | 4 | B3I D1 | `BdsD1`, on its own `C##@4` row: subframes 1–3 give health, URA, ephemeris and clock. They are the B1I subframes bit for bit (§2.2). The clock takes no group delay, because it is referenced to B3I (BDS-SIS-B3I-1.0 §5.2.4.10). Subframes 4–5 are not decoded from B3I: the almanac is taken from B1I |
 | 3 BDS | 10 | B3I D2 | not decoded (`BdsD2` reserved), counted `bds_d2_deferred`; reception only at `C##@4` |
-| 3 BDS | 5,6 | B1 Cp/Cd (B1C) | planned/unsupported (`BdsCnav1` reserved) |
+| 3 BDS | 6 | B1 Cd (B1C data) | `BdsCnav1`, on its own `C##@6` row. A B-CNAV1 frame arrives as three messages told apart by length. Subframe 1 (3 words) is the 72 symbols as broadcast: it names the satellite, which must be the receiver's satellite number, and gives reception. Subframe 2 (19 words) is one complete ephemeris and clock set with its IODE and IODC, and the row is served from the first one. Subframe 3 (9 words) is one page: health and the B1C integrity flags on every defined page, and by page the accuracy indices, the BDGIM coefficients and BDT-UTC offset (page 1) or a midi almanac (page 4). The blocks are those of B-CNAV2, and a satellite sends the same values in both. Not decoded: the reduced almanacs (page 2), the earth orientation and BDT-GNSS offset parameters (page 3), and page types the ICD does not define, which are received and counted. The capability is `3:5`, B1C as a whole |
+| 3 BDS | 5 | B1 Cp (B1C pilot) | not decoded: the pilot carries no message. Counted `bds_b1c_pilot_deferred` |
 | 3 BDS | 7 | B2 ap (B2a companion) | planned/unsupported (needs capture-verified ID mapping) |
 | 3 BDS | 8 | B2 ad (B2a) | `BdsCnav2` |
 | **5 QZSS** | 0 | L1 C/A | `QzsLnav` |
-| **5 QZSS** | 1 | **L1S** | planned/unsupported (`QzsL1s` reserved) |
+| **5 QZSS** | 1 | **L1S** | `QzsL1s` — every message that passes its CRC-24Q with a valid preamble is reception at `J##@1` and the `5:1` capability. The messages are the SLAS augmentation set and the disaster and crisis reports, served as the `l1s` feed (§3.2, `docs/OUTPUT.md §1.7`). L1S carries no health of the signal itself, so the row is served without health (`health_code` 0); a client can say what the satellite is sending from the `l1s` feed's `relays` |
 | **5 QZSS** | 4,5 | L2 CM/CL | `QzsCnav` |
 | **5 QZSS** | 8,9 | L5 I/Q | `QzsCnav` |
 | 6 GLO | 0 | L1 OF | `GloNav` |
@@ -215,14 +218,14 @@ The blocks (the block ID's low 13 bits, ignoring the 3-bit revision):
 | `GALRawINAV` | 4023 | Galileo E1-B/E5b I/NAV page → `GalInav` | decoded; a two-band pair only as an alert page |
 | `GALRawCNAV` | 4024 | Galileo E6-B C/NAV page → `GalCnav` | planned; the u-blox frame of the same page is decoded |
 | `BDSRaw` | 4047 | BeiDou B1I/B3I D1/D2 → `BdsD1`/`BdsD2` | D1 decoded; D2 planned |
-| `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` | planned |
+| `BDSRawB1C` | 4218 | BeiDou B-CNAV1 → `BdsCnav1` | planned; the u-blox frames of the same message are decoded |
 | `BDSRawB2a` | 4219 | BeiDou B-CNAV2 → `BdsCnav2` | decoded |
 | `BDSRawB2b` | 4242 | BeiDou B-CNAV3 → `BdsCnav3` | planned |
 | `QZSRawL1CA` | 4066 | **QZSS L1 C/A LNAV** → `QzsLnav` | decoded (L1 C/A) |
 | `QZSRawL2C` | 4067 | QZSS L2C CNAV → `QzsCnav` | decoded |
 | `QZSRawL5` | 4068 | QZSS L5 CNAV → `QzsCnav` | decoded |
 | `QZSRawL6` | 4069 | **QZSS L6D/L6E** → `QzsL6` | planned |
-| `QZSRawL1S` | 4228 | **QZSS L1S** SLAS/DC-report → `QzsL1s` | planned |
+| `QZSRawL1S` | 4228 | **QZSS L1S** SLAS/DC-report → `QzsL1s` | planned; the u-blox frame of the same message is decoded |
 | `QZSRawL1C` | 4227 | QZSS L1C CNAV-2 → `QzsCnav2` | planned |
 | `NAVICRaw` | **4093** | **NavIC L5/S SPS NAV** → `NavicNav` | planned |
 | `NAVICLNAVRaw` | 4259 | NavIC L1 SPS NAV → `NavicL1Nav` | planned |
@@ -293,18 +296,35 @@ framing differs:
   - **Health.** QZSS health is signalled in subframe 1 (like GPS) *and* per-signal in the
     almanac pages; `docs/INTEGRITY.md` details the composite.
 
-### 3.2 L1S — SLAS + DC Report (disaster) — new message type
+### 3.2 L1S — SLAS + DC Report (disaster)
 QZSS L1S (1575.42 MHz, distinct signal, u-blox sigId 1) carries **250-bit messages at 1 Hz**
-with a 6-bit preamble + 8-bit message-type + 212-bit body + 24-bit CRC-24Q. Two services we
-decode into `QzsL1s`:
+in the SBAS block format: an 8-bit preamble, a 6-bit message type, a 212-bit data field and
+a 24-bit CRC-24Q. The receiver numbers an L1S frame by the satellite number it gives the
+same satellite's L1 C/A signal. Two services share the stream, and both are served in the
+`l1s` feed (`docs/OUTPUT.md §1.7`), apart from the SBAS layer: a QZSS satellite rises and
+sets, which an SBAS satellite does not.
 
-- **SLAS** (Sub-meter Level Augmentation Service) — SBAS-like fast/long corrections + iono for
-  the Japan service area. Message types mirror the SBAS MT taxonomy; decoded like an SBAS
-  block but tagged QZSS/L1S so it does not pollute the SBAS layer.
-- **DC Report** (Disaster and Crisis Report / "Sasudachi") — JMA earthquake/tsunami/volcano
-  and J-ALERT bulletins, MT 43/44. **We decode, timestamp, and store these but treat them as
-  an *enrichment/messages* stream** (like ACARS in `radiolistener`), not a positioning input —
-  `docs/OUTPUT.md` `/gnss/api/qzss-dcr`. This is a distinctive QZSS capability worth surfacing.
+- **SLAS** (Sub-meter Level Augmentation Service) — differential corrections from thirteen
+  monitoring stations in Japan (IS-QZSS-L1S-009). Type 47 gives the stations' positions,
+  type 48 the mask of satellites augmented, type 49 the issue of the ephemeris each
+  correction applies to, type 50 one station's pseudorange corrections and type 51 the
+  satellites not to be used. Type 0 puts the sending satellite's L1S in test mode for a
+  minute. The messages carry no time and only two-bit issue numbers, so they are kept per
+  satellite and each is used only inside its validity period.
+- **DC Report** (Disaster and Crisis Report) — the Japan Meteorological Agency's
+  earthquake, tsunami, volcano, weather and marine notices, type 43 (IS-QZSS-DCR-016). The
+  header every category shares is decoded: classification, category, time of issue,
+  information type and version. The category's own fields are code tables of Japanese
+  place names and warnings and are served undecoded. They are a messages stream, not a
+  positioning input, and the collector is not a warning service.
+- **DCX** messages, type 44, are defined by IS-QZSS-DCX, which is not among this
+  project's references: they are received and counted.
+
+Checked on 40 minutes of one receiver's L1S frames, 2,384 messages from one satellite:
+every one passes its CRC, the thirteen stations of type 47 are the coordinates of the
+ICD's table, and each issue number of type 49 is the IODE of the LNAV ephemeris the same
+receiver decoded from that satellite (312 comparisons). No type 0, 51 or 63 was in that
+capture: those rest on the ICD's layouts and on built messages.
 
 ### 3.3 L2C/L5 CNAV & L1C CNAV-2
 Structurally identical to the GPS CNAV/CNAV-2 decoders (`QzsCnav`/`QzsCnav2` share the
@@ -449,14 +469,14 @@ use §1, §2.1 and §2.2 for current coverage.
 | 0x22 | `GalCnav` | Galileo E6-B C/NAV, the High Accuracy Service | 492-bit page in sixteen words (14 reserved bits, the 448-bit HAS page, CRC-24Q, tail) | UBX (2,8); SBF 4024 planned |
 | 0x30 | `BdsD1` | BeiDou B1I and B3I D1 (MEO/IGSO) | 300-bit subframe | UBX (3,0/4) / SBF 4047 |
 | 0x31 | `BdsD2` (reserved/planned) | BeiDou B1I D2 (GEO) | 300-bit subframe | raw capture only |
-| 0x32 | `BdsCnav1` (reserved/planned) | BeiDou B1C B-CNAV1 | frame (1800 symbols → payload) | raw capture only |
+| 0x32 | `BdsCnav1` | BeiDou B1C B-CNAV1 | one subframe per record: subframe 1 as its 72 symbols in three words, subframe 2 as 600 bits in nineteen, subframe 3 as 264 bits in nine | UBX (3,6); SBF 4218 planned |
 | 0x33 | `BdsCnav2` | BeiDou B2a B-CNAV2 | 600-symbol frame (288-bit message) | UBX (3,8) / SBF 4219 |
 | 0x34 | `BdsCnav3` (reserved/planned) | BeiDou B2b B-CNAV3 | 1000-symbol frame (486-bit message) | SBF 4242 |
 | 0x40 | `GloNav` | GLONASS L1OF/L2OF | 85-bit string (+ `k`, slot) | UBX (6,0/2) / SBF 4026 |
 | **0x50** | **`QzsLnav`** | **QZSS L1 C/A LNAV** | 300-bit subframe | UBX (5,0) / SBF 4066 |
 | **0x51** | **`QzsCnav`** | **QZSS L2C/L5 CNAV** | 300-bit message | UBX (5,4/5/8/9) / SBF 4067,4068 |
 | **0x52** | **`QzsCnav2` (reserved/planned)** | **QZSS L1C CNAV-2** | subframe 2 + TOI | raw capture only |
-| **0x53** | **`QzsL1s` (reserved/planned)** | **QZSS L1S SLAS / DC-report** | 250-bit message | raw capture only |
+| **0x53** | **`QzsL1s`** | **QZSS L1S SLAS / DC-report** | 250-bit message in eight words | UBX (5,1); SBF 4228 planned |
 | **0x54** | **`QzsL6` (reserved/planned)** | **QZSS L6D/L6E CLAS/MADOCA** | 2000-bit frame | raw capture only |
 | **0x60** | **`NavicNav` (reserved/planned)** | **NavIC L5/S SPS NAV** | 292-bit subframe (post-FEC) | raw capture only; not emitted as supported |
 | **0x61** | **`NavicL1Nav` (reserved/planned)** | **NavIC L1 SPS NAV** | frame (post-FEC) | raw capture only; not emitted as supported |
@@ -477,8 +497,9 @@ use §1, §2.1 and §2.2 for current coverage.
 | 0x08 | `QzssDcr` | QZSS L1S DC-report (disaster/crisis) — enrichment stream (derived from `QzsL1s`) |
 | 0x09 | `NavicText` | NavIC special/regional text message — enrichment stream (derived from `NavicNav`) |
 
-Types `0x08`/`0x09` are *derived* enrichment records the collector synthesizes from the raw
-L1S/NavIC frames; they are not sent by the feeder.
+Types `0x08`/`0x09` are reserved for *derived* enrichment records synthesized from the raw
+L1S/NavIC frames; they are not sent by the feeder, and the collector does not write them
+today: the disaster and crisis reports it reads from L1S are served in the `l1s` feed.
 
 ### 6.3 Receiver-native records
 

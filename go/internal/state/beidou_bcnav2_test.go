@@ -300,8 +300,8 @@ func TestApplyBeiDouBCNAV2PRNMismatchDropped(t *testing.T) {
 }
 
 // TestBeiDouDeferredSignalLabels guards the known-but-undecoded BeiDou
-// sigIds (docs/CONSTELLATIONS.md §2.1 — D2 on 1/3, B2I D1 on 2, B1C on 5/6,
-// B2a pilot on 7) must each count under a stable per-signal deferral label
+// sigIds (docs/CONSTELLATIONS.md §2.1 — D2 on 1/3, B2I D1 on 2, the B1C pilot
+// on 5, the B2a pilot on 7) must each count under a stable per-signal deferral label
 // (the NavIC idiom), leaving "unsupported" for genuinely unknown sigIds.
 func TestBeiDouDeferredSignalLabels(t *testing.T) {
 	s := New(4)
@@ -312,7 +312,7 @@ func TestBeiDouDeferredSignalLabels(t *testing.T) {
 	}{
 		{1, "bds_d2_deferred"}, {3, "bds_d2_deferred"},
 		{2, "bds_b2i_deferred"},
-		{5, "bds_b1c_deferred"}, {6, "bds_b1c_deferred"},
+		{5, "bds_b1c_pilot_deferred"},
 		{7, "bds_b2a_pilot_deferred"},
 		{9, "unsupported"}, // an unknown sigId still lands in the generic bucket
 	}

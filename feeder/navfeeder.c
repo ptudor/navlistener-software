@@ -1234,8 +1234,9 @@ static uint8_t frame_type(unsigned gnssId, unsigned sigId) {
 		if (sigId == 0) return 0x10;
 		if (sigId == 3 || sigId == 4 || sigId == 6 || sigId == 7) return 0x11;
 		return 0;
-	case 5:                                                   /* QZSS: shipped LNAV/CNAV only */
+	case 5:                                                   /* QZSS: LNAV, CNAV and L1S */
 		if (sigId == 0) return 0x50;
+		if (sigId == 1) return 0x53;                             /* L1S: SLAS and the disaster reports */
 		if (sigId == 4 || sigId == 5 || sigId == 8 || sigId == 9) return 0x51;
 		return 0;
 	case 2: /* Galileo: 0x20 labels the I/NAV page LAYOUT, which E1-B and E5b-I share;
@@ -1244,10 +1245,11 @@ static uint8_t frame_type(unsigned gnssId, unsigned sigId) {
 		if (sigId == 3 || sigId == 4) return 0x21;
 		if (sigId == 8) return 0x22;                             /* E6-B C/NAV, the High Accuracy Service */
 		return 0;
-	case 3:                                                  /* BeiDou: shipped B1I D1 + B2a B-CNAV2 only */
+	case 3:                                                  /* BeiDou: B1I D1, B1C B-CNAV1 and B2a B-CNAV2 */
 		if (sigId == 0) return 0x30;
+		if (sigId == 6) return 0x32;                             /* B1C data component, B-CNAV1 */
 		if (sigId == 8) return 0x33;
-		return 0; /* D2/B2I/B-CNAV1/B2a-companion planned: no verified decoder */
+		return 0; /* D2/B2I/B1C-pilot/B2a-companion planned: no verified decoder */
 	case 6: return (sigId == 0 || sigId == 2) ? 0x40 : 0;    /* GLONASS L1/L2 OF */
 	case 7: return 0;                                        /* NavIC planned: capture without false type */
 	case 1: return (sigId == 0) ? 0x70 : 0; /* SBAS L1 C/A only. this arm

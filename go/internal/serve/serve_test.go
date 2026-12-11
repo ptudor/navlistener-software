@@ -640,7 +640,7 @@ func TestPrivateObservationCannotChangePublicFeedBytes(t *testing.T) {
 func TestEnvelopeAndSchema(t *testing.T) {
 	s := testServer(nil)
 	s.refreshAll()
-	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas", "has"} {
+	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas", "has", "l1s"} {
 		rr := httptest.NewRecorder()
 		s.serveFeed(feed)(rr, httptest.NewRequest(http.MethodGet, "/gnss/api/v2/"+feed, nil))
 		if rr.Code != http.StatusOK {
@@ -679,7 +679,7 @@ func TestSnapshotFeeds(t *testing.T) {
 	}
 	s.refreshAll()
 	snap := s.SnapshotFeeds()
-	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas", "has"} {
+	for _, feed := range []string{"svs", "global", "observers", "almanac", "almanac-records", "sbas", "has", "l1s"} {
 		body, ok := snap[feed]
 		if !ok || len(body) == 0 {
 			t.Fatalf("feed %q missing from snapshot", feed)
@@ -1137,5 +1137,43 @@ func TestHASFeed(t *testing.T) {
 	if has.Status != "operational" || has.LastMessage == nil || has.MaskID == nil || *has.MaskID != 1 || *has.IODSetID != 2 ||
 		!has.Relays["E34"].Data || len(has.Satellites) != 0 || has.Systems == nil {
 		t.Fatalf("has = %+v", has)
+	}
+}
+
+func TestL1SFeed(t *testing.T) {
+	s := testServer(nil)
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		s.refresh("l1s")
+		rr := httptest.NewRecorder()
+		s.serveFeed("l1s")(rr, httptest.NewRequest(http.MethodGet, "/gnss/api/v2/l1s", nil))
+		var env struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil || rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %v", rr.Code, err)
+		}
+		return env.Data
+	}
+	if got := string(get()["l1s"]); got != "null" {
+		t.Fatalf("l1s before any message = %s", got)
+	}
+
+	// A PRN mask and a marine report as QZS-2 sent them (gnss/frame's L1S tests).
+	now := s.now()
+	for _, words := range [][]uint32{
+		{0x9ac25381, 0x40720000, 0x00006200, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x377a9800},
+		{0x53adf62c, 0x51800547, 0xe4a97855, 0x2f32abc7, 0x00000000, 0x00000000, 0x00000013, 0x94582440},
+	} {
+		s.store.Apply(&ingest.RawFrame{Source: "observer16", GnssID: gnss.QZSS, SvID: 2, SigID: 1, Recv: now, Words: words})
+	}
+
+	var l1s state.L1SFeed
+	if err := json.Unmarshal(get()["l1s"], &l1s); err != nil {
+		t.Fatal(err)
+	}
+	if l1s.SLAS == nil || l1s.SLAS.Satellite != "J02" || len(l1s.SLAS.Satellites) != 14 || l1s.Relays["J02"].SvID != 2 ||
+		len(l1s.Reports) != 1 || l1s.Reports[0].Category != "marine" || l1s.Reports[0].Classification != "regular" {
+		t.Fatalf("l1s = %+v", l1s)
 	}
 }

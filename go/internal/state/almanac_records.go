@@ -29,6 +29,7 @@ type AlmanacRecord struct {
 
 	LNAV         *LNAVAlmanacRecord     `json:"lnav,omitempty"`
 	GalileoINAV  *GalileoAlmanacRecord  `json:"galileo_inav,omitempty"`
+	BeiDouBCNAV1 *BeiDouAlmanacRecord   `json:"beidou_bcnav1,omitempty"`
 	BeiDouBCNAV2 *BeiDouAlmanacRecord   `json:"beidou_bcnav2,omitempty"`
 	BeiDouD1     *BeiDouD1AlmanacRecord `json:"beidou_d1,omitempty"`
 	GLONASSFDMA  *GLONASSAlmanacRecord  `json:"glonass_fdma,omitempty"`
@@ -72,7 +73,8 @@ type GalileoAlmanacRecord struct {
 	E1BSignalHealth             int     `json:"e1b_signal_health"`
 }
 
-// BeiDouAlmanacRecord preserves one B-CNAV2 midi almanac entry.
+// BeiDouAlmanacRecord preserves one midi almanac entry, which B-CNAV1 and
+// B-CNAV2 both carry.
 type BeiDouAlmanacRecord struct {
 	PRN                         int     `json:"prn"`
 	SatelliteType               int     `json:"satellite_type"`
@@ -205,7 +207,12 @@ func publicAlmanacRecord(record almanacSourceRecord) AlmanacRecord {
 		out.GalileoINAV = galileoAlmanacRecord(a)
 	}
 	if a := record.beidouMidi; a != nil {
-		out.BeiDouBCNAV2 = beiDouAlmanacRecord(a)
+		// One block, two message families: the record is named for the one it came from.
+		if record.source == almanacSourceBeiDouBCNAV1 {
+			out.BeiDouBCNAV1 = beiDouAlmanacRecord(a)
+		} else {
+			out.BeiDouBCNAV2 = beiDouAlmanacRecord(a)
+		}
 	}
 	if a := record.beidouD1; a != nil {
 		out.BeiDouD1 = beiDouD1AlmanacRecord(a)

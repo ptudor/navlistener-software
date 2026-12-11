@@ -57,6 +57,26 @@ these is a health state. They form their own category, outside the health filter
 flag counts, and the detail card says no health is broadcast for E6. The `svs` feed is
 unchanged: the row is still served with `health_code=0`.
 
+The QZSS L1S section appears once the collector's `l1s` feed carries a message, which
+needs a public station that receives L1S while a QZSS satellite is in its sky. It shows
+which satellites are relaying, the satellites the augmentation service covers, the
+monitoring stations sending corrections, and the disaster and crisis reports relayed in
+the last day by category, priority, type and time of issue. A report's content is not
+decoded, and the section says it is not a warning service. The corrections open on
+request, one row per monitoring station. Each part of the augmentation set is shown only
+inside the validity period of its message, and the page ages the snapshot itself. The
+reports are information of the QZSS DC Report service, whose terms ask that its Disclaimer
+of Liability and Additional Terms of Use be shown wherever the reports are passed on: the
+feed carries both texts and the section shows them, and it withholds the reports from a
+feed that lacks either. Like the High Accuracy Service's, this feed is not part of the
+page's status line.
+
+A QZSS satellite heard on L1S gains an `L1S` signal row, named the same way as an E6 row
+because L1S carries no health of the signal itself: `Relaying L1S`, `L1S in test` for the
+minute after the satellite announces a test, or `L1S signal` when it is not among the
+satellites heard in the last five minutes. A BeiDou satellite's `B1C` row is an ordinary
+decoded row, with health from the B1C message.
+
 OSNMA is displayed only as protocol-data observation on Galileo E1-B. The
 collector does not yet verify the TESLA root, chain keys or navigation-data tags,
 so the dashboard never labels the current `osnma`/`osnma_data_status` evidence as

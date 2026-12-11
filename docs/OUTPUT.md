@@ -17,7 +17,7 @@ current responses. Consumer migration requirements are recorded in §6.1. See
 ## 0. The contract at a glance
 
 - **One API**, versioned: the `/gnss/api/v2/` feeds (`audiences`, `svs`, `global`,
-  `observers`, `almanac`, `almanac-records`, `sbas`, `has`), the GPS YUMA download at
+  `observers`, `almanac`, `almanac-records`, `sbas`, `has`, `l1s`), the GPS YUMA download at
   `/gnss/api/v2/almanac/gps.yuma`, plus the operational endpoints (§2), event API,
   and SSE stream (§3).
 - **Envelope** on every JSON response:
@@ -136,7 +136,7 @@ Optional fields are absent until known.
 | `eph_age_m` | float | ephemeris age, minutes = `ephAge(tow,t0e)/60` (MATH.md §1.1). **Sign convention :** legitimately **negative** while now precedes the reference epoch — for GLONASS that is the steady state for roughly the first half of every tb interval, because the immediate data are referred to the *middle* of the interval (GLO-ICD-5.1 §4.4); Kepler-family ages can likewise be briefly negative before toe. Consumers must not assert `eph_age_m ≥ 0`. Past the constellation's serving cap the value switches to the monotone wall-clock age since apply |
 | `sisa_valid` | bool | true only when `sisa_m` is a meaningful metres conversion. False includes a "none/no accuracy" sentinel, a reserved/raw index with no metres mapping, and Galileo SISA 125 while `galileo_sis_status=extended_operations` because that EOM value is a mode marker rather than a ranging-accuracy estimate; inspect `acc_index` and constellation-specific status rather than equating every false value with NAPA |
 | `sisa_m` | float | URA/SISA in metres (MATH.md §6); meaningful only when `sisa_valid` |
-| `acc_index` | int | raw broadcast accuracy index (URA / URA_ED / SISA per constellation, MATH.md §6); present whenever an accuracy field has been decoded — including the "no accuracy prediction, use at own risk" sentinels (GPS/QZSS URA 15, IS-GPS-200N §20.3.3.3.1.3; CNAV URA_ED 15/−16; Galileo SISA 255) that `sisa_valid=false` alone can't distinguish from "not yet decoded". **Galileo:** 126–254 have no metres mapping but are explicitly *not NAPA* for the SIS decision; 125 in EOM is a mode marker, not a ranging-accuracy claim. **Signedness follows the signal's ICD accuracy field** : LNAV URA on `@0` rows is unsigned 0..15; CNAV URA_ED is signed −16..15 on every CNAV-family row — GPS `@3`/`@6`-family **and QZSS `@4`/`@5`/`@8`/`@9`** (QZSS CNAV rides QZSS's own sigIds; regression fix) — a consumer re-deriving metres must treat CNAV values as signed (prefer `sisa_m`, the decoded value). **BeiDou `C##@8` rows are a packed composite** : B-CNAV2's four SIS accuracy indices as `SISAIoe<<11 \| SISAIocb<<6 \| SISAIoc1<<3 \| SISAIoc2` (16 bits — SISAIoe's 5 bits end at bit 15, max 65535; the earlier "17 bits" was an arithmetic slip, regression fix), served with `sisa_valid` permanently `false` because the index→metres definitions are deferred by the B2a ICD itself (§7.16: "will be published in a future update") — do **not** push a `@8` `acc_index` through a URA/SISA table |
+| `acc_index` | int | raw broadcast accuracy index (URA / URA_ED / SISA per constellation, MATH.md §6); present whenever an accuracy field has been decoded — including the "no accuracy prediction, use at own risk" sentinels (GPS/QZSS URA 15, IS-GPS-200N §20.3.3.3.1.3; CNAV URA_ED 15/−16; Galileo SISA 255) that `sisa_valid=false` alone can't distinguish from "not yet decoded". **Galileo:** 126–254 have no metres mapping but are explicitly *not NAPA* for the SIS decision; 125 in EOM is a mode marker, not a ranging-accuracy claim. **Signedness follows the signal's ICD accuracy field** : LNAV URA on `@0` rows is unsigned 0..15; CNAV URA_ED is signed −16..15 on every CNAV-family row — GPS `@3`/`@6`-family **and QZSS `@4`/`@5`/`@8`/`@9`** (QZSS CNAV rides QZSS's own sigIds; regression fix) — a consumer re-deriving metres must treat CNAV values as signed (prefer `sisa_m`, the decoded value). **BeiDou `C##@8` rows are a packed composite** : B-CNAV2's four SIS accuracy indices as `SISAIoe<<11 \| SISAIocb<<6 \| SISAIoc1<<3 \| SISAIoc2` (16 bits — SISAIoe's 5 bits end at bit 15, max 65535; the earlier "17 bits" was an arithmetic slip, regression fix), served with `sisa_valid` permanently `false` because the index→metres definitions are deferred by the B2a ICD itself (§7.16: "will be published in a future update") — do **not** push a `@8` `acc_index` through a URA/SISA table. BeiDou `C##@6` rows carry the same composite from B-CNAV1, whose ICD defers the definitions the same way |
 | `alert` | bool | GPS/QZSS broadcast URA-alert flag (regression fix/regression fix; IS-GPS-200N §20.3.3.2 LNAV HOW bit 18, CNAV header bit 38): true = the SV declares its URA may be worse than broadcast — use at own risk; absent until decoded |
 | `wn_mismatch` | bool | broadcast week number disagrees with the collector wall-clock week after rollover disambiguation; absent until a broadcast WN has been decoded |
 | `iod` | int | issue-of-data (IODE/IODnav/AODE per constellation) |
@@ -154,8 +154,8 @@ Optional fields are absent until known.
 | `best_tle` | string | reserved for the planned TLE comparison (MATH.md §11); not currently emitted |
 | `best_tle_dist_m` | float | reserved for metres to the matched SGP4 position; not currently emitted |
 | `klob_alpha`, `klob_beta` | float[4] | raw broadcast ionosphere coefficient sets — today BeiDou B1I D1 subframe-1 α/β (BDS-SIS-ICD-B1I §5.2.4.7, a materially different model from GPS's Klobuchar — do not feed to a GPS evaluator); served for query/replay and evaluator; absent until decoded |
-| `bdgim` | float[9] | BeiDou B-CNAV2 MT30's BDGIM α1..α9 (B2a Table 7-10, TECu), raw — evaluation is follow-up |
-| `dif`, `sif`, `aif` | bool | BeiDou B-CNAV2 entries : the B2a signal's broadcast real-time integrity flags (BDS-SIS-ICD-B2a Table 7-23 — data/signal/accuracy integrity), refreshed ~every 3 s; absent until the flag block decodes |
+| `bdgim` | float[9] | BeiDou B-CNAV2 MT30's BDGIM α1..α9 (B2a Table 7-10, TECu), raw — evaluation is follow-up. A B1C row (`C##@6`) carries the same set from B-CNAV1 subframe 3 page 1 |
+| `dif`, `sif`, `aif` | bool | BeiDou B-CNAV2 entries : the B2a signal's broadcast real-time integrity flags (BDS-SIS-ICD-B2a Table 7-23 — data/signal/accuracy integrity), refreshed ~every 3 s; absent until the flag block decodes. A B1C row (`C##@6`) carries the B1C signal's own flags from B-CNAV1, refreshed with each subframe 3 (18 s) |
 | `sismai` | int | the raw 4-bit signal-in-space monitoring accuracy index accompanying them (§7.17 semantics deferred by the ICD — raw only) |
 | `utc_offset_ns` | float | broadcast system→UTC offset (ns), from the UTC parameters (MATH.md §8), evaluated at the feed instant. Populated today for BeiDou B-CNAV2 entries from MT34's BDT-UTC set (regression fix, Eq. 7-25 with the post-event ΔtLSF arm); sign: t_system − t_UTC (positive = the system's scale is ahead of UTC). Absent until decoded |
 | `dt_ls`, `dt_lsf`, `wn_lsf`, `dn` | int | raw broadcast leap schedule accompanying `utc_offset_ns` (current/post-event leap counts, event week, event day) so consumers can handle a pending leap themselves; absent with it |
@@ -422,7 +422,7 @@ all-SV view (acquisition-grade); `svs` remains the precision view.
 Current entries come from live broadcast ephemerides plus decoded GLONASS, GPS,
 Galileo, QZSS and BeiDou almanacs, which also cover satellites no receiver hears. A
 GPS or Galileo almanac is served while within 3.5 days of its reference time, a QZSS
-almanac within 72 hours, and a BeiDou almanac (B2a midi or B1I D1 pages) within 7
+almanac within 72 hours, and a BeiDou almanac (B2a or B1C midi, or B1I D1 pages) within 7
 days. There is no TLE fallback.
 
 | Field | Type | Meaning |
@@ -463,20 +463,20 @@ curl -fsS https://collector.example/gnss/api/v2/almanac-records \
 ```
 
 `data.almanac_records` is an array because one subject may legitimately have
-more than one source record (currently BeiDou D1 and B-CNAV2). It is ordered by
+more than one source record (currently BeiDou D1, B-CNAV1 and B-CNAV2). It is ordered by
 `name`, then `source`. Every record has:
 
 | Field | Meaning |
 |---|---|
 | `name`, `gnssid` | subject satellite |
-| `source` | `gps_lnav`, `qzss_lnav`, `galileo_inav`, `beidou_bcnav2`, `beidou_d1`, or `glonass_fdma` |
+| `source` | `gps_lnav`, `qzss_lnav`, `galileo_inav`, `beidou_bcnav1`, `beidou_bcnav2`, `beidou_d1`, or `glonass_fdma` |
 | `transmitter` | satellite whose frame carried the record; an almanac normally describes another satellite |
 | `received_at` | original feeder reception time, Unix UTC seconds |
 | `time_system` | `GPST`, `GST`, `BDT`, or `GLONASST` |
 | `reference_time` | resolved almanac reference instant, Unix UTC seconds; absent for GLONASS, whose cyclic `NA` remains in its payload |
 | `reference_week` | full, rollover-resolved week in `time_system`; absent for GLONASS |
 | `week_raw`, `week_bits` | the week field actually broadcast with the source record/set, when it has one; absent for GPS/QZSS LNAV pages, which carry only time-of-applicability |
-| message-family object | exactly one of `lnav`, `galileo_inav`, `beidou_bcnav2`, `beidou_d1`, or `glonass_fdma`, with all decoded orbit, clock, health, reference, page/issue, and source-specific fields in named SI units |
+| message-family object | exactly one of `lnav`, `galileo_inav`, `beidou_bcnav1`, `beidou_bcnav2`, `beidou_d1`, or `glonass_fdma` (`beidou_bcnav1` and `beidou_bcnav2` are the same midi almanac block, named for the message that carried it), with all decoded orbit, clock, health, reference, page/issue, and source-specific fields in named SI units |
 
 This is the collector's complete normalized decoded representation. It preserves
 the values the decoders consume, including clock and health fields that the
@@ -584,6 +584,88 @@ intermittently: `last_message_s` and the absence of blocks say so.
 
 Like every feed, `has` is built per audience from the stations that audience may see.
 
+### 1.7 `l1s` — QZSS L1S: augmentation and disaster reports
+
+`l1s` is one object, or `null` until an L1S message has been received (and again a day
+after the last one). Each QZSS satellite sends one 250-bit message a second on L1S
+(IS-QZSS-L1S-009). Two services share them. The Sub-meter Level Augmentation Service
+(SLAS) is differential corrections from monitoring stations in Japan, for receivers near
+those stations. The disaster and crisis reports are the notices of Japan's disaster
+authorities. The collector serves both as broadcast. It applies no correction, makes no
+statement about accuracy, and is not a warning service.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `last_message`, `last_message_s` | int | when the newest message was received, as epoch seconds and as an age |
+| `relays` | object | the QZSS satellites heard on L1S in the last five minutes, keyed by name (`"J02"`): `svid`, `last_seen_s`, `last_type` (the type of its newest message), `test_mode`, and the ages of its newest augmentation message (`slas_s`), disaster report (`dc_report_s`) and DCX message (`dcx_s`), each absent until one has been received |
+| `slas` | object | the augmentation set of one satellite, or `null` when no satellite has a current PRN mask |
+| `reports` | array | the disaster and crisis reports relayed in the last day, the most recently relayed first, at most 64 |
+| `report_terms` | object | the terms the reports are passed on under: `source`, and `disclaimer_of_liability` and `additional_terms_of_use` as arrays of paragraphs |
+
+**Test mode.** A satellite that sends a type 0 message has its L1S in test mode: what it
+sent before is discarded, and nothing it sends in the next 60 s is used (ICD §4.1.2.3).
+`test_mode` is true for that minute. Its messages are still counted and still show that the
+signal was received.
+
+**`slas`.** A receiver takes its augmentation messages from one satellite (ICD §5.5.1), so
+the set is one satellite's and is never put together from two: `satellite` names it. With
+several candidates it is the one with the newest mask. Each part is served only inside the
+validity period of the message that carries it (ICD Table 4.1.1-2): the mask, the issue
+numbers and a station's corrections for 60 s, a health message for 30 s, a station's
+position for a day.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `satellite` | string | the QZSS satellite the set was received from |
+| `iodp` | int | the issue of the PRN mask (type 48). The other messages name satellites only by their place in the mask, so one is read against it only when it carries the same `iodp` and selects no satellite the mask lacks |
+| `iodi` | int | the issue of the issue message (type 49); absent without a current one |
+| `mask_age_s` | int | the age of the mask |
+| `satellites` | object | the satellites of the mask, keyed by name: `gnssid`, `svid`, and from a current issue message `augmented` (whether the satellite can be augmented now) and, when it can, `iod`, the IODE of the ephemeris its corrections apply to. `unhealthy` is true while a current health message (type 51) flags the satellite, and absent otherwise |
+| `stations` | object | the monitoring stations, keyed by code |
+
+Each station has `code` and, for the thirteen codes the ICD assigns, `name`. `lat`, `lon`
+and `height_m` are the position the station broadcasts (type 47, in degrees and metres),
+absent until that message has been received. From a current correction message (type 50)
+it has `healthy`, `age_s`, the message's `iodi`, and, for a healthy station,
+`corrections_m`: the pseudorange correction in metres for each augmented satellite, keyed
+by name. `excluded` lists the satellites the station sent as not to be used (a correction
+of −81.92 m). An unhealthy station's corrections are never served.
+
+**`reports`.** A report is sent again and again, by every satellite relaying it, and is
+listed once. Only the header every category shares is decoded (IS-QZSS-DCR-016):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `classification`, `classification_code` | string, int | `maximum_priority`, `priority`, `regular` or `training_test`; `reserved` for a code the ICD does not assign |
+| `category`, `category_code` | string, int | `earthquake_early_warning`, `hypocenter`, `seismic_intensity`, `nankai_trough_earthquake`, `tsunami`, `northwest_pacific_tsunami`, `volcano`, `ash_fall`, `weather`, `flood`, `typhoon` or `marine`; `unused` for a code the ICD does not assign |
+| `info_type` | string | `issue`, `correction` or `cancellation`; `reserved` otherwise |
+| `issued` | int | the report's own time of issue, epoch seconds. The message gives a month, day, hour and minute in UTC and no year: the year is the one that puts it nearest its reception. Absent when the fields are no date |
+| `version` | int | the report's version number |
+| `first_seen`, `last_seen`, `last_seen_s` | int | when a station first and last received it |
+| `relays` | array | the satellites that relayed it |
+| `data` | string | the 212-bit data field of the newest transmission in hex (27 bytes, four zero bits at the end), for a client that decodes the category's own fields |
+
+The fields a category adds are code tables of Japanese place names and warnings and are not
+decoded: a report says here what kind it is, how urgent and when it was issued, not where
+or what. The last six bits of `data` before the padding are reserved by the ICD and change
+between transmissions of one report; they are not part of what identifies it. DCX messages
+(type 44) are defined by IS-QZSS-DCX, which is not among this project's references: they
+are received and counted, and only `dcx_s` reports them.
+
+**`report_terms`.** The reports are information of the QZSS DC Report service. Its
+Additional Terms of Use (IS-QZSS-DCR-016, front matter) allow that information to be
+redistributed on two conditions: that the service's Disclaimer of Liability is displayed
+to the users it is redistributed to, and that the Additional Terms of Use are. The feed
+therefore carries both texts, word for word, with the reports. A client that shows the
+reports to its own users shows the two texts with them; the collector page withholds the
+reports from a feed that lacks either.
+
+Every age is that of the reception, as the station stamped it: a message a station
+delivers late from its spool is as old as when it was received. A message with no
+reception time shows that the signal was received and is otherwise not used.
+
+Like every feed, `l1s` is built per audience from the stations that audience may see.
+
 ---
 
 ## 2. Operational endpoints, enums
@@ -597,8 +679,8 @@ and `/gnss/health`. When `navlistener` absorbs the serve role these move here un
 shape; they are read-side conveniences over the same state and DB.
 
 New enrichment endpoints (ours — the Japan/India product surface, `docs/CONSTELLATIONS.md
-§3.2/§4.1`): `/gnss/api/qzss-dcr` (planned; unavailable until the QZSS L1S decoder lands) and
-`/gnss/api/navic-text` (planned; unavailable until the NavIC decoder lands). Same envelope; message streams,
+§3.2/§4.1`): the QZSS disaster and crisis reports are served in the `l1s` feed (§1.7), and
+`/gnss/api/navic-text` is planned (unavailable until the NavIC decoder lands). Same envelope; message streams,
 not positioning inputs.
 
 **Reported history clamp.** `/gnss/api/events` and `/gnss/api/events/summary` clamp the start
@@ -719,7 +801,7 @@ station's satellite count. GLONASS L2OF strings are decoded into the satellite's
 string has carried the health words it serves the satellite's health, which is then its
 own decoded broadcast. The rule is the same for both receiver
 families, so signal and satellite totals do not depend on which receiver heard them.
-BeiDou B1C, the B2a pilot component and NavIC have no check here yet and are still
+The BeiDou B1C and B2a pilot components and NavIC have no check here yet and are still
 counted under their decode label only.
 
 ---
@@ -918,7 +1000,7 @@ Refresh cadence (satellites move slowly; over-polling wastes cache):
 
 | Feed | Cadence |
 |---|---|
-| `svs`, `global`, `observers`, `sbas`, `has` | 30 s |
+| `svs`, `global`, `observers`, `sbas`, `has`, `l1s` | 30 s |
 | `almanac`, `almanac-records` | 60–120 s |
 | `/gnss/events` SSE | push-on-change (server-driven) |
 

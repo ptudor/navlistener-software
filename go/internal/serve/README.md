@@ -43,6 +43,7 @@ when `[serve].addr` is set.
 | `GET /gnss/api/v2/coverage` | Independent reference geometry and audience-scoped fresh navigation witnesses for the monitoring map. |
 | `GET /gnss/api/v2/sbas` | Per-GEO SBAS message-type and health tracking. |
 | `GET /gnss/api/v2/has` | The Galileo High Accuracy Service as received on E6-B: status, relaying satellites and current corrections. |
+| `GET /gnss/api/v2/l1s` | QZSS L1S as received: relaying satellites, the SLAS augmentation set of one of them, and the disaster and crisis reports with the terms they are passed on under. |
 | `GET /gnss/api/events` | Filtered, paginated window over persisted integrity events. |
 | `GET /gnss/api/events/summary` | Rolling-window counts and breakdowns. |
 | `GET /gnss/events` | The SSE stream of confirmed events. |

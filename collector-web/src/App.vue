@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useI18n } from 'vue-i18n'
 import CoverageMap from './components/CoverageMap.vue'
 import HighAccuracyService from './components/HighAccuracyService.vue'
+import QzssL1s from './components/QzssL1s.vue'
 import StationSensors from './components/StationSensors.vue'
 import { LOCALE_LABELS, SUPPORTED_LOCALES } from './i18n/localeLabels.js'
 import {
@@ -16,6 +17,7 @@ import {
   hasService,
   health,
   isNumber,
+  l1sService,
   signalHealth,
   signalName,
   skyView,
@@ -33,11 +35,12 @@ const props = defineProps({
 
 const { t } = useI18n()
 const FEED_KEYS = ['global', 'svs', 'observers']
-// The High Accuracy Service has its own section and its own absence: no service
-// received is not a failed update, so it stays out of the page's status line.
-const SECTION_FEED_KEYS = [...FEED_KEYS, 'has']
+// The High Accuracy Service and QZSS L1S each have their own section and their
+// own absence: no service received is not a failed update, so they stay out of
+// the page's status line.
+const SECTION_FEED_KEYS = [...FEED_KEYS, 'has', 'l1s']
 const FEED_LABEL_KEYS = { global: 'status.overview', svs: 'status.satellites', observers: 'status.receivers' }
-const FEED_NOTE_KEYS = { svs: 'satellite.feed_note', observers: 'receiver.feed_note', has: 'has.feed_note' }
+const FEED_NOTE_KEYS = { svs: 'satellite.feed_note', observers: 'receiver.feed_note', has: 'has.feed_note', l1s: 'l1s.feed_note' }
 const PAGE_SIZE = 12
 const TRUST_LABEL_KEYS = new Map([['trusted', 'receiver.trust_locked'], ['open', 'receiver.trust_unlocked'], ['test', 'receiver.trust_test']])
 
@@ -71,7 +74,9 @@ const regionNames = computed(() => new Intl.DisplayNames([props.locale], { type:
 // An E6 row is named for what its satellite is sending, which the has feed
 // knows for the satellites heard in the last five minutes.
 const hasRelays = computed(() => hasService(feeds.has.data, elapsed(feeds.has))?.relays || [])
-const satellites = computed(() => groupSatellites(feeds.svs.data, hasRelays.value))
+// An L1S row is named the same way, from the l1s feed.
+const l1sRelays = computed(() => l1sService(feeds.l1s.data, elapsed(feeds.l1s))?.relays || [])
+const satellites = computed(() => groupSatellites(feeds.svs.data, hasRelays.value, l1sRelays.value))
 const presentSystems = computed(() => {
   const ids = new Set(satellites.value.map((satellite) => satellite.id))
   return SYSTEMS.filter((system) => ids.has(system.id))
@@ -81,7 +86,9 @@ const preoperationalCount = computed(() => satellites.value.filter((satellite) =
 const galileoEOMCount = computed(() => satellites.value.filter((satellite) => satellite.healthKinds.includes('galileoeom')).length)
 const hasGPSL5Context = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).preOperational)))
 const hasReceptionOnlyContext = computed(() => satellites.value.some((satellite) => satellite.healthKinds.includes('receptiononly')))
-const hasServiceSignalContext = computed(() => satellites.value.some((satellite) => satellite.healthKinds.includes('service')))
+const serviceSignalContext = (service) => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).service === service))
+const hasServiceSignalContext = computed(() => serviceSignalContext('has'))
+const hasL1SSignalContext = computed(() => serviceSignalContext('l1s'))
 const hasGalileoEOMContext = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => signalHealth(signal).galileoEOM)))
 const hasOSNMAContext = computed(() => satellites.value.some((satellite) => satellite.signals.some((signal) => typeof signal.osnma_data_status === 'string' && signal.osnma_data_status)))
 const activeSystems = computed(() => {
@@ -223,13 +230,20 @@ function healthText(info) {
     'HAS do not use': 'health.has_do_not_use',
     'Dummy pages': 'health.has_dummy',
     'HAS signal': 'health.has_signal',
+    'Relaying L1S': 'health.l1s_relaying',
+    'L1S in test': 'health.l1s_test',
+    'L1S signal': 'health.l1s_signal',
   }
   return t(keys[info.name] || 'satellite.unknown')
 }
 
-// The detail card's raw value. E6 has none: no Galileo message carries its health.
+// The detail card's raw value. E6 has none: no Galileo message carries its
+// health. Nor has L1S: none of its messages is a health of the signal itself.
 function rawHealthText(signal) {
-  return signalHealth(signal).service ? t('satellite.no_health_on_e6') : healthText(health([signal]))
+  const service = signalHealth(signal).service
+  if (service === 'has') return t('satellite.no_health_on_e6')
+  if (service === 'l1s') return t('satellite.no_health_on_l1s')
+  return healthText(health([signal]))
 }
 
 function hasStatusText(status) {
@@ -591,7 +605,8 @@ onBeforeUnmount(() => {
                     <span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span>
                     <a v-if="signalHealth(signal).preOperational" class="signal-context" href="#gps-l5-note" :aria-label="t('satellite.l5_context')" :title="t('satellite.l5_note')">ⓘ</a>
                     <a v-if="signalHealth(signal).receptionOnly" class="signal-context" href="#reception-only-note" :aria-label="t('satellite.reception_only_context')" :title="t('satellite.reception_only_note')">ⓘ</a>
-                    <a v-if="signalHealth(signal).service" class="signal-context" href="#has-signal-note" :aria-label="t('satellite.has_signal_context')" :title="t('satellite.has_signal_note')">ⓘ</a>
+                    <a v-if="signalHealth(signal).service === 'has'" class="signal-context" href="#has-signal-note" :aria-label="t('satellite.has_signal_context')" :title="t('satellite.has_signal_note')">ⓘ</a>
+                    <a v-if="signalHealth(signal).service === 'l1s'" class="signal-context" href="#l1s-signal-note" :aria-label="t('satellite.l1s_signal_context')" :title="t('satellite.l1s_signal_note')">ⓘ</a>
                     <a v-if="signalHealth(signal).galileoEOM" class="signal-context" href="#galileo-eom-note" :aria-label="t('satellite.eom_context')" :title="t('satellite.eom_note')">ⓘ</a>
                     <a v-if="signal.osnma_data_status === 'distributing'" class="signal-context" href="#osnma-note" :aria-label="t('satellite.osnma_context')" :title="t('satellite.osnma_note')">ⓘ</a>
                   </li></ul></td>
@@ -606,7 +621,7 @@ onBeforeUnmount(() => {
                         <h3><span>{{ displaySignalName(signal) }}</span><span class="badge" :data-tone="signalHealth(signal).tone"><span class="dot" aria-hidden="true"></span><span>{{ healthText(signalHealth(signal)) }}</span></span></h3>
                         <p v-if="signalHealth(signal).preOperational" class="signal-note">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
                         <p v-if="signalHealth(signal).receptionOnly" class="signal-note">{{ t('satellite.reception_only_note') }}</p>
-                        <p v-if="signalHealth(signal).service" class="signal-note">{{ t('satellite.has_signal_note') }}</p>
+                        <p v-if="signalHealth(signal).service" class="signal-note">{{ t(signalHealth(signal).service === 'l1s' ? 'satellite.l1s_signal_note' : 'satellite.has_signal_note') }}</p>
                         <p v-if="signalHealth(signal).galileoEOM" class="signal-note">{{ t('satellite.eom_note') }}</p>
                         <p v-if="signal.galileo_alert_page === true" class="signal-note">{{ t('satellite.alert_page_note') }}</p>
                         <dl class="facts">
@@ -643,6 +658,7 @@ onBeforeUnmount(() => {
       <p v-if="hasGPSL5Context" id="gps-l5-note" class="feed-note" tabindex="-1">{{ t('satellite.l5_note') }} <a :href="GPS_L5_SERVICE_STATUS.source">{{ t('satellite.l5_source') }}</a></p>
       <p v-if="hasReceptionOnlyContext" id="reception-only-note" class="feed-note" tabindex="-1">{{ t('satellite.reception_only_note') }}</p>
       <p v-if="hasServiceSignalContext" id="has-signal-note" class="feed-note" tabindex="-1">{{ t('satellite.has_signal_note') }}</p>
+      <p v-if="hasL1SSignalContext" id="l1s-signal-note" class="feed-note" tabindex="-1">{{ t('satellite.l1s_signal_note') }}</p>
       <p v-if="hasGalileoEOMContext" id="galileo-eom-note" class="feed-note" tabindex="-1">{{ t('satellite.eom_note') }}</p>
       <p v-if="hasOSNMAContext" id="osnma-note" class="feed-note" tabindex="-1">{{ t('satellite.osnma_note') }}</p>
     </section>
@@ -676,6 +692,8 @@ onBeforeUnmount(() => {
     </section>
 
     <HighAccuracyService :data="feeds.has.data" :elapsed="elapsed(feeds.has)" :note="feedNote('has')" :note-tone="feedNoteTone('has')" />
+
+    <QzssL1s :data="feeds.l1s.data" :elapsed="elapsed(feeds.l1s)" :note="feedNote('l1s')" :note-tone="feedNoteTone('l1s')" />
 
     <section id="about" class="explainer" :aria-label="t('about.label')">
       <div><h3>{{ t('about.context_heading') }}</h3><p>{{ t('about.context_copy') }}</p></div>

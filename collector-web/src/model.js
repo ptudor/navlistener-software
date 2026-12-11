@@ -92,15 +92,29 @@ export const isHASSignal = (signal) => signal.gnssid === 2 && signal.sigid === 8
 
 function hasSignalState(signal) {
   const relay = signal.hasRelay
-  const state = { kind: 'service', service: true, preOperational: false, receptionOnly: false }
+  const state = { kind: 'service', service: 'has', preOperational: false, receptionOnly: false }
   if (!relay) return { ...state, name: 'HAS signal', tone: '' }
   if (!relay.data) return { ...state, name: 'Dummy pages', tone: '' }
   // A status this page does not know is still a satellite relaying the service.
   return { ...state, ...(HAS_RELAY_STATES[relay.status] || { name: 'Relaying HAS', tone: '' }), hasStatus: relay.status }
 }
 
+// QZSS L1S carries the augmentation messages and the disaster reports, and no
+// health of the signal that carries them. Its row is named the same way, from
+// the `l1s` feed: the satellite is relaying, or its L1S is in test mode, which
+// the satellite itself announces and which sets its messages aside.
+export const isL1SSignal = (signal) => signal.gnssid === 5 && signal.sigid === 1
+
+function l1sSignalState(signal) {
+  const relay = signal.l1sRelay
+  const state = { kind: 'service', service: 'l1s', preOperational: false, receptionOnly: false }
+  if (!relay) return { ...state, name: 'L1S signal', tone: '' }
+  return relay.testMode ? { ...state, name: 'L1S in test', tone: 'warning' } : { ...state, name: 'Relaying L1S', tone: 'ok' }
+}
+
 export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
   if (isHASSignal(signal)) return hasSignalState(signal)
+  if (isL1SSignal(signal)) return l1sSignalState(signal)
   const broadcast = health([signal])
   const preOperational = l5ServiceStatus.phase === 'pre-operational'
     && signal.gnssid === 0 && [6, 7].includes(signal.sigid)
@@ -142,8 +156,8 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
 const SIGNAL_NAMES = {
   '0:3': 'L2C L', '0:4': 'L2C M', '0:6': 'L5 I', '0:7': 'L5 Q',
   '2:3': 'E5a', '2:5': 'E5b', '2:8': 'E6',
-  '3:2': 'B2I', '3:4': 'B3I', '3:8': 'B2a',
-  '5:4': 'L2C M', '5:5': 'L2C L', '5:8': 'L5 I', '5:9': 'L5 Q', '5:12': 'L1 C/B',
+  '3:2': 'B2I', '3:4': 'B3I', '3:6': 'B1C', '3:8': 'B2a',
+  '5:1': 'L1S', '5:4': 'L2C M', '5:5': 'L2C L', '5:8': 'L5 I', '5:9': 'L5 Q', '5:12': 'L1 C/B',
   '6:2': 'L2OF',
 }
 
@@ -186,12 +200,17 @@ export function skyView(observer) {
 
 // relays are the satellites the `has` feed lists as heard on E6 (hasService);
 // an E6 row takes its satellite's entry as `hasRelay`, on a copy of the row.
-export function groupSatellites(feed, relays = []) {
+// l1sRelays are those the `l1s` feed lists as heard on L1S (l1sService), and
+// an L1S row takes its satellite's entry as `l1sRelay` the same way.
+export function groupSatellites(feed, relays = [], l1sRelays = []) {
   const groups = new Map()
   const relayBySatellite = new Map(relays.map((relay) => [relay.svid, relay]))
+  const l1sBySatellite = new Map(l1sRelays.map((relay) => [relay.svid, relay]))
   for (const row of Object.values(feed?.svs || {})) {
     if (!row || !isNumber(row.gnssid) || !isNumber(row.svid) || !isNumber(row.sigid)) continue
-    const signal = isHASSignal(row) ? { ...row, hasRelay: relayBySatellite.get(row.svid) || null } : row
+    let signal = row
+    if (isHASSignal(row)) signal = { ...row, hasRelay: relayBySatellite.get(row.svid) || null }
+    else if (isL1SSignal(row)) signal = { ...row, l1sRelay: l1sBySatellite.get(row.svid) || null }
     const key = `${signal.gnssid}-${signal.svid}`
     if (!groups.has(key)) {
       groups.set(key, {
@@ -223,6 +242,8 @@ export function validateEnvelope(key, envelope) {
   if (key === 'global' && !['total_live_svs', 'total_live_signals', 'total_live_receivers'].every((field) => isNumber(data[field]) && data[field] >= 0)) return null
   // null until the collector has received a High Accuracy Service page.
   if (key === 'has' && (data.has === undefined || (data.has !== null && (typeof data.has !== 'object' || Array.isArray(data.has))))) return null
+  // null until the collector has received a QZSS L1S message.
+  if (key === 'l1s' && (data.l1s === undefined || (data.l1s !== null && (typeof data.l1s !== 'object' || Array.isArray(data.l1s))))) return null
   return { data, time }
 }
 
@@ -279,5 +300,111 @@ export function hasService(data, elapsed = 0) {
     excluded: satellites.filter((satellite) => satellite.clockState === 'do_not_use').map((satellite) => satellite.name),
     relays,
     relaying: relays.filter((relay) => relay.data).length,
+  }
+}
+
+const DC_REPORT_CLASSIFICATIONS = { maximum_priority: 'error', priority: 'warning', regular: '', training_test: '' }
+const DC_REPORT_CATEGORIES = ['earthquake_early_warning', 'hypocenter', 'seismic_intensity', 'nankai_trough_earthquake', 'tsunami',
+  'northwest_pacific_tsunami', 'volcano', 'ash_fall', 'weather', 'flood', 'typhoon', 'marine']
+const DC_REPORT_TYPES = ['issue', 'correction', 'cancellation']
+
+// QZSS L1S as the page shows it, from the `l1s` feed: the satellites relaying
+// it, the augmentation set of one of them, and the disaster and crisis reports.
+// elapsed is the age of the snapshot in seconds: every age grows by it, and a
+// part of the augmentation set is shown only inside the validity period its
+// message has (the mask, issue numbers and corrections a minute, a health
+// message half of one). null when the feed has nothing to show.
+export function l1sService(data, elapsed = 0) {
+  const l1s = data?.l1s
+  if (!l1s || typeof l1s !== 'object' || !isNumber(l1s.last_message_s) || l1s.last_message_s < 0) return null
+  const messageAge = l1s.last_message_s + elapsed
+  const relays = Object.entries(l1s.relays && typeof l1s.relays === 'object' ? l1s.relays : {})
+    .filter(([, relay]) => relay && isNumber(relay.svid) && isNumber(relay.last_seen_s) && relay.last_seen_s + elapsed <= 300)
+    .map(([name, relay]) => ({ name, svid: relay.svid, testMode: relay.test_mode === true }))
+    .sort((left, right) => left.svid - right.svid)
+  // With no message for five minutes nothing describes the present.
+  const status = messageAge > 300 || !relays.length ? 'silent' : relays.every((relay) => relay.testMode) ? 'test' : 'relaying'
+
+  let slas = null
+  const set = l1s.slas
+  if (set && typeof set === 'object' && isNumber(set.mask_age_s) && set.mask_age_s + elapsed <= 60) {
+    // The issue message is as old as the feed makes it; with no age of its own
+    // in the feed it is trusted for the snapshot's first minute only.
+    const current = elapsed <= 60
+    const satellites = Object.entries(set.satellites && typeof set.satellites === 'object' ? set.satellites : {})
+      .filter(([, satellite]) => satellite && isNumber(satellite.gnssid) && isNumber(satellite.svid))
+      .map(([name, satellite]) => ({
+        name,
+        id: satellite.gnssid,
+        svid: satellite.svid,
+        augmented: current && typeof satellite.augmented === 'boolean' ? satellite.augmented : null,
+        issue: current && isNumber(satellite.iod) ? satellite.iod : null,
+        unhealthy: elapsed <= 30 && satellite.unhealthy === true,
+      }))
+      .sort((left, right) => left.id - right.id || left.svid - right.svid)
+    const order = new Map(satellites.map((satellite, index) => [satellite.name, index]))
+    const stations = Object.values(set.stations && typeof set.stations === 'object' ? set.stations : {})
+      .filter((station) => station && isNumber(station.code))
+      .map((station) => {
+        const live = isNumber(station.age_s) && station.age_s + elapsed <= 60
+        const corrections = live && station.healthy === true && station.corrections_m && typeof station.corrections_m === 'object'
+          ? Object.entries(station.corrections_m).filter(([name, value]) => order.has(name) && isNumber(value))
+            .map(([name, value]) => ({ name, value })).sort((left, right) => order.get(left.name) - order.get(right.name))
+          : []
+        return {
+          code: station.code,
+          name: typeof station.name === 'string' && station.name ? station.name : '',
+          position: [station.lat, station.lon, station.height_m].every(isNumber) ? { lat: station.lat, lon: station.lon, height: station.height_m } : null,
+          // null when the station has no current correction message.
+          healthy: live && typeof station.healthy === 'boolean' ? station.healthy : null,
+          corrections,
+          excluded: live && station.healthy === true && Array.isArray(station.excluded) ? station.excluded.filter((name) => order.has(name)) : [],
+        }
+      })
+      .sort((left, right) => left.code - right.code)
+    slas = {
+      satellite: typeof set.satellite === 'string' ? set.satellite : '',
+      satellites,
+      systems: [...new Set(satellites.map((satellite) => satellite.id))]
+        .map((id) => ({ id, count: satellites.filter((satellite) => satellite.id === id).length })),
+      stations,
+      correcting: stations.filter((station) => station.corrections.length).length,
+      unhealthyStations: stations.filter((station) => station.healthy === false).map((station) => station.name || String(station.code)),
+      unhealthySatellites: satellites.filter((satellite) => satellite.unhealthy).map((satellite) => satellite.name),
+    }
+  }
+
+  const reports = (Array.isArray(l1s.reports) ? l1s.reports : [])
+    .filter((report) => report && isNumber(report.last_seen_s) && report.last_seen_s >= 0 && typeof report.data === 'string')
+    .map((report) => ({
+      key: report.data.slice(0, 51),
+      classification: Object.hasOwn(DC_REPORT_CLASSIFICATIONS, report.classification) ? report.classification : 'reserved',
+      tone: DC_REPORT_CLASSIFICATIONS[report.classification] || '',
+      category: DC_REPORT_CATEGORIES.includes(report.category) ? report.category : 'unused',
+      categoryCode: isNumber(report.category_code) ? report.category_code : null,
+      type: DC_REPORT_TYPES.includes(report.info_type) ? report.info_type : 'reserved',
+      issued: isNumber(report.issued) ? report.issued * 1000 : null,
+      age: report.last_seen_s + elapsed,
+      relays: Array.isArray(report.relays) ? report.relays.filter((name) => typeof name === 'string') : [],
+    }))
+  // The reports are passed on under terms that must be shown with them. A feed
+  // without both texts is one whose reports this page must not show.
+  const paragraphs = (value) => (Array.isArray(value) && value.length && value.every((text) => typeof text === 'string' && text) ? value : null)
+  const disclaimer = paragraphs(l1s.report_terms?.disclaimer_of_liability)
+  const additional = paragraphs(l1s.report_terms?.additional_terms_of_use)
+  const terms = disclaimer && additional
+    ? { source: typeof l1s.report_terms.source === 'string' ? l1s.report_terms.source : '', disclaimer, additional }
+    : null
+  if (!terms) reports.length = 0
+  return {
+    status,
+    tone: status === 'relaying' ? 'ok' : 'warning',
+    messageAge,
+    relays,
+    slas,
+    reports,
+    terms,
+    // Reports a satellite sent in the last five minutes are being relayed now.
+    relayed: reports.filter((report) => report.age <= 300).length,
   }
 }

@@ -3,7 +3,6 @@ package frame
 import (
 	"encoding/binary"
 	"errors"
-	"math"
 
 	"github.com/ptudor/gnss"
 	"github.com/ptudor/gnss/clock"
@@ -44,7 +43,7 @@ const (
 // ErrBadCRC is returned when a frame fails its CRC-24Q check.
 var ErrBadCRC = errors.New("frame: CRC-24Q check failed")
 
-var errBadSatType = errors.New("frame: B-CNAV2 reserved satellite type")
+var errBadSatType = errors.New("frame: B-CNAV reserved satellite type")
 
 // errPairSOW is returned when message types 10 and 11 are not broadcast-adjacent
 // (the ICD requires them broadcast continuously together; stitching a stale pair
@@ -127,9 +126,8 @@ func DecodeBeiDouBCNAV2(words []uint32) (*BeiDouBCNAV2, error) {
 	if !CheckCRC24Q(buf) {
 		return nil, ErrBadCRC
 	}
-	r := NewBitReaderN(buf, 288)
-	u := func(p, n int) uint64 { v, _ := r.Bits(p, n); return v }
-	s := func(p, n int) int64 { v, _ := r.Signed(p, n); return v }
+	blocks := bcnavBlocks{NewBitReaderN(buf, 288)}
+	u := blocks.u
 
 	m := &BeiDouBCNAV2{
 		PRN:     int(u(0, 6)),
@@ -150,74 +148,31 @@ func DecodeBeiDouBCNAV2(words []uint32) (*BeiDouBCNAV2, error) {
 		return p + 7 + 3 // skip the B1C DIF/SIF/AIF triplet
 	}
 
-	semi := physconst.Pi
+	var err error
 	switch m.MesType {
 	case 10: // Fig 6-3: WN(13) flags IODE(8) Ephemeris I (203)
 		m.WN = int(u(30, 13))
 		flags(43)
 		m.IODE = int(u(53, 8))
-		m.SatType = int(u(72, 2))
-		if m.SatType == 0 {
-			return nil, errBadSatType
+		if m.SatType, err = blocks.ephemerisI(61, &m.eph); err != nil {
+			return nil, err // a reserved satellite type, or toe past the week
 		}
-		aref := bcnavArefMEO
-		if m.SatType != 3 {
-			aref = bcnavArefIGSO
-		}
-		m.eph.Toe = float64(u(61, 11)) * bcnavT0
-		if m.eph.Toe >= weekSeconds {
-			return nil, errBadEpoch // BDS-SIS-B2a-1.0 Table 6-5: toe ≤ 604 500
-		}
-		m.eph.SqrtA = math.Sqrt(aref + float64(s(74, 26))*p2m9)
-		m.eph.ADot = float64(s(100, 25)) * p2m21 // Ȧ, m/s
-		m.eph.DeltaN = float64(s(125, 17)) * p2m44 * semi
-		m.eph.DeltaNDot = float64(s(142, 23)) * p2m57 * semi // Δṅ₀, rad/s²
-		m.eph.M0 = float64(s(165, 33)) * p2m32 * semi
-		m.eph.Ecc = float64(u(198, 33)) * p2m34
-		m.eph.Omega = float64(s(231, 33)) * p2m32 * semi
 	case 11: // Fig 6-4: HS(2) flags Ephemeris II (222)
 		m.HS = int(u(30, 2))
 		flags(32)
-		m.eph.Omega0 = float64(s(42, 33)) * p2m32 * semi
-		m.eph.I0 = float64(s(75, 33)) * p2m32 * semi
-		m.eph.OmegaDot = float64(s(108, 19)) * p2m44 * semi
-		m.eph.IDot = float64(s(127, 15)) * p2m44 * semi
-		m.eph.Cis = float64(s(142, 16)) * p2m30
-		m.eph.Cic = float64(s(158, 16)) * p2m30
-		m.eph.Crs = float64(s(174, 24)) * p2m8
-		m.eph.Crc = float64(s(198, 24)) * p2m8
-		m.eph.Cus = float64(s(222, 21)) * p2m30
-		m.eph.Cuc = float64(s(243, 21)) * p2m30
+		blocks.ephemerisII(42, &m.eph)
 		m.hasEph2 = true
 	case 30: // Fig 6-5: HS(2) flags clock(69) IODC(10) TGD/ISC BDGIM(74) TGD_B1Cp
 		m.HS = int(u(30, 2))
 		flags(32)
-		m.clk = clock.Model{
-			ID:  gnss.BeiDou,
-			Toc: float64(u(42, 11)) * bcnavT0,
-			Af0: float64(s(53, 25)) * p2m34,
-			Af1: float64(s(78, 22)) * p2m50,
-			Af2: float64(s(100, 11)) * p2m66,
-		}
-		if m.clk.Toc >= weekSeconds {
-			return nil, errBadEpoch // BDS-SIS-B2a-1.0 Table 6-9: toc ≤ 604 500
+		if m.clk, err = blocks.clock(42); err != nil {
+			return nil, err // BDS-SIS-B2a-1.0 Table 6-9: toc ≤ 604 500
 		}
 		m.IODC = int(u(111, 10))
-		m.TGDB2ap = float64(s(121, 12)) * p2m34
-		m.ISCB2ad = float64(s(133, 12)) * p2m34
-		// BDGIM α1..α9 (Table 7-10): α1 10 bits unsigned; α2 8 signed; α3, α4
-		// 8 unsigned; α5 8 unsigned with the −2⁻³ scale; α6..α9 8 signed. All
-		// in TECu at 2⁻³ resolution.
-		const p2m3 = 1.0 / 8.0
-		m.BDGIM[0] = float64(u(145, 10)) * p2m3
-		m.BDGIM[1] = float64(s(155, 8)) * p2m3
-		m.BDGIM[2] = float64(u(163, 8)) * p2m3
-		m.BDGIM[3] = float64(u(171, 8)) * p2m3
-		m.BDGIM[4] = float64(u(179, 8)) * -p2m3
-		for i := 0; i < 4; i++ {
-			m.BDGIM[5+i] = float64(s(187+8*i, 8)) * p2m3
-		}
-		m.TGDB1Cp = float64(s(219, 12)) * p2m34
+		m.TGDB2ap = float64(blocks.s(121, 12)) * p2m34
+		m.ISCB2ad = float64(blocks.s(133, 12)) * p2m34
+		m.BDGIM = blocks.bdgim(145) // α1..α9, Table 7-10
+		m.TGDB1Cp = float64(blocks.s(219, 12)) * p2m34
 		m.hasClk = true
 	case 34: // Fig 6-9: HS(2) flags SISAI_oc(22) clock(69) IODC(10) BDT-UTC(97)
 		m.HS = int(u(30, 2))
@@ -229,15 +184,8 @@ func DecodeBeiDouBCNAV2(words []uint32) (*BeiDouBCNAV2, error) {
 		m.SISAIocb = int(u(53, 5))
 		m.SISAIoc1 = int(u(58, 3))
 		m.SISAIoc2 = int(u(61, 3))
-		m.clk = clock.Model{
-			ID:  gnss.BeiDou,
-			Toc: float64(u(64, 11)) * bcnavT0,
-			Af0: float64(s(75, 25)) * p2m34,
-			Af1: float64(s(100, 22)) * p2m50,
-			Af2: float64(s(122, 11)) * p2m66,
-		}
-		if m.clk.Toc >= weekSeconds {
-			return nil, errBadEpoch // BDS-SIS-B2a-1.0 Table 6-9: toc ≤ 604 500
+		if m.clk, err = blocks.clock(64); err != nil {
+			return nil, err // BDS-SIS-B2a-1.0 Table 6-9: toc ≤ 604 500
 		}
 		m.IODC = int(u(133, 10))
 		// the BDT-UTC time offset block at bits 143–239 (Figure 6-9
@@ -247,17 +195,7 @@ func DecodeBeiDouBCNAV2(words []uint32) (*BeiDouBCNAV2, error) {
 		// week) DN(3, 0–6 day) ΔtLSF(8, 1 s); the starred fields are two's
 		// complement). ΔtLS/ΔtLSF are the BDT-UTC leap counts ("current or
 		// past" / "current or future", Table 7-20) — BDT itself is leap-free.
-		m.UTC = clock.UTCParams{
-			A0:    float64(s(143, 16)) * p2m35,
-			A1:    float64(s(159, 13)) * p2m51,
-			A2:    float64(s(172, 7)) * p2m68,
-			DtLS:  float64(s(179, 8)),
-			Tot:   float64(u(187, 16)) * 16,
-			WNot:  int(u(203, 13)),
-			WNLSF: int(u(216, 13)),
-			DN:    int(u(229, 3)),
-			DtLSF: float64(s(232, 8)),
-		}
+		m.UTC = blocks.utc(143)
 		m.hasClk = true
 	case 40: // Fig 6-10: HS(2) flags SISAI_oe(5) SISAI_oc(22) midi almanac(156)
 		m.HS = int(u(30, 2))
@@ -270,27 +208,8 @@ func DecodeBeiDouBCNAV2(words []uint32) (*BeiDouBCNAV2, error) {
 		m.SISAIoc1 = int(u(63, 3))
 		m.SISAIoc2 = int(u(66, 3))
 		// Midi almanac at 69–224 (Figure 6-20, Table 7-13).
-		alm := &BeiDouMidiAlmanac{
-			PRN:      int(u(69, 6)),
-			SatType:  int(u(75, 2)),
-			WN:       int(u(77, 13)),
-			Toa:      float64(u(90, 8)) * (1 << 12),
-			Ecc:      float64(u(98, 11)) / (1 << 16),
-			DeltaI:   float64(s(109, 11)) / (1 << 14) * semi,
-			SqrtA:    float64(u(120, 17)) / (1 << 4),
-			Omega0:   float64(s(137, 16)) / (1 << 15) * semi,
-			OmegaDot: float64(s(153, 11)) / float64(uint64(1)<<33) * semi,
-			Omega:    float64(s(164, 16)) / (1 << 15) * semi,
-			M0:       float64(s(180, 16)) / (1 << 15) * semi,
-			Af0:      float64(s(196, 11)) / (1 << 20),
-			Af1:      float64(s(207, 10)) / float64(uint64(1)<<37),
-			Health:   int(u(217, 8)),
-		}
-		if alm.Toa > 602112 {
-			return nil, errBadEpoch // Table 7-13: toa 0~602112 s
-		}
-		if alm.PRN != 0 {
-			m.Almanac = alm
+		if m.Almanac, err = blocks.midiAlmanac(69); err != nil {
+			return nil, err
 		}
 	}
 	return m, nil

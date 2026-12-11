@@ -80,7 +80,7 @@ test('the High Accuracy Service has its own section and never fails the page sta
   const section = await readFile(path.join(root, 'src/components/HighAccuracyService.vue'), 'utf8')
   // The section's feed is fetched with the others but an absent service is not a failed update.
   assert.match(app, /const FEED_KEYS = \['global', 'svs', 'observers'\]/)
-  assert.match(app, /const SECTION_FEED_KEYS = \[\.\.\.FEED_KEYS, 'has'\]/)
+  assert.match(app, /const SECTION_FEED_KEYS = \[\.\.\.FEED_KEYS, 'has', 'l1s'\]/)
   assert.match(app, /Promise\.allSettled\(SECTION_FEED_KEYS\.map\(fetchFeed\)\)/)
   assert.match(app, /<HighAccuracyService :data="feeds\.has\.data" :elapsed="elapsed\(feeds\.has\)"/)
   // Nothing is drawn until the collector has received the service.
@@ -98,7 +98,7 @@ test('the High Accuracy Service has its own section and never fails the page sta
 test('E6 rows are labelled by the service state the has feed reports', async () => {
   const app = await readFile(path.join(root, 'src/App.vue'), 'utf8')
   assert.match(app, /const hasRelays = computed\(\(\) => hasService\(feeds\.has\.data, elapsed\(feeds\.has\)\)\?\.relays \|\| \[\]\)/)
-  assert.match(app, /groupSatellites\(feeds\.svs\.data, hasRelays\.value\)/)
+  assert.match(app, /groupSatellites\(feeds\.svs\.data, hasRelays\.value, l1sRelays\.value\)/)
   assert.match(app, /id="has-signal-note"/)
   assert.match(app, /rawHealthText\(signal\)/)
   for (const localeName of SUPPORTED_LOCALES) {
@@ -107,5 +107,47 @@ test('E6 rows are labelled by the service state the has feed reports', async () 
     assert.equal(locale.health.has_dummy, 'Dummy pages')
     // The note says outright that the row is not a health statement.
     assert.match(locale.satellite.has_signal_note, /neither is a statement about the satellite’s health/)
+  }
+})
+
+test('QZSS L1S has its own section and never fails the page status', async () => {
+  const app = await readFile(path.join(root, 'src/App.vue'), 'utf8')
+  const section = await readFile(path.join(root, 'src/components/QzssL1s.vue'), 'utf8')
+  assert.match(app, /<QzssL1s :data="feeds\.l1s\.data" :elapsed="elapsed\(feeds\.l1s\)"/)
+  // Nothing is drawn until the collector has received an L1S message.
+  assert.match(section, /<section v-if="view" id="l1s"/)
+  assert.match(section, /l1sService\(props\.data, props\.elapsed\)/)
+  assert.doesNotMatch(section, /\s:style=/)
+  // The terms the reports are passed on under are shown in the section, from the feed.
+  assert.match(section, /<details v-if="view\.terms" class="has-details l1s-terms">/)
+  assert.match(section, /v-for="\(paragraph, index\) in view\.terms\.disclaimer"/)
+  assert.match(section, /v-for="\(paragraph, index\) in view\.terms\.additional"/)
+  // Every category, priority and type the model can name has its words.
+  const categories = ['earthquake_early_warning', 'hypocenter', 'seismic_intensity', 'nankai_trough_earthquake', 'tsunami',
+    'northwest_pacific_tsunami', 'volcano', 'ash_fall', 'weather', 'flood', 'typhoon', 'marine', 'unused']
+  for (const localeName of SUPPORTED_LOCALES) {
+    const locale = JSON.parse(await readFile(path.join(root, `src/i18n/locales/${localeName}.json`), 'utf8'))
+    assert.equal(locale.l1s.heading, 'QZSS L1S')
+    for (const category of categories) assert.equal(typeof locale.l1s[`category_${category}`], 'string', category)
+    for (const name of ['maximum_priority', 'priority', 'regular', 'training_test', 'reserved']) assert.equal(typeof locale.l1s[`classification_${name}`], 'string', name)
+    for (const name of ['issue', 'correction', 'cancellation', 'reserved']) assert.equal(typeof locale.l1s[`type_${name}`], 'string', name)
+    for (const name of ['relaying', 'test', 'silent']) assert.equal(typeof locale.l1s[`status_${name}`], 'string', name)
+    // The page relays reports; it does not decode their content or warn anyone.
+    assert.match(locale.l1s.feed_note, /their content is not decoded, and this page is not a warning service/)
+    assert.match(locale.l1s.feed_note, /applies nothing and does not assess accuracy/)
+    assert.match(locale.l1s.terms_summary, /Disclaimer of Liability and Additional Terms of Use/)
+  }
+})
+
+test('L1S rows are labelled by the state the l1s feed reports', async () => {
+  const app = await readFile(path.join(root, 'src/App.vue'), 'utf8')
+  assert.match(app, /const l1sRelays = computed\(\(\) => l1sService\(feeds\.l1s\.data, elapsed\(feeds\.l1s\)\)\?\.relays \|\| \[\]\)/)
+  assert.match(app, /id="l1s-signal-note"/)
+  assert.match(app, /satellite\.no_health_on_l1s/)
+  for (const localeName of SUPPORTED_LOCALES) {
+    const locale = JSON.parse(await readFile(path.join(root, `src/i18n/locales/${localeName}.json`), 'utf8'))
+    assert.equal(locale.health.l1s_relaying, 'Relaying L1S')
+    assert.equal(locale.health.l1s_test, 'L1S in test')
+    assert.match(locale.satellite.l1s_signal_note, /Neither is a statement about the satellite’s health/)
   }
 })

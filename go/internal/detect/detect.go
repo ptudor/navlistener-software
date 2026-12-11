@@ -575,9 +575,10 @@ func (d *Detector) detectSV(name string, sv state.FeedSV, now time.Time, liveRec
 		})
 	}
 
-	// BeiDou B-CNAV2 per-signal integrity flags (regression fix, BDS-SIS-B2a-1.0
-	// Table 7-23): DIF/SIF/AIF are the constellation's own real-time
-	// per-signal integrity channel, broadcast in every message (~3 s) — a
+	// BeiDou B-CNAV2 and B-CNAV1 per-signal integrity flags (regression fix,
+	// BDS-SIS-B2a-1.0 and BDS-SIS-B1C-1.0 Table 7-23): DIF/SIF/AIF are the
+	// constellation's own real-time per-signal integrity channel, broadcast in
+	// every B2a message (~3 s) and every B1C subframe 3 (18 s) — a
 	// satellite actively flagging "my broadcast ephemeris exceeds its accuracy
 	// bound" (DIF) or "this signal is abnormal" (SIF) must surface even while
 	// HS still reads healthy. Each flag combination is its own debounced
@@ -597,7 +598,7 @@ func (d *Detector) detectSV(name string, sv state.FeedSV, now time.Time, liveRec
 		emit(name, "bds_integrity", flagState, func(old string) Event {
 			return Event{
 				Type: "bds_integrity_flag", OldValue: old, NewValue: flagState, Severity: sev,
-				Message: fmt.Sprintf("%s B2a integrity flags %s", sv.Name, flagState),
+				Message: fmt.Sprintf("%s %s integrity flags %s", sv.Name, bdsFlagSignal(sv.SigID), flagState),
 				Params: map[string]any{"sv": sv.Name, "dif": *sv.Dif, "sif": *sv.Sif,
 					"aif": *sv.Aif, "sismai": derefInt(sv.Sismai)},
 			}
@@ -876,6 +877,15 @@ func derefInt(p *int) any {
 		return nil
 	}
 	return *p
+}
+
+// bdsFlagSignal names the signal whose integrity flags a BeiDou row carries:
+// B1C for the B-CNAV1 row (sigId 6), B2a for the B-CNAV2 row.
+func bdsFlagSignal(sigID int) string {
+	if sigID == 6 {
+		return "B1C"
+	}
+	return "B2a"
 }
 
 // integrityFlagState renders a raised-flag combination as a stable state string

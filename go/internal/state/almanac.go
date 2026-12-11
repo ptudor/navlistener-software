@@ -69,6 +69,7 @@ const (
 	almanacSourceGPSLNAV      = "gps_lnav"
 	almanacSourceQZSSLNAV     = "qzss_lnav"
 	almanacSourceGalileoINAV  = "galileo_inav"
+	almanacSourceBeiDouBCNAV1 = "beidou_bcnav1"
 	almanacSourceBeiDouBCNAV2 = "beidou_bcnav2"
 	almanacSourceBeiDouD1     = "beidou_d1"
 	almanacSourceGLONASSFDMA  = "glonass_fdma"
@@ -159,9 +160,11 @@ func (s *Store) applyGalileoAlmanac(transmitter int, a frame.GalileoAlmanac, sta
 	})
 }
 
-// applyBeiDouAlmanac stores a B-CNAV2 midi almanac. Its 13-bit BDT week fixes
-// toa exactly (BDS-SIS-B2a-1.0 §7.9.2: toa counts from the start of WNa).
-func (s *Store) applyBeiDouAlmanac(transmitter int, a *frame.BeiDouMidiAlmanac, stamp time.Time) {
+// applyBeiDouAlmanac stores a midi almanac from the message family source:
+// B-CNAV2 type 40 or B-CNAV1 subframe 3 page 4, which carry the same block. Its
+// 13-bit BDT week fixes toa exactly (BDS-SIS-B2a-1.0 and BDS-SIS-B1C-1.0
+// §7.9.2: toa counts from the start of WNa).
+func (s *Store) applyBeiDouAlmanac(source string, transmitter int, a *frame.BeiDouMidiAlmanac, stamp time.Time) {
 	eph, err := a.Ephemeris()
 	if err != nil {
 		return
@@ -174,7 +177,7 @@ func (s *Store) applyBeiDouAlmanac(transmitter int, a *frame.BeiDouMidiAlmanac, 
 	s.storeAlmanacAt(eph, toa, stamp, true)
 	copy := *a
 	s.storeAlmanacRecord(almanacSourceRecord{
-		g: gnss.BeiDou, subject: a.PRN, transmitter: transmitter, source: almanacSourceBeiDouBCNAV2,
+		g: gnss.BeiDou, subject: a.PRN, transmitter: transmitter, source: source,
 		toa: toa, stamp: stamp, exact: true, weekRaw: a.WN, weekBits: 13, beidouMidi: &copy,
 	})
 }

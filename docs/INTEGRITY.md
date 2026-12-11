@@ -229,7 +229,7 @@ The baseline vocabulary and severities below are **verified against intsat's shi
 | `galileo_alert_page` | a structurally paired, CRC-valid Galileo I/NAV alert page enters or leaves the 60 s live window. The reserved payload is not interpreted and does not alter SIS health | 1 on observation; 0 on expiry |
 | `osnma_change` | Galileo E1-B OSNMA protocol-data observation changes among `distributing`, `not_distributing`, and `stale`; this is explicitly not an authentication result | 0 |
 | `sbas_health` | SBAS message-type-0 / health change (do-not-use is latched on MT0 recency — `sbasType0Hold` — not the last message, so a test-mode MT0/2 interleave reads do-not-use, as a DO-229 receiver would) | sev 0 (info), → sev 2 (critical) on do-not-use — these are event *severities*; the served SBAS `health_code` itself is only ever 1 (OK) or 3 (do-not-use), per the §OUTPUT 2.2 enum |
-| `qzss_health` | QZSS navigation health transition; L1S DC-report enrichment is planned | 1–2 |
+| `qzss_health` | QZSS navigation health transition. The L1S disaster and crisis reports raise no event: they are served in the `l1s` feed (`OUTPUT.md §1.7`) | 1–2 |
 | `navic_health` *(planned)* | NavIC SPS health transition; unavailable until the NavIC decoder lands | 1–2 |
 | `jamming_detected` | station AGC departure (or a Septentrio front end's gain cut of 4 dB) corroborated by CW, the receiver's jam flag, a simultaneous C/N₀ drop or a neighbouring station's own corroborated interference (`params.neighbours` names the nearest eight, `params.neighbour_count` the total), or a near-total AGC collapse (a gain cut of 10 dB), confirms jamming (`DEFENSE-PNT.md §2`, `§4`) | 1, → 2 on severe/full-lock-loss evidence; 0 on clear |
 | `spoofing_suspected` | ≥2 independent station physics domains are unassured together, or one with the receiver's own spoofing flag (`DEFENSE-PNT.md §3–4`); see §8 | 2; 0 on clear |
@@ -245,13 +245,13 @@ The baseline vocabulary and severities below are **verified against intsat's shi
 | `capability_impossible` | an observed signal lies outside the station's declared tudorgps capability set | 2 |
 | `ura_alert` | GPS/QZSS URA-alert flag transition : LNAV HOW bit 18 / CNAV bit 38 — the SV's own "use at own risk" declaration (IS-GPS-200N §20.3.3.2, a §6.4.6.3 marginal condition) | 1 on raise, 0 on clear |
 | `wn_mismatch` | broadcast week number (LNAV 10-bit / CNAV 13-bit, rollover-disambiguated) disagrees with the collector wall-clock week — the cheapest time-domain anomaly: upload error, SV clock fault, or a replayed/spoofed signal carrying a wrong week | 2 on mismatch, 0 on recovery |
-| `bds_integrity_flag` | a BeiDou B-CNAV2 SV's broadcast per-signal integrity flags (DIF/SIF/AIF, BDS-SIS-ICD-B2a Table 7-23) change state — the constellation's own real-time integrity channel, e.g. DIF=1 "the error of message parameters broadcasted in this signal exceeds the predictive accuracy". Warning on any raise (the ICD defers the flags' numeric thresholds), info on clear | 1 on raise, 0 on clear |
+| `bds_integrity_flag` | a BeiDou SV's broadcast per-signal integrity flags (DIF/SIF/AIF, Table 7-23 of BDS-SIS-ICD-B2a and -B1C) change state: the B2a signal's on its `C##@8` row from B-CNAV2, the B1C signal's on its `C##@6` row from B-CNAV1, each its own event naming its signal — the constellation's own real-time integrity channel, e.g. DIF=1 "the error of message parameters broadcasted in this signal exceeds the predictive accuracy". Warning on any raise (the ICD defers the flags' numeric thresholds), info on clear | 1 on raise, 0 on clear |
 | `xsig_divergence` | one physical SV's two independently-decoded signals (Galileo E1-B I/NAV `E##@0` vs E5a F/NAV `E##@3`) broadcast diverging ephemerides under one IODnav — a signal-selective fault or spoof; the cross-signal agreement evidence F/NAV was wired to provide. Subject is the physical SV name (`E14`, no `@sig`); Galileo-only (same-IODnav I/NAV and F/NAV carry the same CED per GAL-OS-SIS-ICD §5.1.9.2, so agreeing signals differ by exactly 0 m — GPS LNAV-vs-CNAV / BDS D1-vs-B-CNAV2 are independent curve fits needing their own tolerance analysis). Warning in v1: a single-collector observation corroborates rather than convicts | 1 on divergence, 0 on clear |
 | `leap_mismatch` | an SV's broadcast current leap-second count (BeiDou B-CNAV2 MT34's BDT-UTC ΔtLS today, via the fixed BDT = GPST − 14 s alignment) disagrees with the collector's configured GPS−UTC count (regression fix — the regression fix cross-check): a stale config after a real leap event, or a bogus broadcast. GNSS-side axes are unaffected; UTC-facing output is shifted by whole seconds | 1 on mismatch, 0 on recovery |
 
-The two `*_health` types cover QZSS and NavIC; the
-QZSS one is doubly interesting because QZSS L1S carries **DC Report** disaster/crisis messages
-(earthquake/tsunami), which are themselves a broadcast-integrity-relevant stream for Japan.
+The two `*_health` types cover QZSS and NavIC. QZSS L1S also carries **DC Report**
+disaster/crisis messages (earthquake/tsunami), a messages stream for Japan that the
+collector relays in the `l1s` feed and raises no event from.
 
 ---
 
