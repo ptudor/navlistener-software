@@ -28,8 +28,19 @@ bool spool_init(size_t cap)
     producer_gate = xSemaphoreCreateMutex();
     if (!producer_gate) { vSemaphoreDelete(mu); mu = 0; return false; }
 #if CONFIG_NVF_SPOOL_PSRAM
-    external = allocate(CONFIG_NVF_SPOOL_PSRAM_FRAMES, CONFIG_NVF_SPOOL_PSRAM_BYTES,
-                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // Keep room for TLS, replay batches and OTA. Retry smaller arenas on
+    // fragmented heaps before falling back to the small internal buffer.
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    const size_t mib = 1024 * 1024, frames = CONFIG_NVF_SPOOL_PSRAM_FRAMES;
+    const size_t free_bytes = heap_caps_get_free_size(caps);
+    for (size_t bytes = CONFIG_NVF_SPOOL_PSRAM_BYTES; ; bytes -= mib) {
+        if (free_bytes >= frames * sizeof(spool_slot_t) + bytes + mib &&
+            allocate(frames, bytes, caps)) {
+            external = true;
+            break;
+        }
+        if (bytes <= mib) break;
+    }
     if (!external) ESP_LOGW("spool", "PSRAM spool unavailable; using internal RAM budget");
 #endif
     if (!external && !allocate(cap, CONFIG_NVF_SPOOL_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) {
@@ -78,14 +89,15 @@ size_t spool_collect(uint64_t after, spool_frame_t *out, size_t max)
     size_t n = 0, bytes = 0;
     const uint32_t caps = MALLOC_CAP_8BIT | (external ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL);
     const spool_slot_t *slot;
-    while (out && n < max && (slot = spool_ring_after(&g, after, n))) {
+    uint64_t sequence;
+    while (out && n < max && (slot = spool_ring_after(&g, after, n, &sequence))) {
         if (n && bytes + slot->len > SPOOL_COLLECT_BYTES) break;
         // Keep transport copies on the same heap as the spool. On PSRAM
         // boards AES still needs internal DMA buffers while a batch is sent.
         uint8_t *copy = heap_caps_malloc(slot->len, caps);
         if (!copy) break;
         spool_ring_copy(&g, slot, copy);
-        out[n++] = (spool_frame_t){.seq = slot->seq, .len = slot->len, .data = copy};
+        out[n++] = (spool_frame_t){.seq = sequence, .len = slot->len, .data = copy};
         bytes += slot->len;
     }
     xSemaphoreGive(mu);
@@ -104,6 +116,14 @@ void spool_stats(uint64_t *last_seq, uint64_t *dropped, size_t *count)
     if (last_seq) *last_seq = g.seq;
     if (dropped) *dropped = g.dropped;
     if (count) *count = g.count;
+    xSemaphoreGive(mu);
+}
+void spool_budget(spool_budget_t *out)
+{
+    xSemaphoreTake(mu, portMAX_DELAY);
+    *out = (spool_budget_t){.capacity=g.byte_capacity, .frames=g.capacity,
+        .peak_bytes=g.peak_bytes, .peak_frames=g.peak_frames, .used=g.used,
+        .queued=g.count, .bytes_in=g.appended_bytes, .records_in=g.seq};
     xSemaphoreGive(mu);
 }
 void spool_memory_stats(size_t *used, size_t *capacity, bool *psram)

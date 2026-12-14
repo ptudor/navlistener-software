@@ -85,13 +85,17 @@ async function read(path, signal) {
   return response
 }
 
+const sessions = 'navlistener_push_observers_up'
+const networkMetric = 'navlistener_station_network_events_total'
 const eventMetric = 'navlistener_receiver_security_event_timestamp_seconds'
 
 // The receiver supplies a snapshot of up to 16 events on each poll. Keep
 // same-second transitions in separate slots and never count them as alerts.
 function reading(target, metric, value) {
   const { field, slot, detection, transition } = metric
-  if (metric.__name__ === eventMetric) {
+  if (metric.__name__ === sessions) {
+    target.connected = value
+  } else if (metric.__name__ === eventMetric) {
     if (!/^(?:[0-9]|1[0-5])$/.test(slot) || !detection || !transition) return
     const events = (target.events ??= [])
     events[Number(slot)] = { slot, detection, transition, time: value }
@@ -103,8 +107,13 @@ function reading(target, metric, value) {
 export function unpack(rows) {
   const stations = new Map()
   for (const { metric, value } of rows) {
-    const { station, field } = metric
-    if (!station || (!field && metric.__name__ !== eventMetric) || !Number.isFinite(Number(value[1])))
+    const station = metric.__name__ === sessions ? metric.observer : metric.station
+    const { field } = metric
+    if (
+      !station ||
+      (!field && ![sessions, eventMetric].includes(metric.__name__)) ||
+      !Number.isFinite(Number(value[1]))
+    )
       continue
     if (!stations.has(station)) stations.set(station, Object.create(null))
     reading(stations.get(station), metric, Number(value[1]))
@@ -146,7 +155,9 @@ export function securityLogs(current, bins) {
 }
 
 export async function current(signal) {
-  const args = new URLSearchParams({ query: 'navlistener_receiver_reading or ' + eventMetric })
+  const args = new URLSearchParams({
+    query: 'navlistener_receiver_reading or ' + eventMetric + ' or ' + sessions,
+  })
   const response = await read(proxy + 'query?' + args, signal)
   const { data } = await response.json()
   return unpack(data.result)
@@ -207,10 +218,18 @@ export async function history(station, minutes, signal, now) {
     filter +
     '} or navlistener_receiver_reading{' +
     filter +
-    ',field=~"fix|pps|satellites|accuracy_m|fix_time|pps_time|lamp_time|center_hz|mode|flagged_hz|last_auth_flag|siglog_time|siglog_count"} or ' +
+    ',field=~"fix|pps|satellites|accuracy_m|fix_time|pps_time|lamp_time|center_hz|mode|flagged_hz|last_auth_flag|siglog_time|siglog_count|network_time|network_uptime_s|route|socket|wifi_ap|wifi_channel|wifi_rssi|wifi_associated|ethernet_mbps|queue_peak|queue_records|buffer_time|buffer_fraction|queue_fraction|peak_fraction|reserve_s"} or ' +
     eventMetric +
     '{' +
     filter +
+    '} or ' +
+    networkMetric +
+    '{' +
+    filter +
+    '} or ' +
+    sessions +
+    '{observer=' +
+    JSON.stringify(station) +
     '}'
   const args = new URLSearchParams({ query, start, end, step })
   const response = await read(proxy + 'query_range?' + args, signal)
@@ -234,13 +253,19 @@ export function intervals(series, start, end, step) {
       const value = Number(raw),
         bin = bins[(at - start) / step]
       if (!Number.isFinite(value)) continue
-      if (metric.field || metric.__name__ === eventMetric) {
+      if (metric.field || [sessions, eventMetric].includes(metric.__name__)) {
         if (bin) reading(bin.readings, metric, value)
         continue
       }
       if (bin && at - lastTime === step) {
         if (value < previous) resets.add(bin)
-        else bin.counts[metric.measurement + '.' + metric.state] = value - previous
+        else {
+          const key =
+            metric.__name__ === networkMetric
+              ? 'network.' + metric.kind
+              : metric.measurement + '.' + metric.state
+          bin.counts[key] = value - previous
+        }
       }
       previous = value
       lastTime = at
@@ -272,6 +297,8 @@ export function classify(bin) {
     : null
   const warnings = sum(bin, 'interference', ['warning', 'critical', 'canceled', 'unmitigated'])
   return {
+    connection: r.connected == null ? null : r.connected > 0 ? 0 : 3,
+    buffer: bufferTone(r),
     lamp: !lamp ? null : c['lamp.flashing'] ? 3 : c['lamp.steady'] ? 2 : 0,
     rf:
       c['cause.critical'] || c['interference.critical']
@@ -327,4 +354,52 @@ export function incidents(bins) {
     }
   }
   return events.sort((a, b) => b.end - a.end || b.start - a.start)
+}
+
+export function bufferLoad(r) {
+  return r.queue_fraction != null && (r.buffer_time == null || r.network_time >= r.buffer_time)
+    ? r.queue_fraction
+    : (r.buffer_fraction ?? r.queue_fraction)
+}
+
+function bufferTone(r) {
+  const load = bufferLoad(r)
+  return load == null ? null : load >= 0.95 ? 3 : load >= 0.75 ? 2 : 0
+}
+
+export function fieldSummary(bins) {
+  const totals = Object.create(null)
+  for (const { counts } of bins) {
+    for (const [key, n] of Object.entries(counts)) totals[key] = (totals[key] || 0) + n
+  }
+  const seconds = sum({ counts: totals }, 'observed_second')
+  return {
+    totals,
+    seconds,
+    changes: sum({ counts: totals }, 'transition'),
+    affected: sum({ counts: totals }, 'observed_second', ['warning', 'unmitigated', 'critical']),
+  }
+}
+
+export function stationPath(r) {
+  const path = r.socket || r.route
+  const ap = r.wifi_ap == null ? '' : 'AP ' + r.wifi_ap
+  if (path === 1)
+    return [
+      'Wi-Fi',
+      ap,
+      r.wifi_channel == null ? '' : 'Ch ' + r.wifi_channel,
+      r.wifi_rssi == null ? '' : r.wifi_rssi + ' dBm',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  if (path === 2)
+    return [
+      'Ethernet',
+      r.ethernet_mbps && r.ethernet_mbps + ' Mb/s',
+      r.ethernet_full == null ? '' : r.ethernet_full ? 'full duplex' : 'half duplex',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  return { 3: 'Tunnel', 4: 'Other interface' }[path] || 'No path report'
 }

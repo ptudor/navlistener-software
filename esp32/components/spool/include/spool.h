@@ -60,6 +60,13 @@ uint64_t spool_acked(void);
 // spool_stats reads the counters (any pointer may be NULL).
 void spool_stats(uint64_t *last_seq, uint64_t *dropped, size_t *count);
 
+// Atomic since-boot limits and ingress counters, independent of replay.
+typedef struct {
+    uint32_t capacity, frames, peak_bytes, peak_frames, used, queued;
+    uint64_t bytes_in, records_in;
+} spool_budget_t;
+void spool_budget(spool_budget_t *out);
+
 void spool_memory_stats(size_t *used, size_t *capacity, bool *psram);
 
 #ifdef __cplusplus

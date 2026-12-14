@@ -18,6 +18,27 @@ int main(void)
         assert(r.seq==3 && r.dropped==0 && r.count==3);
         spool_ring_ack(&r,3);assert(spool_ring_try_append(&r,data,30)==4);
     }
+    _Static_assert(sizeof(spool_slot_t) == 8, "PSRAM metadata budget");
+    { // An outage at 21 records/s with 140-byte payloads.
+        const size_t frames=65536, capacity=6*1024*1024;
+        spool_slot_t *slots=calloc(frames,sizeof(*slots));
+        uint8_t *bytes=malloc(capacity), data[140]={0};
+        spool_ring_t ring;
+        assert(bytes && slots);
+        spool_ring_init(&ring,slots,frames,bytes,capacity);
+        for (unsigned i=0; i<21*60*32; i++) assert(spool_ring_append(&ring,data,140)==i+1);
+        assert(!ring.dropped && ring.peak_bytes==21*60*32*140);
+        assert(ring.appended_bytes==ring.peak_bytes && ring.peak_frames==ring.count);
+        spool_ring_ack(&ring,ring.seq);
+        assert(!ring.used && ring.peak_bytes && !ring.count);
+        ring.seq=UINT64_MAX-2;
+        assert(spool_ring_append(&ring,data,140)==UINT64_MAX-1);
+        assert(spool_ring_append(&ring,data,140)==UINT64_MAX);
+        uint64_t seq;
+        assert(spool_ring_after(&ring,UINT64_MAX-2,1,&seq) && seq==UINT64_MAX);
+        spool_ring_ack(&ring,UINT64_MAX);assert(!ring.count);
+        free(bytes);free(slots);
+    }
     for (unsigned frames = 1; frames < 20; frames += 3) {
         spool_slot_t slots[20]; uint8_t bytes[97]; spool_ring_t ring;
         record model[20]; size_t count = 0, used = 0; uint64_t seq = 0, dropped = 0, ack = 0;
@@ -44,13 +65,14 @@ int main(void)
             assert(ring.seq == seq && ring.dropped == dropped && ring.acked == ack);
             assert(ring.count == count && ring.used == used);
             for (size_t i = 0; i < count; i++) {
-                const spool_slot_t *s = spool_ring_after(&ring, 0, i); uint8_t out[300];
-                assert(s && s->seq == model[i].seq && s->len == model[i].len);
+                uint64_t actual;
+                const spool_slot_t *s = spool_ring_after(&ring, 0, i, &actual); uint8_t out[300];
+                assert(s && actual == model[i].seq && s->len == model[i].len);
                 spool_ring_copy(&ring, s, out); assert(!memcmp(out, model[i].data, s->len));
-                assert(spool_ring_after(&ring, s->seq - 1, 0) == s);
+                assert(spool_ring_after(&ring, actual - 1, 0, NULL) == s);
             }
-            assert(!spool_ring_after(&ring, seq, 0));
-            assert(!spool_ring_after(&ring, 0, count));
+            assert(!spool_ring_after(&ring, seq, 0, NULL));
+            assert(!spool_ring_after(&ring, 0, count, NULL));
         }
     }
     puts("spool ring: randomized byte/frame eviction, wrap, ACK and replay passed");

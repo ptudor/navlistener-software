@@ -181,3 +181,82 @@ func TestReceiverMeasurementReplacement(t *testing.T) {
 		t.Fatal("stale", n)
 	}
 }
+
+func TestObservedSecondsCoalesceAndExpire(t *testing.T) {
+	f := &ingest.RawFrame{Source: t.Name(), Recv: time.Now().Truncate(time.Second)}
+	get := func(state string) float64 {
+		return testutil.ToFloat64(receiverReports.WithLabelValues(f.Source, "observed_second", state))
+	}
+	oldCritical, oldClear := get("critical"), get("clear")
+	recordRFSecond(f, "clear")
+	recordRFSecond(f, "critical")
+	recordRFSecond(f, "warning")
+	f.Recv = f.Recv.Add(time.Second)
+	recordRFSecond(f, "clear")
+	flushRFSeconds(f.Recv.Add(time.Minute))
+	flushRFSeconds(f.Recv.Add(2 * time.Minute))
+	f.Recv = f.Recv.Add(-time.Second)
+	recordRFSecond(f, "critical")
+	if get("critical")-oldCritical != 1 || get("clear")-oldClear != 1 {
+		t.Fatal("duplicated or missing seconds")
+	}
+}
+
+func TestOperatorNetworkReadings(t *testing.T) {
+	r := &receiverReadings{groups: make(map[readingKey]readingGroup)}
+	start := time.Now().Truncate(time.Second)
+	ch, signal, ap := uint8(11), int8(-41), "00:00:00:00:00:01"
+	count := networkEvents.WithLabelValues(t.Name(), "tcp_failures")
+	before := testutil.ToFloat64(count)
+	report := func(offset int, session string, failures uint32, wifi bool) map[string]float64 {
+		t.Helper()
+		n := &ingest.BoardNetwork{DefaultInterface: "ethernet", Counters: map[string]uint32{"tcp_failures": failures, "unknown": 1},
+			Budget: &ingest.SpoolBudget{Capacity: 1000, Frames: 20, PeakBytes: 999, PeakFrames: 10, Used: 100, Queued: 5, BytesIn: 1000 + uint64(offset)*10, RecordsIn: 50 + uint64(offset)}}
+		if wifi {
+			n.DefaultInterface = "wifi"
+			n.WiFi = ingest.NetworkWiFi{Associated: true, Configured: true, RSSI: &signal, Channel: &ch, BSSID: &ap}
+		}
+		at := start.Add(time.Duration(offset) * time.Second)
+		r.observe(&ingest.RawFrame{Source: t.Name(), Session: session, Recv: at, Details: &ingest.ObserverDetails{UptimeMS: uint64(offset) * 1000, Network: n}}, false)
+		out := map[string]float64{}
+		for _, point := range r.snapshot(at) {
+			var m dto.Metric
+			if err := point.Write(&m); err != nil {
+				t.Fatal(err)
+			}
+			for _, label := range m.Label {
+				if label.GetValue() == ap {
+					t.Fatal("wire address exposed")
+				}
+				if label.GetName() == "field" {
+					out[label.GetValue()] = m.Gauge.GetValue()
+				}
+			}
+		}
+		return out
+	}
+	a := report(1, "a", 2, true)
+	if a["wifi_ap"] == 0 || a["wifi_channel"] != 11 || a["wifi_rssi"] != -41 || a["peak_fraction"] != 0.999 {
+		t.Fatal(a)
+	}
+	if _, ok := a["reserve_s"]; ok {
+		t.Fatal("no prior rate")
+	}
+	b := report(3701, "a", 14, false)
+	if b["reserve_s"] != 15 || b["ingress_bps"] != 10 || b["route"] != 2 || b["queue_fraction"] != 0.25 {
+		t.Fatal(b)
+	}
+	for _, key := range []string{"wifi_ap", "wifi_channel", "net_unknown"} {
+		if _, ok := b[key]; ok {
+			t.Fatal(key)
+		}
+	}
+	report(3700, "a", 90, true)
+	c := report(3702, "b", 20, true)
+	if _, ok := c["reserve_s"]; ok || testutil.ToFloat64(count)-before != 12 {
+		t.Fatal("reordered report or new boot broke baseline")
+	}
+	if len(r.snapshot(start.Add(2*time.Hour))) != 0 {
+		t.Fatal("stale diagnostic still present")
+	}
+}

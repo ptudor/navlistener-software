@@ -201,7 +201,7 @@ var (
 	// EventsTotal counts confirmed integrity events emitted, by type and severity.
 	EventsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "navlistener_events_total",
-		Help: "Confirmed integrity events emitted, by type and severity.",
+		Help: "Confirmed operator detector events by type and severity, excluding audience copies.",
 	}, []string{"type", "severity"})
 
 	// SpoofGatesWired / SpoofGateQuorumGauge publish the spoofing

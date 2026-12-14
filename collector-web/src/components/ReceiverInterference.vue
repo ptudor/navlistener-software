@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   authenticity,
   centerRows,
+  bufferLoad,
+  fieldSummary,
+  stationPath,
   classify,
   current,
   dailyFlags,
@@ -68,12 +71,41 @@ const paths = computed(() => {
   }
   return rows
 })
+const counters = [
+  ['connect_attempts', 'Attempts'],
+  ['collector_connections', 'Connections'],
+  ['wifi_disconnects', 'Wi-Fi disconnects'],
+  ['ethernet_link_downs', 'Ethernet link losses'],
+  ['ip_losses', 'IP losses'],
+  ['dns_failures', 'DNS'],
+  ['tcp_failures', 'TCP'],
+  ['tls_failures', 'TLS'],
+  ['handshake_failures', 'Handshake'],
+  ['read_failures', 'Read'],
+  ['write_failures', 'Write'],
+  ['ack_stalls', 'ACK stalls'],
+  ['drops', 'Dropped records'],
+]
+const field = computed(() => fieldSummary(bins.value))
+const coverage = computed(() => field.value.seconds > 0)
+const seconds = (n) => {
+  if (!Number.isFinite(n)) return '—'
+  if (n >= 86400) return Math.floor(n / 86400) + 'd ' + Math.floor((n / 3600) % 24) + 'h'
+  if (n >= 3600) return Math.floor(n / 3600) + 'h ' + Math.floor((n / 60) % 60) + 'm'
+  if (n >= 60) return Math.floor(n / 60) + 'm ' + Math.floor(n % 60) + 's'
+  return Math.floor(n) + 's'
+}
+const sessionText = (r) =>
+  r.connected == null ? 'Session unknown' : r.connected > 0 ? 'Connected' : 'Disconnected'
+const loadText = (r) => format(bufferLoad(r) * 100, '%', 1)
 const rows = [
   ['rf', 'Interference'],
   ['auth', 'Authenticity'],
   ['lamp', 'ATTENTION'],
   ['fix', 'GNSS fix'],
   ['pps', 'PPS'],
+  ['connection', 'Session'],
+  ['buffer', 'Buffer'],
 ]
 const steps = computed(() => bins.value.map(classify))
 const focus = computed(() => bins.value[cursor.value ?? bins.value.length - 1])
@@ -260,7 +292,7 @@ const traces = computed(() => {
   <section class="rf">
     <div class="rf-top"><a href="#observers">← Receivers</a><span>PRIVATE · OPERATOR VIEW</span></div>
     <div class="rf-head">
-      <h1>Interference</h1>
+      <h1>Receiver diagnostics</h1>
       <div class="rf-links">
         <a
           :href="dashboard + (selected ? '?var-station=' + encodeURIComponent(selected) : '')"
@@ -297,7 +329,9 @@ const traces = computed(() => {
           :aria-pressed="selected === id"
           @click="switchStation(id)"
         >
-          <span>{{ title(id) }}</span
+          <span>{{ title(id) }}</span>
+          <small :class="{ danger: r.connected === 0 }">{{ sessionText(r) }}</small>
+          <small v-if="r.network_time">{{ stationPath(r) }}</small
           ><small :class="mode(r)">● {{ lampText(r) }}{{ r.panel === 0 ? ' · virtual' : '' }}</small
           ><small v-if="authenticity(r, clock).flagged" class="danger">Authenticity warning now</small>
           <small v-else-if="day.has(id)" class="warn">Authenticity · last 24 h</small>
@@ -367,7 +401,7 @@ const traces = computed(() => {
       </div>
       <div class="rf-box">
         <div class="rf-head">
-          <h2>Signal history</h2>
+          <h2>Signal and connection history</h2>
           <div class="rf-window">
             <button
               v-for="[n, t] in [
@@ -384,10 +418,41 @@ const traces = computed(() => {
             </button>
           </div>
         </div>
+        <div class="rf-observed" v-if="coverage">
+          <div>
+            <small>Warning or worse</small><strong>{{ seconds(field.affected) }}</strong>
+            <span
+              >{{ format((100 * field.affected) / field.seconds, '%', 1) }} of
+              {{ seconds(field.seconds) }} sampled</span
+            >
+          </div>
+          <div
+            v-for="[key, label] in [
+              ['canceled', 'Canceled only'],
+              ['warning', 'Warning'],
+              ['unmitigated', 'Unmitigated'],
+              ['critical', 'Critical'],
+            ]"
+            :key="key"
+          >
+            <small>{{ label }}</small
+            ><strong>{{ seconds(field.totals['observed_second.' + key]) }}</strong>
+          </div>
+          <div>
+            <small>State changes</small><strong>{{ field.changes ?? '—' }}</strong
+            ><span>Includes recovery</span>
+          </div>
+        </div>
+        <p v-if="coverage">
+          One highest indication per sampled UTC second. Gaps and unsampled seconds are excluded.
+        </p>
         <p>
           {{
             summary.reports
-              ? summary.warnings + ' of ' + summary.reports + ' RF reports flagged'
+              ? summary.warnings +
+                ' of ' +
+                summary.reports +
+                ' RF reports with an indication, including cancellation'
               : 'No comparable RF reports'
           }}
           · {{ summary.matches }} matched lamp samples · {{ binSeconds }} s intervals
@@ -425,16 +490,104 @@ const traces = computed(() => {
         />
         <div class="rf-key">
           <span class="ok">● No indication / present</span><span class="blue">● Canceled</span
-          ><span class="warn">● Warning / missing pulse or fix</span
-          ><span class="danger">● Critical / authenticity / flashing</span
+          ><span class="warn">● Warning / missing pulse or fix / buffer ≥75%</span
+          ><span class="danger">● Critical / authenticity / flashing / disconnected / buffer ≥95%</span
           ><span>Gray · no data or absent band</span>
         </div>
         <p v-if="focus" class="rf-detail">
           {{ utcTime(focus.at) }} UTC · {{ classify(focus).warnings ?? '—' }} flagged RF reports ·
           {{ flags(focus) || (classify(focus).signal ?? '—') + ' authenticity flags' }} ·
-          {{ focus.readings.satellites ?? '—' }} satellites · {{ format(focus.readings.accuracy_m, ' m', 2) }}
+          {{ focus.readings.satellites ?? '—' }} satellites ·
+          {{ format(focus.readings.accuracy_m, ' m', 2) }} <br />{{ sessionText(focus.readings) }} ·
+          {{ stationPath(focus.readings) }} · Buffer {{ loadText(focus.readings) }}
         </p>
       </div>
+      <section class="rf-box" aria-labelledby="field-title">
+        <div class="rf-head">
+          <h2 id="field-title">Network and outage buffer</h2>
+          <b :class="active.connected == null ? 'muted' : active.connected ? 'ok' : 'danger'">{{
+            sessionText(active)
+          }}</b>
+        </div>
+        <p v-if="!active.network_time && !active.buffer_time">
+          No recent board diagnostics. Inspect earlier reports on the timeline.
+        </p>
+        <template v-else>
+          <div class="rf-observed">
+            <div v-if="active.network_time">
+              <small>Last reported path</small><strong>{{ stationPath(active) }}</strong>
+              <span
+                >{{ utcTime(active.network_time) }} UTC · uptime {{ seconds(active.network_uptime_s) }}</span
+              >
+              <span v-if="active.wifi_associated != null"
+                >Wi-Fi {{ active.wifi_associated ? 'associated' : 'disconnected' }} ·
+                {{ active.wifi_ip ? 'IP assigned' : 'no IP' }}</span
+              >
+              <span v-if="active.wifi_reason != null">Last disconnect code {{ active.wifi_reason }}</span>
+              <span v-if="active.via_tunnel">Collector reached via tunnel</span>
+            </div>
+            <div v-if="active.network_time">
+              <small>Last connection duration</small><strong>{{ format(active.connect_ms, ' ms') }}</strong>
+              <span>Longest ACK gap {{ format(active.max_ack_gap_ms / 1000, ' s', 1) }}</span>
+              <span>Queue peak {{ active.queue_peak }} records</span>
+              <span v-if="active.peak_fraction != null"
+                >Peak load {{ format(active.peak_fraction * 100, '%', 1) }}</span
+              >
+            </div>
+            <div v-if="active.buffer_time">
+              <small>Last buffer sample · {{ utcTime(active.buffer_time) }} UTC</small>
+              <strong
+                >{{ format(active.buffer_fraction * 100, '%', 1) }} of
+                {{ format(active.buffer_capacity / 1048576, ' MiB', 2) }}</strong
+              >
+              <meter
+                min="0"
+                max="1"
+                low=".75"
+                high=".95"
+                optimum="0"
+                :value="active.buffer_fraction"
+                aria-label="Buffer bytes used"
+              ></meter>
+              <span
+                >{{ active.buffer_records }} queued ·
+                {{ active.buffer_psram ? 'PSRAM' : 'internal RAM' }}</span
+              >
+              <span :class="{ danger: active.buffer_drops }"
+                >{{ active.buffer_drops }} records dropped since boot</span
+              >
+            </div>
+            <div v-if="active.reserve_s != null">
+              <small>Estimated outage reserve</small><strong>{{ seconds(active.reserve_s) }}</strong>
+              <span>{{ format(active.ingress_bps, ' B/s') }} at last check-in</span>
+              <span>Limited by bytes or record slots</span>
+            </div>
+          </div>
+          <div v-if="active.network_time" class="rf-counters">
+            <div v-for="[key, label] in counters" :key="key">
+              <span>{{ label }}</span>
+              <b
+                :class="{
+                  warn:
+                    field.totals['network.' + key] &&
+                    !['collector_connections', 'connect_attempts'].includes(key),
+                }"
+              >
+                {{ field.totals['network.' + key] ?? '—' }} <small>/ {{ active['net_' + key] ?? '—' }}</small>
+              </b>
+            </div>
+          </div>
+          <p>
+            Counts show changes received in this window / total since board boot. During outages the board
+            keeps counting. Changes appear after it reconnects. The session row comes directly from the
+            collector.
+          </p>
+          <p>
+            AP codes identify a shared Wi-Fi radio. Network and buffer samples normally arrive at least every
+            five minutes. A dash means no comparable data.
+          </p>
+        </template>
+      </section>
       <section class="rf-box rf-log" aria-labelledby="rf-log-title">
         <div class="rf-head">
           <h2 id="rf-log-title">Receiver security history</h2>
@@ -697,6 +850,40 @@ const traces = computed(() => {
 .rf-alert {
   border-color: var(--error);
   margin: 12px 0;
+}
+.rf-observed,
+.rf-counters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.rf-observed > div,
+.rf-counters > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.rf-observed strong,
+.rf-counters b {
+  font-size: 16px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.rf-counters > div {
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 8px 0;
+}
+.rf-observed meter {
+  width: 100%;
 }
 .rf-chart {
   display: grid;

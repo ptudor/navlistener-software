@@ -493,3 +493,19 @@ func TestEventPipelineDropsPendingEventAcrossPolicyEpoch(t *testing.T) {
 		t.Fatalf("revoked event reached writer/publisher: writes=%d events=%d", w.n, len(p.events))
 	}
 }
+
+func TestConfirmationsCountOnlyOperatorView(t *testing.T) {
+	w := &scriptedEventWriter{}
+	e := detect.Event{Time: time.Now(), Type: "receiver_interference", SV: t.Name(), NewValue: "unmitigated", Severity: 2}
+	count := metrics.EventsTotal.WithLabelValues(e.Type, "2")
+	edges := receiverReports.WithLabelValues(e.SV, "transition", e.NewValue)
+	before, oldEdges := testutil.ToFloat64(count), testutil.ToFloat64(edges)
+	for _, view := range []string{"operator:fleet", "organization:first", "collection:one", "collection:two", "public"} {
+		if pe := prepareAudienceEvent(view, e, w, slog.Default()); pe == nil || pe.row.SV != e.SV {
+			t.Fatalf("lost durable event for %s", view)
+		}
+	}
+	if testutil.ToFloat64(count)-before != 1 || testutil.ToFloat64(edges)-oldEdges != 1 {
+		t.Fatal("audience copies changed fleet totals")
+	}
+}

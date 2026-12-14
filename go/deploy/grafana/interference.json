@@ -1,7 +1,7 @@
 {
   "uid": "navlisten-interference",
   "title": "Receiver interference",
-  "description": "Choose a station to compare receiver reports, authenticity warnings and panel indications. Missing reports leave gaps.",
+  "description": "Compare observed RF seconds, detector changes, session state, network failures and outage buffers by receiver. Blank intervals indicate missing telemetry.",
   "schemaVersion": 39,
   "timezone": "utc",
   "refresh": "15s",
@@ -125,13 +125,124 @@
       }
     },
     {
+      "id": 13,
+      "title": "RF severity · sampled seconds in the last hour",
+      "description": "Each observed UTC second contributes once, at the highest reported severity. Clear seconds indicate coverage. Missing seconds are excluded. Prometheus estimates the interval boundaries.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"observed_second\"}[1h])",
+          "legendFormat": "{{station}} · {{state}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "s",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "title": "RF state changes in the last hour",
+      "description": "Counts entries into each state, including returns to clear or canceled. One operator detector per station. Compare with sampled seconds to distinguish brief transitions from sustained indications.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"transition\"}[1h])",
+          "legendFormat": "{{station}} → {{state}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 3,
       "title": "ATTENTION · displayed reports",
       "description": "Fraction of timing reports commanding a steady or flashing indication, including holds.",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 9,
+        "y": 18,
         "w": 12,
         "h": 9
       },
@@ -186,7 +297,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 12,
-        "y": 9,
+        "y": 18,
         "w": 12,
         "h": 9
       },
@@ -241,7 +352,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 18,
+        "y": 27,
         "w": 12,
         "h": 9
       },
@@ -296,7 +407,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 12,
-        "y": 18,
+        "y": 27,
         "w": 12,
         "h": 9
       },
@@ -351,7 +462,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 36,
         "w": 12,
         "h": 9
       },
@@ -405,7 +516,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 12,
-        "y": 27,
+        "y": 36,
         "w": 12,
         "h": 9
       },
@@ -459,7 +570,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 45,
         "w": 12,
         "h": 9
       },
@@ -513,7 +624,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 12,
-        "y": 36,
+        "y": 45,
         "w": 12,
         "h": 9
       },
@@ -567,7 +678,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 45,
+        "y": 54,
         "w": 8,
         "h": 9
       },
@@ -620,7 +731,7 @@
       "type": "table",
       "gridPos": {
         "x": 8,
-        "y": 45,
+        "y": 54,
         "w": 16,
         "h": 9
       },
@@ -716,6 +827,572 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "id": 15,
+      "title": "Collector session and board link",
+      "description": "The collector reports connected sessions immediately. Board association and link are the last check-in, which can precede a disconnect.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_push_observers_up{observer=~\"$station\"}",
+          "legendFormat": "{{observer}} · session",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"wifi_associated|ethernet_link\"}",
+          "legendFormat": "{{station}} · {{field}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 16,
+      "title": "Wi-Fi signal",
+      "description": "Last reported signal at the board. Strong signal does not guarantee a usable path.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 63,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"wifi_rssi\"}",
+          "legendFormat": "{{station}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dBm",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "title": "Wi-Fi access point code",
+      "description": "Compare this numeric fingerprint across stations to find shared access points. Codes can collide. No raw BSSID or SSID is exported.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 72,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"wifi_ap\"}",
+          "legendFormat": "{{station}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 18,
+      "title": "Wi-Fi channel and Ethernet speed",
+      "description": "Channel numbers apply to the associated radio. Ethernet speed is in Mb/s. A station can have both interfaces active.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 72,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"wifi_channel|ethernet_mbps\"}",
+          "legendFormat": "{{station}} · {{field}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 19,
+      "title": "Reconnects and failures · last hour",
+      "description": "Changes observed between reports from the same boot. Events during an outage arrive after reconnection. The first report after a restart sets the baseline.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 81,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(navlistener_station_network_events_total{station=~\"$station\",kind=~\"connect_attempts|collector_connections|collector_disconnects|.*failures|ack_stalls|wifi_disconnects|ethernet_link_downs|ip_losses\"}[1h])",
+          "legendFormat": "{{station}} · {{kind}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 20,
+      "title": "Outage buffer · current and peak load",
+      "description": "Byte usage is reported independently. Newer boards also report the higher of byte or slot use and the peak since boot. The board cannot send live readings while disconnected.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 81,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"buffer_fraction|queue_fraction|peak_fraction\"}",
+          "legendFormat": "{{station}} · {{field}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "percentunit",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "max": 1
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 21,
+      "title": "Dropped records since boot",
+      "description": "Includes all record types. Recovery can reveal earlier losses. Drops are distinct from seconds of missing position data.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 90,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"buffer_drops\"}",
+          "legendFormat": "{{station}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 22,
+      "title": "Estimated outage reserve",
+      "description": "Time remaining if uploads stop, using the measured input rate between consecutive same-boot check-ins. Limited by the first of bytes and slots to fill. Requires buffer budget telemetry.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 90,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"reserve_s\"}",
+          "legendFormat": "{{station}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "s",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 23,
+      "title": "Buffer · records and high water",
+      "description": "Peak queued records since boot and most recent queue depth.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 99,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"queue_records|queue_peak\"}",
+          "legendFormat": "{{station}} · {{field}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 24,
+      "title": "Connection and longest acknowledgement gap",
+      "description": "Most recent connection duration and longest gap in acknowledgement progress since boot. Acknowledgements can include storage delay.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 99,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"connect_ms|max_ack_gap_ms\"}",
+          "legendFormat": "{{station}} · {{field}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "ms",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
       }
     }
   ],

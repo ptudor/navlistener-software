@@ -1119,12 +1119,14 @@ but no component mounts or writes that partition. Plan for these limits:
 
 - **Outage depth has both byte and record limits.** The internal-RAM fallback
   holds up to 1024 records in a 64 KiB payload arena, plus metadata. With PSRAM
-  available, the S3 uses a 4 MiB payload arena and up to 65536 records, plus 1 MiB
-  of metadata. Both arenas are explicitly allocated in PSRAM; failure falls back
-  to the internal budget and is logged. Reaching either limit drops and counts
-  the oldest unacked records. At 10 records/s and at most 64 bytes per record on
-  average, 65536 records is about 109 minutes; higher rates or larger telemetry
-  shorten this estimate. Watch the actual depth and drop counters.
+  available, the S3 requests a 6 MiB payload arena and 65536 records with 512 KiB
+  of metadata. The sequence of each slot follows from the contiguous retained
+  suffix. The allocator leaves at least 1 MiB of PSRAM free at allocation time
+  and tries smaller arenas in 1 MiB steps before falling back to internal RAM.
+  Either limit can evict the oldest unacknowledged record. For example, 21
+  records/s at 140 bytes each fills 6 MiB in about 36 minutes. Network reports
+  include the actual limits, peak usage and cumulative input volume. Buffer
+  reserve estimates depend on the traffic rate and continued power.
 - **Any reboot loses every unacked record**, however brief the outage — records live in
   volatile RAM, so `esp_restart()`, a brownout, a watchdog reset, or pulling USB all discard
   them. This is the part with no workaround: it is not a "long outage" failure mode.

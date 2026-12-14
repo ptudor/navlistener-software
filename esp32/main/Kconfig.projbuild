@@ -526,6 +526,6 @@ menu "navfeeder-esp"
         int "PSRAM spool payload budget (bytes)"
         depends on NVF_SPOOL_PSRAM
         range 65536 6291456
-        default 4194304
+        default 6291456
 
 endmenu

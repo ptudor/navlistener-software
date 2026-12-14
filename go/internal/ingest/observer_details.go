@@ -125,6 +125,7 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 	if d.EventUptimeMS > d.UptimeMS || d.EventFlags > 3 || d.EventStates > 15 || (d.EventCount == 0 && (d.EventFlags != 0 || d.EventStates != 0 || d.EventUptimeMS != 0)) {
 		return nil, ErrBadTelemetry
 	}
+	var budget *SpoolBudget
 	var seen [256]bool
 	known := 0
 	for off := 24; off < len(b); {
@@ -351,6 +352,10 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 			if d.RTCTemperature, err = decodeRTCTemperature(v); err != nil {
 				return nil, err
 			}
+		case 29:
+			// A budget augments a network snapshot and cannot stand alone.
+			budget = decodeBudget(v)
+			continue
 		case 28:
 			// A future or malformed lamp extension must not discard valid clock data.
 			if n != 20 || v[0] != 1 || v[1]&^3 != 0 || v[2] > 2 || v[3] > 3 {
@@ -368,6 +373,9 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 			continue // bounded unknown extensions are skipped, not interpreted
 		}
 		known++
+	}
+	if d.Network != nil {
+		d.Network.Budget = budget
 	}
 	if known == 0 {
 		return nil, ErrBadTelemetry

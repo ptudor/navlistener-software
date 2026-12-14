@@ -14,9 +14,10 @@ import (
 // Replace a complete group on every report so vanished bands disappear.
 type readingKey struct{ station, group string }
 type readingGroup struct {
-	at     time.Time
-	ttl    time.Duration
-	points []prometheus.Metric
+	at      time.Time
+	ttl     time.Duration
+	points  []prometheus.Metric
+	session string
 }
 type receiverReadings struct {
 	sync.Mutex
@@ -87,12 +88,44 @@ func (r *receiverReadings) observe(f *ingest.RawFrame, authenticityFlag bool) {
 		k := readingKey{f.Source, group}
 		r.Lock()
 		if at.After(r.groups[k].at) {
-			r.groups[k] = readingGroup{at, ttl, points}
+			r.groups[k] = readingGroup{at, ttl, points, f.Session}
 		}
 		r.Unlock()
 		points = nil
 	}
 	const recent = 20 * time.Second
+	// Independent five-minute check-ins. Expire after two missed reports.
+	const boardTTL = 11 * time.Minute
+	// A timing report from a fresh boot often arrives before either slow
+	// check-in. Retire both old groups immediately, even if still in TTL.
+	if f.Details != nil && f.Session != "" {
+		r.Lock()
+		for _, group := range []string{"network", "resources"} {
+			key := readingKey{f.Source, group}
+			if old, ok := r.groups[key]; ok && old.session != f.Session && at.After(old.at) {
+				delete(r.groups, key)
+			}
+		}
+		r.Unlock()
+	}
+	if d := f.Details; d != nil && d.Network != nil {
+		recordNetwork(f, put, flag, emit)
+		finish("network", boardTTL)
+	}
+	if d := f.Details; d != nil && d.Resources != nil {
+		b := d.Resources
+		put("buffer_time", at.Unix())
+		put("buffer_used", int64(b.Used))
+		put("buffer_capacity", int64(b.Capacity))
+		put("buffer_records", int64(b.Queued))
+		emit("buffer_drops", 0, float64(b.Dropped))
+		flag("buffer_psram", b.SpoolPSRAM)
+		put("psram_free", int64(b.PSRAMFree))
+		if b.Capacity > 0 {
+			emit("buffer_fraction", 0, float64(b.Used)/float64(b.Capacity))
+		}
+		finish("resources", boardTTL)
+	}
 	// Retain the actual observation time through several scrapes, even when
 	// the first report after startup was flagged and a clear follows at once.
 	if authenticityFlag {

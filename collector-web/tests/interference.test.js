@@ -3,6 +3,9 @@ import test from 'node:test'
 import {
   authenticity,
   centerRows,
+  fieldSummary,
+  stationPath,
+  bufferLoad,
   classify,
   current,
   dailyFlags,
@@ -47,7 +50,7 @@ test('security log preserves transitions, coalesces repeated polls and retains a
   const rows = series.map(({ metric, values }) => ({ metric, value: values[1] }))
   t.mock.method(globalThis, 'fetch', async (path) => {
     const q = new URL(path, 'https://example.invalid').searchParams.get('query')
-    assert.equal(q, 'navlistener_receiver_reading or ' + name)
+    assert.equal(q, 'navlistener_receiver_reading or ' + name + ' or navlistener_push_observers_up')
     return Response.json({ data: { result: rows } })
   })
   const live = (await current()).get('rx')
@@ -359,4 +362,73 @@ test('center lanes distinguish manual and canceled reports, preserving gaps', ()
 test('only an exact, escaped station label is queried', () => {
   const id = 'station".*} or {station=~".*'
   assert.equal(stationSelector(id), 'station=' + JSON.stringify(id))
+})
+
+test('field history distinguishes session loss from unknown, mitigated seconds and boot counters', () => {
+  const up = { __name__: 'navlistener_push_observers_up', observer: 'east' }
+  const net = { __name__: 'navlistener_station_network_events_total', station: 'east', kind: 'tcp_failures' }
+  const live = unpack([{ metric: up, value: [90, '0'] }])
+  assert.equal(live.get('east').connected, 0)
+  const bins = intervals(
+    [
+      {
+        metric: up,
+        values: [
+          [60, '0'],
+          [120, '1'],
+        ],
+      },
+      {
+        metric: net,
+        values: [
+          [0, '4'],
+          [60, '6'],
+          [120, '6'],
+        ],
+      },
+      counter('observed_second', 'canceled', [
+        [0, '1'],
+        [60, '53'],
+        [120, '53'],
+      ]),
+      counter('observed_second', 'unmitigated', [
+        [0, '0'],
+        [60, '8'],
+        [120, '8'],
+      ]),
+      counter('transition', 'canceled', [
+        [0, '1'],
+        [60, '5'],
+        [120, '5'],
+      ]),
+      counter('transition', 'unmitigated', [
+        [0, '1'],
+        [60, '5'],
+        [120, '5'],
+      ]),
+    ],
+    60,
+    180,
+    60,
+  )
+  assert.deepEqual(
+    bins.map((b) => classify(b).connection),
+    [3, 0, null],
+  )
+  const stats = fieldSummary(bins)
+  assert.equal(stats.affected, 8)
+  assert.equal(stats.seconds, 60)
+  assert.equal(stats.changes, 8)
+  assert.equal(stats.totals['network.tcp_failures'], 2)
+  assert.equal(fieldSummary([]).seconds, null)
+  assert.equal(
+    bufferLoad({ buffer_fraction: 0.1, queue_fraction: 0.4, buffer_time: 1, network_time: 2 }),
+    0.4,
+  )
+  assert.equal(bufferLoad({}), undefined)
+  assert.equal(stationPath({ route: 1, socket: 2, ethernet_mbps: 100 }), 'Ethernet · 100 Mb/s')
+  assert.equal(
+    stationPath({ route: 1, wifi_ap: 123, wifi_channel: 1, wifi_rssi: -46 }),
+    'Wi-Fi · AP 123 · Ch 1 · -46 dBm',
+  )
 })

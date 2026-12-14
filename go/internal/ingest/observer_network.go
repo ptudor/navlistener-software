@@ -8,7 +8,31 @@ import (
 
 // Network reports are passive, boot-scoped observations. ACK progress measures
 // collector durability as well as the path; it is deliberately not called RTT.
+type SpoolBudget struct {
+	Capacity   uint32 `json:"capacity_bytes"`
+	Frames     uint32 `json:"capacity_records"`
+	PeakBytes  uint32 `json:"peak_bytes"`
+	PeakFrames uint32 `json:"peak_records"`
+	Used       uint32 `json:"used_bytes"`
+	Queued     uint32 `json:"queued_records"`
+	BytesIn    uint64 `json:"appended_bytes"`
+	RecordsIn  uint64 `json:"appended_records"`
+}
+
+func decodeBudget(b []byte) *SpoolBudget {
+	if len(b) != 41 || b[0] != 1 {
+		return nil
+	}
+	u32, u64 := binary.BigEndian.Uint32, binary.BigEndian.Uint64
+	v := &SpoolBudget{Capacity: u32(b[1:]), Frames: u32(b[5:]), PeakBytes: u32(b[9:]), PeakFrames: u32(b[13:]), Used: u32(b[17:]), Queued: u32(b[21:]), BytesIn: u64(b[25:]), RecordsIn: u64(b[33:])}
+	if v.Capacity == 0 || v.Frames == 0 || v.Used > v.PeakBytes || v.PeakBytes > v.Capacity || v.Queued > v.PeakFrames || v.PeakFrames > v.Frames || uint64(v.PeakBytes) > v.BytesIn || uint64(v.PeakFrames) > v.RecordsIn {
+		return nil
+	}
+	return v
+}
+
 type BoardNetwork struct {
+	Budget            *SpoolBudget      `json:"spool_budget,omitempty"`
 	SampledMS         uint64            `json:"sampled_uptime_ms"`
 	DefaultInterface  string            `json:"default_interface"`
 	WiFi              NetworkWiFi       `json:"wifi"`

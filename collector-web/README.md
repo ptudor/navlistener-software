@@ -27,6 +27,22 @@ insufficient data. A warning can clear between refreshes and still appear
 in the last day of activity. Reviewing it only affects this browser and
 cannot dismiss a current warning.
 
+**Network and outage buffer** shows the collector session separately from
+the board's last path and queue samples. Compare AP codes across stations
+to spot a shared radio. The code is a truncated hash and can collide.
+Counts on the left cover changes received during the selected window.
+Counts on the right cover the current boot. Delayed increments appear at
+recovery. The first report after a restart establishes a new baseline.
+The reserve estimate divides free bytes and free record slots by their
+respective input rates, then uses the shorter time. A second check-in is
+required. A reboot loses the volatile buffer.
+
+**Signal and connection history** groups reports by UTC second, using the
+highest severity within each second. The warning duration excludes seconds
+with only successful cancellation. Gaps have no assumed state. For sparse
+receivers, the sampled duration covers only the seconds actually observed.
+State changes include recovery and follow detector debounce rules.
+
 **Receiver security history** shows the latest UBX-SEC-SIGLOG snapshot.
 Each row is one receiver event. The estimated UTC is the observation time
 minus the reported event age. An empty log confirms that the receiver

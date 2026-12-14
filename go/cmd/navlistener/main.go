@@ -1229,9 +1229,12 @@ func detectTick(live *state.Store, det *detect.Detector, writer *eventPipeline, 
 			log.Error("detect tick panicked; skipping", "panic", r)
 		}
 	}()
+	if strings.HasPrefix(writer.audience, string(identity.AudienceOperator)+":") {
+		flushRFSeconds(time.Now())
+	}
 	generation := writer.policyGeneration()
 	for _, e := range detectEvents(live, det, writer.audience, reference) {
-		if pe := prepareEvent(e, writer.historian, log); pe != nil {
+		if pe := prepareAudienceEvent(writer.audience, e, writer.historian, log); pe != nil {
 			pe.row.Audience = writer.audience
 			pe.row.RedactionClass = writer.redactionClass
 			pe.policyGeneration = generation
@@ -1430,7 +1433,7 @@ func scopedDetectLoop(ctx context.Context, registry *audience.Registry, historia
 					}(scoped)
 				}
 				for _, event := range events {
-					if pending := prepareEvent(event, scoped.writer.historian, log); pending != nil {
+					if pending := prepareAudienceEvent(key, event, scoped.writer.historian, log); pending != nil {
 						pending.row.Audience = key
 						pending.row.RedactionClass = "private"
 						pending.policyGeneration = policyGeneration
@@ -1728,7 +1731,18 @@ func emitEvent(ctx context.Context, e detect.Event, historian eventWriter, api e
 // prepareEvent performs the once-per-confirmation work before the event enters the FIFO.
 // Retries only see the returned immutable row/event pair and never touch EventsTotal.
 func prepareEvent(e detect.Event, historian eventWriter, log *slog.Logger) *pendingEvent {
-	metrics.EventsTotal.WithLabelValues(e.Type, fmt.Sprint(e.Severity)).Inc()
+	return prepareAudienceEvent("operator:local", e, historian, log)
+}
+
+// The operator detector sees the entire fleet. Other views have independent
+// policy, timing and durable cursors and must never multiply fleet metrics.
+func prepareAudienceEvent(key string, e detect.Event, historian eventWriter, log *slog.Logger) *pendingEvent {
+	if strings.HasPrefix(key, string(identity.AudienceOperator)+":") {
+		metrics.EventsTotal.WithLabelValues(e.Type, fmt.Sprint(e.Severity)).Inc()
+		if e.Type == "receiver_interference" {
+			receiverReports.WithLabelValues(e.SV, "transition", e.NewValue).Inc()
+		}
+	}
 
 	// Params is a map of ephemeris-derived float64s, and encoding/json fails
 	// the whole document on NaN/±Inf -- sanitize once here, the single production

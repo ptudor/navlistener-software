@@ -63,6 +63,7 @@ CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_NVF_SPOOL_PSRAM=y
+CONFIG_NVF_SPOOL_PSRAM_BYTES=6291456
 
 # Prefer PSRAM for TLS allocations, including small objects used by the
 # certificate parser. Internal RAM is the fallback when PSRAM is unavailable.

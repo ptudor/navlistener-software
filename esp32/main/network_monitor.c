@@ -46,7 +46,7 @@ static void monitor(void *arg)
     (void)arg;
     // One low-priority writer owns these buffers. No per-sample allocation.
     static nh_report_t previous,sample,report;
-    static uint8_t body[27+NH_WIRE_SIZE],record[GNF1_RECORD_HDR+27+NH_WIRE_SIZE];
+    static uint8_t body[27+NH_WIRE_SIZE+44],record[GNF1_RECORD_HDR+sizeof body];
     nh_policy_t policy={0};uint64_t next_sample=0;
     for(;;){
         uint64_t now=esp_timer_get_time()/1000;
@@ -80,6 +80,16 @@ static void monitor(void *arg)
             memset(body,0,27);body[0]=1;body[1]=policy.sent ? (report.event_total!=policy.events?2:4) : 1;
             gnf1_be64(body+2,now);body[24]=NH_TAG;gnf1_be16(body+25,NH_WIRE_SIZE);
             nh_encode(body+27,NH_WIRE_SIZE,&report);
+            // Optional tag 29 follows the unchanged network report. A
+            // post-recovery snapshot retains the peak even after drain.
+            spool_budget_t b;
+            spool_budget(&b);
+            uint8_t *p = body + 27 + NH_WIRE_SIZE;
+            p[0] = 29; gnf1_be16(p+1, 41); p[3] = 1;
+            gnf1_be32(p+4,b.capacity); gnf1_be32(p+8,b.frames);
+            gnf1_be32(p+12,b.peak_bytes); gnf1_be32(p+16,b.peak_frames);
+            gnf1_be32(p+20,b.used); gnf1_be32(p+24,b.queued);
+            gnf1_be64(p+28,b.bytes_in); gnf1_be64(p+36,b.records_in);
             size_t n=gnf1_encode_telem(record,clock_ns?clock_ns():0,GNF1_T_OBSERVER,body,sizeof body);
             if(n && spool_try_append(record,(uint32_t)n))network_health_sent(&policy,&report,now);
         }

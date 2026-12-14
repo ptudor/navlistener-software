@@ -18,6 +18,8 @@ static size_t written_len, head, tail;
 static unsigned writes;
 
 static uint32_t available_heaps;
+static size_t external_free = 8*1024*1024;
+size_t heap_caps_get_free_size(uint32_t caps) { (void)caps; return external_free; }
 void *heap_caps_malloc(size_t n, uint32_t caps)
 {
     return (caps & available_heaps) ? malloc(n) : NULL;
@@ -79,7 +81,9 @@ static bool hello_contains(const char *text)
 
 int main(int argc, char **argv)
 {
-    bool have_psram = argc == 1;
+    bool constrained = argc == 2 && !strcmp(argv[1],"constrained");
+    if (constrained) external_free=5*1024*1024 + 8192;
+    bool have_psram = argc == 1 || constrained;
     assert(have_psram || (argc == 2 && !strcmp(argv[1], "no-psram")));
     available_heaps = MALLOC_CAP_INTERNAL | (have_psram ? MALLOC_CAP_SPIRAM : 0);
     s_cfg = (pusher_cfg_t){ .host = "collector.invalid", .port = 5580, .token = "t", .station = "p3",
@@ -128,6 +132,9 @@ int main(int argc, char **argv)
     bool external = false;
     spool_memory_stats(NULL, NULL, &external);
     assert(external == have_psram);
+    spool_budget_t budget;
+    spool_budget(&budget);
+    assert(budget.capacity == (constrained ? 4*1024*1024 : have_psram ? 6*1024*1024 : 65536));
     for (int i = 0; i < 7; i++) assert(spool_append(large, sizeof large));
     spool_frame_t batch[DRAIN_BATCH];
     available_heaps = have_psram ? MALLOC_CAP_INTERNAL : 0;

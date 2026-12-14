@@ -24,7 +24,7 @@ uint64_t spool_ring_append(spool_ring_t *r, const uint8_t *data, uint32_t len)
         r->dropped++;
     }
     spool_slot_t *slot = &r->slots[(r->head + r->count) % r->capacity];
-    *slot = (spool_slot_t){.seq = ++r->seq, .len = len, .offset = r->write_offset};
+    *slot = (spool_slot_t){.len = len, .offset = r->write_offset};
     size_t first = r->byte_capacity - r->write_offset;
     if (first > len) first = len;
     memcpy(r->bytes + r->write_offset, data, first);
@@ -32,7 +32,10 @@ uint64_t spool_ring_append(spool_ring_t *r, const uint8_t *data, uint32_t len)
     r->write_offset = (r->write_offset + len) % r->byte_capacity;
     r->used += len;
     r->count++;
-    return slot->seq;
+    if (r->used > r->peak_bytes) r->peak_bytes = r->used;
+    if (r->count > r->peak_frames) r->peak_frames = r->count;
+    r->appended_bytes += len;
+    return ++r->seq;
 }
 uint64_t spool_ring_try_append(spool_ring_t *r,const uint8_t *data,uint32_t len)
 {
@@ -44,17 +47,19 @@ uint64_t spool_ring_try_append(spool_ring_t *r,const uint8_t *data,uint32_t len)
 void spool_ring_ack(spool_ring_t *r, uint64_t seq)
 {
     if (seq > r->seq) seq = r->seq;
-    while (r->count && r->slots[r->head].seq <= seq) remove_oldest(r);
+    while (r->count && r->seq - r->count < seq) remove_oldest(r);
     if (seq > r->acked) r->acked = seq;
 }
-const spool_slot_t *spool_ring_after(const spool_ring_t *r, uint64_t after, size_t index)
+const spool_slot_t *spool_ring_after(const spool_ring_t *r, uint64_t after, size_t index, uint64_t *seq)
 {
     if (!r->count || after >= r->seq) return NULL;
     // Eviction and ACK remove only a prefix; rejected appends assign no sequence.
     // Direct indexing avoids rescanning a large backlog for each transport batch.
-    uint64_t first = r->slots[r->head].seq;
+    // Sequence numbers are contiguous, so no per-slot sequence is needed.
+    uint64_t first = r->seq - r->count + 1;
     size_t skip = after < first ? 0 : (size_t)(after - first + 1);
     if (skip >= r->count || index >= r->count - skip) return NULL;
+    if (seq) *seq = first + skip + index;
     return &r->slots[(r->head + skip + index) % r->capacity];
 }
 void spool_ring_copy(const spool_ring_t *r, const spool_slot_t *slot, uint8_t *out)

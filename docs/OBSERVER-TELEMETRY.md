@@ -382,6 +382,13 @@ invalid lengths/enums/ranges, and trailing partial TLVs are rejected.
 | 25 HIH8121 | 8 | The HIH8121 humidity sensor beside the HDC; layout below |
 | 26 RTC temperature | 5 | The DS3231M's (or MAX31328's) own temperature; layout below |
 | 27 RTC backup | 18 | What the RTC has shown of its backup supply; layout below |
+| 29 buffer budget | 41 | Version U8 = 1, capacity bytes and slots U32 each, peak bytes and slots U32 each, queued bytes and records U32 each, cumulative bytes and records appended U64 each |
+
+Tag 29 accompanies the tag 22 network sample. It takes one atomic snapshot
+of the RAM queue. Both peaks and input counters cover the current boot.
+Acknowledgements and replay leave the input counters unchanged. A report
+can arrive after the queue drains. The peak remains available through that
+drain. A missing or invalid budget leaves the network report usable.
 
 Environment mask bits 0/1/2 identify MCP/HDC/BMP respectively; the BMP is the part
 tag 15 names, which on the ZED/X20 is the BMP581. Valid requires

@@ -45,7 +45,8 @@ func recordReceiver(f *ingest.RawFrame) {
 	if f.RF != nil {
 		r := state.ReadReceiver(f.RF)
 		if r.Interference != "" {
-			initStates("interference", "clear", "canceled", "unmitigated", "warning", "critical")
+			initStates("interference", interferenceStates...)
+			recordRFSecond(f, r.Interference)
 		}
 		if r.Authenticity != "" {
 			initStates("authenticity", "clear", "signal_suspect", "message_failed", "signal_and_message")

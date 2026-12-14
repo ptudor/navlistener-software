@@ -243,7 +243,10 @@ wall budget, or a constraint every row trips: the feeder's spool still holds the
 | `navlistener_sse_clients` | gauge | |
 | `navlistener_sse_events_dropped_total` | counter | |
 | `navlistener_sse_subscribe_rejected_total` | counter | |
-| `navlistener_events_total` | counter | |
+| `navlistener_events_total` | counter | Operator detector confirmations including recovery, once across audience views |
+| `navlistener_receiver_indications_total` | counter | Per-station reports, highest state per sampled UTC second (`observed_second`) and detector edges (`transition`) |
+| `navlistener_station_network_events_total` | counter | Per-station increments of device counters between same-boot check-ins, including failures and queue drops |
+| `navlistener_receiver_reading` | gauge | Expiring private measurements. Board network and buffer samples expire after 11 minutes or on a new boot |
 | `navlistener_event_write_errors_total` | counter | |
 
 `sse_subscribe_rejected_total` rising means the `sseMaxClients` cap is being hit — either

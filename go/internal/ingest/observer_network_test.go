@@ -90,3 +90,31 @@ func FuzzNetwork(f *testing.F) {
 	f.Add(networkGolden(f))
 	f.Fuzz(func(t *testing.T, b []byte) { _, _ = decodeNetwork(b, 1000000) })
 }
+
+func TestOptionalSpoolBudget(t *testing.T) {
+	net := append([]byte{22, 1, 192}, networkGolden(t)...)
+	budget := make([]byte, 44)
+	budget[0], budget[2], budget[3] = 29, 41, 1
+	for i, v := range []uint32{1024, 40, 1023, 39, 20, 2} {
+		binary.BigEndian.PutUint32(budget[4+i*4:], v)
+	}
+	binary.BigEndian.PutUint64(budget[28:], 1<<36)
+	binary.BigEndian.PutUint64(budget[36:], 1<<32)
+	body := make([]byte, 24)
+	body[0], body[1] = 1, 4
+	binary.BigEndian.PutUint64(body[2:], 80000)
+	for _, payload := range [][]byte{append(net, budget...), append(budget, net...)} {
+		d, err := decodeObserverDetails(append(body, payload...))
+		if err != nil || d.Network == nil || d.Network.Budget == nil || d.Network.Budget.BytesIn != 1<<36 || d.Network.Budget.PeakFrames != 39 {
+			t.Fatal(d, err)
+		}
+	}
+	if _, err := decodeObserverDetails(append(body, budget...)); err == nil {
+		t.Fatal("budget must not stand alone")
+	}
+	binary.BigEndian.PutUint32(budget[12:], 1025)
+	d, err := decodeObserverDetails(append(append(body, net...), budget...))
+	if err != nil || d.Network == nil || d.Network.Budget != nil {
+		t.Fatal("impossible peak must not discard network data")
+	}
+}
