@@ -113,3 +113,20 @@ func TestOtherSBFBlocksStayCaptured(t *testing.T) {
 		}
 	}
 }
+
+func TestInterferenceBlockPrivateHistory(t *testing.T) {
+	block, err := hex.DecodeString("244088a0fc0f240070793d019109020800000000d03a0946b4000200c097e05db4000200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	f := scanOne(t, block, at)
+	saved := frameForPersistence(f)
+	if saved.RF == nil || saved.RF.Kind != "jamming" || !bytes.Equal(saved.Raw, block) || !bytes.Contains(saved.RF.Data, []byte(`"rf_status"`)) {
+		t.Fatal("missing private band history")
+	}
+	r, err := ingest.StoredFrame(ingest.StoredInput{Origin: "rf", Kind: saved.RF.Kind, Raw: saved.Raw, Local: at, WallClock: saved.RF.WallClockStamp})
+	if err != nil || !reflect.DeepEqual(r.RF, f.RF) {
+		t.Fatal("RF evidence did not round trip", err)
+	}
+}

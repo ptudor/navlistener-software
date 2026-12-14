@@ -249,6 +249,7 @@ type rfStation struct {
 	// frontEnds are a Septentrio receiver's front ends, by FrontEndID. A station has
 	// bands or front ends, by its receiver.
 	frontEnds       map[uint8]*rfFrontEnd
+	rfStatus        *RFReading[ingest.SBFRFStatus]
 	security        *RFReading[ingest.SignalSecurity]
 	securityLog     *RFReading[[]ingest.SecurityEvent]
 	highSensitivity *RFReading[bool]
@@ -312,6 +313,7 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 		s.rf[f.Source] = st
 	}
 	st.lastSeen = recv
+	updateRFReading(&st.rfStatus, f, f.RF.RFStatus)
 	updateRFReading(&st.security, f, f.RF.SignalSecurity)
 	updateRFReading(&st.securityLog, f, f.RF.SecurityLog)
 	updateRFReading(&st.highSensitivity, f, f.RF.HighSensitivity)
@@ -596,6 +598,7 @@ type StationRF struct {
 	// FrontEnds are a Septentrio receiver's front ends, in FrontEndID order; a u-blox
 	// receiver has Bands instead.
 	FrontEnds       []StationFrontEnd                  `json:"front_ends,omitempty"`
+	RFStatus        *RFReading[ingest.SBFRFStatus]     `json:"rf_status,omitempty"`
 	SignalSecurity  *RFReading[ingest.SignalSecurity]  `json:"signal_security,omitempty"`
 	HighSensitivity *RFReading[bool]                   `json:"jamming_high_sensitivity,omitempty"`
 	SecurityLog     *RFReading[[]ingest.SecurityEvent] `json:"security_log,omitempty"`
@@ -703,6 +706,9 @@ func (s *Store) FeedStationRF(now time.Time) map[string]StationRF {
 			ID:       id,
 			LastSeen: st.lastSeen.Unix(),
 			RFTrust:  st.rfTrust(now),
+		}
+		if st.rfStatus.fresh(now, 15*time.Second) {
+			entry.RFStatus = st.rfStatus
 		}
 		if st.security.fresh(now, 45*time.Second) {
 			entry.SignalSecurity = st.security

@@ -151,6 +151,15 @@ func populatePersistence(saved *store.NavFrame, f *ingest.RawFrame) {
 	if f.RF != nil {
 		kind := "combined"
 		switch {
+		case f.RF.RFStatus != nil:
+			// SBF sync bytes distinguish a complete CRC-protected block from
+			// the versioned u-blox bodies on the same private history stream.
+			wire, err := f.SBFWire()
+			if err != nil {
+				return
+			}
+			saved.Raw = wire
+			kind = "jamming"
 		case f.MsgType == ingest.TelemReceptionData || len(f.RF.Sats) > 0 && len(f.RF.Bands) == 0:
 			kind = "reception"
 		case f.MsgType == ingest.TelemJammingStats || len(f.RF.Bands) > 0 && len(f.RF.Sats) == 0:

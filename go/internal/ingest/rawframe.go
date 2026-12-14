@@ -177,6 +177,7 @@ type RawRF struct {
 	// Status is a Septentrio ReceiverStatus block (SBF 4014): each front end's AGC gain
 	// in dB with the receiver's own temperature, load and state. A u-blox band's AGC is
 	// a count on another scale, so the two are never mixed; nil on every other sample.
+	RFStatus        *SBFRFStatus       `json:"rf_status,omitempty"`
 	Status          *SBFReceiverStatus `json:",omitempty"`
 	SignalSecurity  *SignalSecurity    `json:"signal_security,omitempty"`
 	HighSensitivity *bool              `json:"jamming_high_sensitivity,omitempty"`

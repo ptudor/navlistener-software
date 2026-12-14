@@ -6,8 +6,8 @@ import (
 	"fmt"
 )
 
-// SBFReceiverStatusBlock is the block number of Septentrio's ReceiverStatus. It is the
-// one SBF block decoded into live state: receiver telemetry, not navigation data. Field
+// SBFReceiverStatusBlock is the block number of Septentrio's ReceiverStatus. It carries
+// receiver telemetry. Field
 // layout, units and Do-Not-Use values are from the mosaic-G5 firmware reference guide
 // v1.0.1, section 4.2 (ReceiverStatus and its AGCState sub-block); the mosaic-X5 guide
 // v4.15.0 gives the same layout.
@@ -189,6 +189,15 @@ func attachSBFTelemetry(f *RawFrame) string {
 			return "sbf_pvt_geodetic"
 		}
 		f.Solution = sol
+	case SBFRFStatusBlock:
+		if rev, ok := f.SBFRevision(); !ok || rev != 0 {
+			return ""
+		}
+		status, err := DecodeSBFRFStatus(f.Bytes)
+		if err != nil {
+			return "sbf_rf_status"
+		}
+		f.RF = &RawRF{RFStatus: status}
 	case SBFReceiverStatusBlock:
 		status, err := DecodeSBFReceiverStatus(f.Bytes)
 		if err != nil {

@@ -84,7 +84,12 @@ broadcast in, which the state layer feeds to the decoder for that message
 (SBF record format 1, `docs/DESIGN.md §2`) yields the same SBF frames as the dial
 connector: `push.go` checks each whole block with `splitSBFBlock` and keeps its header.
 
-Both paths also decode station telemetry. **ReceiverStatus (4014)** supplies the station RF sample.
+Both paths also decode station telemetry. **RFStatus (4092)** supplies private
+interference reports in `rf.rf_status` for 15 seconds after observation.
+The historian stores the complete block in `rf_samples` as `jamming` with a
+decoded `rf_status` object. A zero power field becomes null. A report with
+no bands can still carry a signal or message authenticity warning.
+ **ReceiverStatus (4014)** supplies the station RF sample.
 **PVTGeodetic (4007)** supplies receiver position, velocity and available accuracy
 bounds for the private solution history. Both push and dial preserve the whole
 CRC-checked block in RF history for replay. A structurally malformed block

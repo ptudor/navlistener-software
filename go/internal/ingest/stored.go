@@ -39,6 +39,11 @@ func StoredFrame(in StoredInput) (*RawFrame, error) {
 		f.MsgType = TelemReceptionData
 		f.RF = &RawRF{}
 		f.RF.Sats, err = decodeReceptionData(in.Raw)
+	case in.Origin == "rf" && in.Kind == "jamming" && len(in.Raw) >= 2 && in.Raw[0] == sbfSync1 && in.Raw[1] == sbfSync2:
+		f.MsgType, f.SBFHeader, f.Bytes, err = splitSBFBlock(in.Raw)
+		if err == nil && (f.MsgType != SBFRFStatusBlock || attachSBFTelemetry(f) != "" || f.RF == nil) {
+			err = fmt.Errorf("invalid stored SBF RFStatus")
+		}
 	case in.Origin == "rf" && in.Kind == "jamming":
 		f.MsgType = TelemJammingStats
 		f.RF, err = decodeRFStats(in.Raw)
