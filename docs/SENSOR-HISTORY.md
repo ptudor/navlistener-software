@@ -137,6 +137,13 @@ attention, fix quality or the NAV-STATUS spoofing state (`nav_spoof`).
 A status report can arrive without a position fix. The response excludes
 coordinates and raw receiver messages.
 
+A `security_log` array is one complete UBX-SEC-SIGLOG snapshot. An empty
+array means the receiver reported zero entries. Null or absent means the
+sample has no log. Subtract each `age_s` from `sample_time` to estimate UTC,
+except for 4294967295, which means over 45 days old. The same event can
+appear in successive snapshots. See [receiver telemetry](OBSERVER-TELEMETRY.md)
+for the wire format.
+
 For the other kinds, `details` is the persisted decoded [ObserverDetails](OBSERVER-TELEMETRY.md)
 object, with its original units, validity flags, missing fields, and nulls.
 `environment` is the historian's general non-timing board-report category;

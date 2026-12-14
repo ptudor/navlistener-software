@@ -559,6 +559,164 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 11,
+      "title": "Security log · entries",
+      "description": "The number of entries in each receiver’s UBX-SEC-SIGLOG snapshot. Zero means the log was empty. Gaps mean no recent report. Repeated polls can contain the same events.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 8,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=\"siglog_count\"}",
+          "legendFormat": "{{station}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "max": 16,
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "title": "Receiver security history · SEC-SIGLOG",
+      "description": "Latest receiver log at the end of the selected range. Change the range end to inspect older snapshots. Times are estimated from the reported event ages. The receiver keeps up to 16 entries and clears them on restart. A logged event can already have ended.",
+      "type": "table",
+      "gridPos": {
+        "x": 8,
+        "y": 45,
+        "w": 16,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (station,slot,detection,transition) (navlistener_receiver_security_event_timestamp_seconds{station=~\"$station\"}) * 1000 or label_replace(max by (station) (navlistener_receiver_reading{station=~\"$station\",field=\"siglog_count\"} == 0), \"detection\", \"Empty log\", \"station\", \".+\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "slot": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "Value": 0,
+              "station": 1,
+              "detection": 2,
+              "transition": 3
+            },
+            "renameByName": {
+              "station": "Receiver",
+              "detection": "Detection",
+              "transition": "Transition"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Estimated UTC",
+            "desc": true
+          }
+        ],
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:YYYY-MM-DD HH:mm:ss"
+              },
+              {
+                "id": "displayName",
+                "value": "Estimated UTC"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "-1000": {
+                        "text": "Over 45 days old",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "—",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "templating": {

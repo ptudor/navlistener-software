@@ -4,12 +4,14 @@ import {
   authenticity,
   centerRows,
   classify,
+  current,
   dailyFlags,
   history,
   incidents,
   interference,
   intervals,
   maskNames,
+  securityLogs,
   session,
   stationSelector,
   unpack,
@@ -18,6 +20,66 @@ import {
 function counter(measurement, state, values) {
   return { metric: { measurement, state }, values }
 }
+
+test('security log preserves transitions, coalesces repeated polls and retains a log before it cleared', async (t) => {
+  const name = 'navlistener_receiver_security_event_timestamp_seconds'
+  const gauge = (field) => ({ station: 'rx', field, slot: '0' })
+  const event = (slot, transition) => ({
+    __name__: name,
+    station: 'rx',
+    slot,
+    detection: 'Jamming',
+    transition,
+  })
+  const values = (first, second) => [
+    [120, first],
+    [180, second],
+  ]
+  const series = [
+    { metric: gauge('siglog_count'), values: values('3', '3') },
+    { metric: gauge('siglog_time'), values: values('116', '176') },
+    { metric: event('0', 'Started'), values: values('-1', '-1') },
+    { metric: event('1', 'Stopped'), values: values('96', '95') },
+    { metric: event('2', 'Triggered'), values: values('96', '95') },
+  ]
+  const bins = intervals(series, 120, 180, 60)
+  assert.deepEqual(incidents(bins), [])
+  const rows = series.map(({ metric, values }) => ({ metric, value: values[1] }))
+  t.mock.method(globalThis, 'fetch', async (path) => {
+    const q = new URL(path, 'https://example.invalid').searchParams.get('query')
+    assert.equal(q, 'navlistener_receiver_reading or ' + name)
+    return Response.json({ data: { result: rows } })
+  })
+  const live = (await current()).get('rx')
+  assert.equal(securityLogs(live, bins).length, 1)
+  const logs = securityLogs({ siglog_count: 0, siglog_time: 236 }, bins)
+  assert.equal(logs.length, 2)
+  assert.deepEqual(logs[0], { at: 236, count: 0, rows: [], complete: true })
+  assert.equal(logs[1].at, 176)
+  assert.deepEqual(
+    logs[1].rows.map((e) => e.transition),
+    ['Stopped', 'Triggered', 'Started'],
+  )
+  assert.equal(logs[1].rows.at(-1).time, -1)
+  assert.deepEqual(securityLogs({}, []), [])
+  assert.equal(securityLogs({ siglog_time: 116, siglog_count: 1 }, [])[0].complete, false)
+  assert.equal(securityLogs({}, bins)[0].count, 3)
+})
+
+test('log entries are bounded and cannot create a current warning', () => {
+  const entry = {
+    __name__: 'navlistener_receiver_security_event_timestamp_seconds',
+    station: 'r',
+    detection: 'Replayed signals',
+    transition: 'Triggered',
+  }
+  const r = unpack(
+    ['0', '16', '999999999'].map((slot) => ({ metric: { ...entry, slot }, value: [100, '80'] })),
+  ).get('r')
+  assert.equal(r.events.length, 1)
+  assert.equal(authenticity(r, 100).flagged, false)
+  assert.deepEqual(securityLogs(r, []), [])
+})
 
 test('reports between scrapes survive, reset and missing interval stay unknown', () => {
   const bins = intervals(
@@ -183,6 +245,11 @@ test('operator queries use server time, exact windows and the observation time o
       })
     }
     assert.ok(query.includes(stationSelector('roof".*')))
+    assert.ok(
+      query.includes(
+        'navlistener_receiver_security_event_timestamp_seconds{' + stationSelector('roof".*') + '}',
+      ),
+    )
     const start = Number(url.searchParams.get('start'))
     const end = Number(url.searchParams.get('end'))
     const step = Number(url.searchParams.get('step'))

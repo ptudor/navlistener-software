@@ -14,6 +14,7 @@ import {
   lampNames,
   maskNames,
   policyNames,
+  securityLogs,
   session,
   utcTime,
 } from '../interference.js'
@@ -77,6 +78,19 @@ const rows = [
 const steps = computed(() => bins.value.map(classify))
 const focus = computed(() => bins.value[cursor.value ?? bins.value.length - 1])
 const recent = computed(() => incidents(bins.value))
+const logTime = ref(0)
+const logs = computed(() => securityLogs(active.value, bins.value))
+const log = computed(() => logs.value.find((item) => item.at === logTime.value) || logs.value[0])
+const logStatus = computed(() => {
+  if (!log.value) return 'No log received in this window'
+  if (log.value !== logs.value[0]) return 'Earlier snapshot'
+  const age = clock.value - log.value.at
+  return age >= -2 && age <= 90 && active.value.siglog_time === log.value.at
+    ? 'Latest snapshot'
+    : 'Last known log · no recent report'
+})
+const logDate = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 19).replace('T', ' ')
+const logTone = (transition) => ({ Started: 'warn', Triggered: 'warn', Stopped: 'ok' })[transition] || 'muted'
 const day = ref(new Map())
 const lastAuth = computed(() => {
   const latest = recent.value.find((e) => e.type === 'Authenticity')
@@ -125,6 +139,7 @@ const switchStation = (id) => {
 }
 function clear() {
   bins.value = []
+  logTime.value = 0
   stations.value = new Map()
   cursor.value = null
   updated.value = 0
@@ -166,6 +181,7 @@ async function refresh(reset = false) {
     stations.value = new Map(ids.map((x) => [x, live.get(x) || {}]))
     selected.value = id
     bins.value = samples
+    if (logTime.value && !logs.value.some((item) => item.at === logTime.value)) logTime.value = 0
     day.value = alerts
     refreshedAt = started
     updated.value = now
@@ -419,6 +435,47 @@ const traces = computed(() => {
           {{ focus.readings.satellites ?? '—' }} satellites · {{ format(focus.readings.accuracy_m, ' m', 2) }}
         </p>
       </div>
+      <section class="rf-box rf-log" aria-labelledby="rf-log-title">
+        <div class="rf-head">
+          <h2 id="rf-log-title">Receiver security history</h2>
+          <select v-if="logs.length > 1" v-model="logTime" aria-label="Security log snapshot">
+            <option :value="0">Latest log</option>
+            <option v-for="item in logs.slice(1)" :key="item.at" :value="item.at">
+              {{ logDate(item.at) }} UTC · {{ item.count }} {{ item.count === 1 ? 'event' : 'events' }}
+            </option>
+          </select>
+          <small v-else>UBX-SEC-SIGLOG</small>
+        </div>
+        <p v-if="!log">No SEC-SIGLOG report in this window. This receiver or feeder may not supply one.</p>
+        <template v-else>
+          <div class="rf-sub">
+            <span>{{ logStatus }} · {{ logDate(log.at) }} UTC</span>
+            <span>{{ log.count }} of 16 entries</span>
+          </div>
+          <p v-if="!log.complete" class="warn">Incomplete snapshot. Some entries are unavailable.</p>
+          <p v-else-if="!log.count" class="rf-detail">No events in this log.</p>
+          <table v-if="log.rows.length" aria-label="Receiver security events">
+            <thead>
+              <tr>
+                <th>Estimated UTC</th>
+                <th>Detection</th>
+                <th>Transition</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="event in log.rows" :key="event.slot">
+                <td>{{ event.time === -1 ? 'Over 45 days old' : logDate(event.time) }}</td>
+                <td>{{ event.detection }}</td>
+                <td :class="logTone(event.transition)">{{ event.transition }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            The receiver keeps its last 16 events until restart. Event times are estimated from the reported
+            ages. Earlier versions follow the signal history window.
+          </p>
+        </template>
+      </section>
       <div class="rf-bottom">
         <div class="rf-box">
           <h2>Reported bands</h2>
@@ -598,6 +655,35 @@ const traces = computed(() => {
 .rf-box p,
 .rf-box details {
   margin: 10px 0 0;
+}
+.rf-log select {
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+  font: 12px var(--mono);
+}
+.rf-log table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+}
+.rf-log th,
+.rf-log td {
+  padding: 9px 6px 9px 0;
+  text-align: left;
+  border-bottom: 1px solid var(--soft-line);
+  white-space: normal;
+  font-size: 13px;
+}
+.rf-log th {
+  font-weight: 500;
+  color: var(--muted);
+}
+.rf-log td:first-child {
+  font: 12px/1.6 var(--mono);
 }
 .rf-band {
   padding: 12px 0;

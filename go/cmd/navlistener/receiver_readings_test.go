@@ -4,10 +4,65 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/ptudor/navlistener/internal/ingest"
 )
+
+func TestSecurityLogSnapshots(t *testing.T) {
+	r := &receiverReadings{groups: make(map[readingKey]readingGroup)}
+	registry := prometheus.NewPedanticRegistry()
+	registry.MustRegister(r)
+	at := time.Now().Truncate(time.Second).Add(-10 * time.Second)
+	report := func(offset int, events ...ingest.SecurityEvent) {
+		r.observe(&ingest.RawFrame{Source: "station", Recv: at.Add(time.Duration(offset) * time.Second),
+			RecvLocal: at.Add(9 * time.Second), RecvStamped: true, RF: &ingest.RawRF{SecurityLog: &events}}, false)
+	}
+	check := func(offset, count int) {
+		t.Helper()
+		fields := map[string]float64{}
+		events := map[string]float64{}
+		families, err := registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			for _, point := range family.Metric {
+				labels := map[string]string{}
+				for _, label := range point.Label {
+					labels[label.GetName()] = label.GetValue()
+				}
+				if key := labels["field"]; key != "" {
+					fields[key] = point.Gauge.GetValue()
+				} else {
+					events[labels["slot"]+" "+labels["detection"]+" "+labels["transition"]] = point.Gauge.GetValue()
+				}
+			}
+		}
+		if len(fields) != 2 || fields["siglog_time"] != float64(at.Unix()+int64(offset)) ||
+			fields["siglog_count"] != float64(count) || len(events) != count {
+			t.Fatal(fields, events)
+		}
+		if count == 2 && (events["0 Jamming Started"] != float64(at.Unix()-42) || events["1 Unknown Unknown"] != -1) {
+			t.Fatal(events)
+		}
+	}
+	old := ingest.SecurityEvent{AgeSeconds: 0xffffffff, Detection: 255, Event: 255}
+	report(0, ingest.SecurityEvent{AgeSeconds: 42, Detection: 4}, old)
+	check(0, 2)
+	report(5, ingest.SecurityEvent{AgeSeconds: 47, Detection: 4}, old)
+	check(5, 2)
+	report(4) // an older empty poll cannot erase a more recent log
+	check(5, 2)
+	report(6)
+	check(6, 0)
+	report(7, make([]ingest.SecurityEvent, 18)...)
+	check(7, 16)
+	if len(r.snapshot(at.Add(98*time.Second))) != 0 {
+		t.Fatal("expired security log retained")
+	}
+}
 
 func TestIndependentReceiverMeasurements(t *testing.T) {
 	r := &receiverReadings{groups: make(map[readingKey]readingGroup)}

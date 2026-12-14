@@ -85,19 +85,69 @@ async function read(path, signal) {
   return response
 }
 
+const eventMetric = 'navlistener_receiver_security_event_timestamp_seconds'
+
+// The receiver supplies a snapshot of up to 16 events on each poll. Keep
+// same-second transitions in separate slots and never count them as alerts.
+function reading(target, metric, value) {
+  const { field, slot, detection, transition } = metric
+  if (metric.__name__ === eventMetric) {
+    if (!/^(?:[0-9]|1[0-5])$/.test(slot) || !detection || !transition) return
+    const events = (target.events ??= [])
+    events[Number(slot)] = { slot, detection, transition, time: value }
+  } else if (field) {
+    target[field + (slot === '0' ? '' : '.' + slot)] = value
+  }
+}
+
 export function unpack(rows) {
   const stations = new Map()
   for (const { metric, value } of rows) {
-    const { station, field, slot } = metric
-    if (!station || !field || !Number.isFinite(Number(value[1]))) continue
+    const { station, field } = metric
+    if (!station || (!field && metric.__name__ !== eventMetric) || !Number.isFinite(Number(value[1])))
+      continue
     if (!stations.has(station)) stations.set(station, Object.create(null))
-    stations.get(station)[field + (slot === '0' ? '' : '.' + slot)] = Number(value[1])
+    reading(stations.get(station), metric, Number(value[1]))
   }
   return stations
 }
 
+// Show the latest native log in full. Earlier versions in the chart window
+// remain inspectable after a receiver clears or rolls over its log. Event
+// ages have one-second resolution, so an estimate can shift by a second.
+export function securityLogs(current, bins) {
+  const logs = []
+  function add({ siglog_time: at, siglog_count: count, events = [] }) {
+    const last = logs.at(-1)
+    if (!Number.isFinite(at) || at <= 0 || at <= last?.at) return
+    if (!Number.isInteger(count) || count < 0 || count > 16) return
+    const rows = events.filter(Boolean)
+    const complete = rows.length === count && events.length === count
+    if (
+      complete &&
+      last?.complete &&
+      count === last.count &&
+      rows.every((e, i) => {
+        const old = last.rows[i]
+        return (
+          e.detection === old.detection && e.transition === old.transition && Math.abs(e.time - old.time) <= 1
+        )
+      })
+    ) {
+      last.at = at
+      return
+    }
+    logs.push({ at, count, rows, complete })
+  }
+  for (const bin of bins) add(bin.readings)
+  add(current)
+  for (const log of logs) log.rows.sort((a, b) => b.time - a.time)
+  return logs.reverse()
+}
+
 export async function current(signal) {
-  const response = await read(proxy + 'query?query=navlistener_receiver_reading', signal)
+  const args = new URLSearchParams({ query: 'navlistener_receiver_reading or ' + eventMetric })
+  const response = await read(proxy + 'query?' + args, signal)
   const { data } = await response.json()
   return unpack(data.result)
 }
@@ -157,7 +207,11 @@ export async function history(station, minutes, signal, now) {
     filter +
     '} or navlistener_receiver_reading{' +
     filter +
-    ',field=~"fix|pps|satellites|accuracy_m|fix_time|pps_time|lamp_time|center_hz|mode|flagged_hz|last_auth_flag"}'
+    ',field=~"fix|pps|satellites|accuracy_m|fix_time|pps_time|lamp_time|center_hz|mode|flagged_hz|last_auth_flag|siglog_time|siglog_count"} or ' +
+    eventMetric +
+    '{' +
+    filter +
+    '}'
   const args = new URLSearchParams({ query, start, end, step })
   const response = await read(proxy + 'query_range?' + args, signal)
   const { data } = await response.json()
@@ -180,8 +234,8 @@ export function intervals(series, start, end, step) {
       const value = Number(raw),
         bin = bins[(at - start) / step]
       if (!Number.isFinite(value)) continue
-      if (metric.field) {
-        if (bin) bin.readings[metric.field + (metric.slot === '0' ? '' : '.' + metric.slot)] = value
+      if (metric.field || metric.__name__ === eventMetric) {
+        if (bin) reading(bin.readings, metric, value)
         continue
       }
       if (bin && at - lastTime === step) {

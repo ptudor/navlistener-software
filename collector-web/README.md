@@ -27,6 +27,18 @@ insufficient data. A warning can clear between refreshes and still appear
 in the last day of activity. Reviewing it only affects this browser and
 cannot dismiss a current warning.
 
+**Receiver security history** shows the latest UBX-SEC-SIGLOG snapshot.
+Each row is one receiver event. The estimated UTC is the observation time
+minus the reported event age. An empty log confirms that the receiver
+answered with zero events. A missing report leaves its history unknown.
+
+Choose a longer signal history window to inspect earlier log versions.
+Repeated polls with unchanged contents share one entry in the selector.
+The latest log can contain events older than the window. A receiver restart
+clears the onboard log. In Grafana, set the dashboard's range end to inspect
+the snapshot available at that time. Both views use private Prometheus
+samples and can miss changes between scrapes.
+
 ### Satellite status
 
 The satellite table shows health and reception age for each signal. Health

@@ -27,9 +27,27 @@ var readings = &receiverReadings{groups: make(map[readingKey]readingGroup)}
 var readingDesc = prometheus.NewDesc("navlistener_receiver_reading",
 	"Recent receiver readings by station, field and zero-based slot. Timestamp fields are Unix seconds.",
 	[]string{"station", "field", "slot"}, nil)
+var securityEventDesc = prometheus.NewDesc("navlistener_receiver_security_event_timestamp_seconds",
+	"Estimated event time in the latest SEC-SIGLOG snapshot, or -1 for an event over 45 days old.",
+	[]string{"station", "slot", "detection", "transition"}, nil)
 
-func init()                                                   { prometheus.MustRegister(readings) }
-func (*receiverReadings) Describe(ch chan<- *prometheus.Desc) { ch <- readingDesc }
+// SEC-SIGLOG v1. Keep the label vocabulary bounded even for reserved codes.
+var logDetections = [...]string{"Simulated signal", "Abnormal signal", "INS/GNSS mismatch",
+	"Abrupt signal change", "Jamming", "Authentication failure", "Replayed signals"}
+var logTransitions = [...]string{"Started", "Stopped", "Triggered", "Timed out"}
+
+func securityLabel(names []string, code byte) string {
+	if int(code) < len(names) {
+		return names[code]
+	}
+	return "Unknown"
+}
+
+func init() { prometheus.MustRegister(readings) }
+func (*receiverReadings) Describe(ch chan<- *prometheus.Desc) {
+	ch <- readingDesc
+	ch <- securityEventDesc
+}
 func (r *receiverReadings) snapshot(now time.Time) []prometheus.Metric {
 	r.Lock()
 	defer r.Unlock()
@@ -122,6 +140,23 @@ func (r *receiverReadings) observe(f *ingest.RawFrame, authenticityFlag bool) {
 	rf := f.RF
 	if rf == nil {
 		return
+	}
+	// A poll returns the entire receiver log, including old events. Replace
+	// the snapshot atomically, even when empty. Never feed these into alerts.
+	if log := rf.SecurityLog; log != nil {
+		events := (*log)[:min(len(*log), 16)]
+		put("siglog_time", at.Unix())
+		put("siglog_count", int64(len(events)))
+		for i, e := range events {
+			when := int64(-1)
+			if e.AgeSeconds != 0xffffffff {
+				when = at.Unix() - int64(e.AgeSeconds)
+			}
+			points = append(points, prometheus.MustNewConstMetric(securityEventDesc, prometheus.GaugeValue,
+				float64(when), f.Source, strconv.Itoa(i), securityLabel(logDetections[:], e.Detection),
+				securityLabel(logTransitions[:], e.Event)))
+		}
+		finish("siglog", 90*time.Second)
 	}
 	if s := rf.RFStatus; s != nil {
 		put("rf_time", at.Unix())
