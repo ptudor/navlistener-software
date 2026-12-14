@@ -376,6 +376,9 @@ func run() int {
 	})
 	if pushSrv != nil {
 		pushSrv.SetReception(stationManager)
+		if len(cfg.Attention) > 0 {
+			pushSrv.SetAttention(cfg.Attention.Lease)
+		}
 	}
 	if historian != nil {
 		restoreCtx, restoreCancel := context.WithTimeout(ctx, 30*time.Second)

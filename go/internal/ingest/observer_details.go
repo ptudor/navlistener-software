@@ -14,6 +14,7 @@ const TelemObserverDetails = 0x04
 // Missing components were not reported. Nil measurements mean unavailable, not zero.
 // No field can select an observer, organization, or publication scope.
 type ObserverDetails struct {
+	Attention     *BoardAttention      `json:"attention,omitempty"`
 	Version       uint8                `json:"version"`
 	Reason        uint8                `json:"reason"`
 	UptimeMS      uint64               `json:"uptime_ms"`
@@ -350,6 +351,14 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 			if d.RTCTemperature, err = decodeRTCTemperature(v); err != nil {
 				return nil, err
 			}
+		case 28:
+			// A future or malformed lamp extension must not discard valid clock data.
+			if n != 20 || v[0] != 1 || v[1]&^3 != 0 || v[2] > 2 || v[3] > 3 {
+				continue
+			}
+			d.Attention = &BoardAttention{Panel: v[1]&1 != 0, Matched: v[1]&2 != 0,
+				Lamp: []string{"off", "steady", "flashing"}[v[2]], Mode: []string{"normal", "three_seconds", "one_second", "record_only"}[v[3]],
+				Active: u16(v[4:]), Displayed: u16(v[6:]), PeriodMS: u16(v[8:]), Crossings: u16(v[10:]), Signature: u32(v[12:]), Matches: u32(v[16:])}
 		case 27:
 			var err error
 			if d.RTCBackup, err = decodeRTCBackup(v); err != nil {
@@ -364,4 +373,18 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 		return nil, ErrBadTelemetry
 	}
 	return d, nil
+}
+
+// BoardAttention is a commanded state. Panel distinguishes boards without an LED.
+type BoardAttention struct {
+	Panel     bool   `json:"panel"`
+	Lamp      string `json:"lamp"`
+	Active    uint16 `json:"active"`
+	Displayed uint16 `json:"displayed"`
+	Mode      string `json:"mode"`
+	Matched   bool   `json:"matched"`
+	PeriodMS  uint16 `json:"period_ms"`
+	Crossings uint16 `json:"crossings"`
+	Signature uint32 `json:"signature"`
+	Matches   uint32 `json:"matches"`
 }

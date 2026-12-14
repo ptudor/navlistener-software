@@ -74,6 +74,7 @@ const (
 	ReceptionPower       FrameType = 0x0D
 	RenewalRequest       FrameType = 0x0e
 	RenewalReply         FrameType = 0x0f
+	AttentionControl     FrameType = 0x10 // leased per-station lamp settings
 )
 
 var (

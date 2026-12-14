@@ -180,6 +180,7 @@ type receptionContextKey struct{}
 type PushServer struct {
 	renewal   renewal.Exchange
 	reception ReceptionCoordinator
+	attention func(identity.ObserverContext, time.Time) []byte
 	updates   UpdateCoordinator
 
 	addr        string
@@ -244,6 +245,9 @@ func (p *PushServer) SetDurableTracker(t *DurableTracker) { p.durable = t }
 
 func (p *PushServer) SetRenewal(exchange renewal.Exchange) { p.renewal = exchange }
 
+func (p *PushServer) SetAttention(f func(identity.ObserverContext, time.Time) []byte) {
+	p.attention = f
+}
 func (p *PushServer) SetUpdates(updates UpdateCoordinator) { p.updates = updates }
 func (p *PushServer) SetReception(r ReceptionCoordinator)  { p.reception = r }
 
@@ -1169,10 +1173,18 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 						}
 					}
 				}
-				if p.updates != nil && time.Now().After(nextControl) && ctx.Err() == nil {
+				if (p.updates != nil || p.attention != nil) && time.Now().After(nextControl) && ctx.Err() == nil {
 					nextControl = time.Now().Add(15 * time.Second)
 					admission, _ := ctx.Value(admissionContextKey{}).(*Admission)
-					if admission.Current() {
+					if admission.Current() && p.attention != nil {
+						if lease := p.attention(observerContext, time.Now()); len(lease) > 0 {
+							if err := w.write(wire.AttentionControl, lease); err != nil {
+								_ = w.c.Close()
+								return
+							}
+						}
+					}
+					if admission.Current() && p.updates != nil {
 						if command := p.updates.Pending(observerContext); len(command) > 0 {
 							if err := w.write(wire.UpdateControl, command); err != nil {
 								_ = w.c.Close()

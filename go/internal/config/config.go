@@ -90,6 +90,7 @@ var knownDialTypes = map[string]bool{
 
 // Config is the whole-daemon configuration.
 type Config struct {
+	Attention               AttentionRules          `toml:"attention"`
 	Reception               reception.Config        `toml:"reception"`
 	Integrity               Integrity               `toml:"integrity"`
 	Updates                 updates.Config          `toml:"updates"`
@@ -766,6 +767,9 @@ func (c *Config) finalize() error {
 			strings.IndexFunc(p.ReceiverModel, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 			return fmt.Errorf("serve.public_station %q: invalid receiver_model", id)
 		}
+	}
+	if err := c.Attention.validate(); err != nil {
+		return err
 	}
 	if err := c.Reception.Validate(); err != nil {
 		return err
