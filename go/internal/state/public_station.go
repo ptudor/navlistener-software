@@ -23,6 +23,7 @@ type publicStationStore struct {
 	samples            map[string]*PublicSensorSample
 	clients            map[string]publicClientSample
 	receptions         map[string]stationReception
+	sbf                map[string]sbfPair
 }
 
 type PublicSensorSample struct {
@@ -104,6 +105,7 @@ func (s *Store) ConfigurePublicStations(profiles map[string]config.PublicStation
 	s.publicStations.samples = make(map[string]*PublicSensorSample)
 	s.publicStations.clients = make(map[string]publicClientSample)
 	s.publicStations.receptions = make(map[string]stationReception)
+	s.publicStations.sbf = nil
 	if s.publicStations.metadata == nil {
 		s.publicStations.metadata = make(map[string]identity.StationMetadata)
 	}
@@ -183,6 +185,7 @@ func (s *Store) resetPublicStationsLocked() {
 	clear(s.publicStations.samples)
 	clear(s.publicStations.clients)
 	clear(s.publicStations.receptions)
+	clear(s.publicStations.sbf)
 	s.publicStations.metadata = maps.Clone(s.publicStations.configuredMetadata)
 }
 

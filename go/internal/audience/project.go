@@ -44,10 +44,10 @@ func ProjectPublic(f *ingest.RawFrame) (*ingest.RawFrame, bool) {
 	if err != nil || !c.PublicEligible() {
 		return nil, false
 	}
-	// MeasEpoch groups can span constellations. Their GNF1 header has no signal
+	// MeasEpoch and SatVisibility can span constellations. Their GNF1 header has no signal
 	// identity. Publish station activity only under an unrestricted attributed
 	// grant until individual SBF signals are projected through the allow-list.
-	if f.MsgType == ingest.SBFMeasEpochBlock && len(f.SBFHeader) != 0 &&
+	if (f.MsgType == ingest.SBFMeasEpochBlock || f.MsgType == ingest.SBFSatVisibilityBlock) && len(f.SBFHeader) != 0 &&
 		(!c.PublicAttributed() || len(c.Publication.Signals) != 0) {
 		return nil, false
 	}

@@ -870,6 +870,9 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 			s.applySBFNavigation(f, page)
 			return
 		}
+		if f.MsgType == ingest.SBFMeasEpochBlock || f.MsgType == ingest.SBFSatVisibilityBlock {
+			s.recordSBFSky(f)
+		}
 		if f.Source != "" && f.HasSBFCodeMeasurement() {
 			at := f.ObservationTime()
 			s.capMu.Lock()

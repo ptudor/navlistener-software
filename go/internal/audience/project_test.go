@@ -217,3 +217,20 @@ func TestProjectPublicNeverCarriesReceiverSolution(t *testing.T) {
 		}
 	}
 }
+
+func TestSBFStationSkyRequiresUnrestrictedAttribution(t *testing.T) {
+	for _, block := range []int{ingest.SBFMeasEpochBlock, ingest.SBFSatVisibilityBlock} {
+		f := &ingest.RawFrame{MsgType: block, SBFHeader: make([]byte, 8), Observer: contextFor(identity.AggregatePublicAnonymous, identity.MetadataNone)}
+		if _, ok := ProjectPublic(f); ok {
+			t.Fatal("anonymous receiver sky escaped")
+		}
+		f.Observer = contextFor(identity.AggregatePublicAttributed, identity.MetadataFull)
+		if _, ok := ProjectPublic(f); !ok {
+			t.Fatal("attributed sky dropped")
+		}
+		f.Observer.Publication.Signals = []identity.Signal{{GnssID: 0, SigID: 0}}
+		if _, ok := ProjectPublic(f); ok {
+			t.Fatal("multi-signal sky escaped restricted grant")
+		}
+	}
+}

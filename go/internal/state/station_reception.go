@@ -1,6 +1,7 @@
 package state
 
 import (
+	"maps"
 	"math"
 	"time"
 
@@ -105,7 +106,11 @@ func (s *Store) mergeStationReception(out map[string]FeedSV, now time.Time) {
 		station := receptionFeedStation{id: id, at: snapshot.at, sats: append([]ingest.SatCN0(nil), snapshot.sats...)}
 		stations = append(stations, station)
 	}
+	pairs := maps.Clone(s.publicStations.sbf)
 	s.rfMu.Unlock()
+	for id, pair := range pairs {
+		pair.merge(out, id, now)
+	}
 
 	for _, station := range stations {
 		lastSeenS := int(now.Sub(station.at).Seconds())
