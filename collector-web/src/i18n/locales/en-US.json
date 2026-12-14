@@ -196,6 +196,7 @@
     "age_title": "Time since the last reception"
   },
   "receiver": {
+    "my_stations": "My Stations",
     "interference": "Interference · operator access",
     "location_derived": "Approximate area · {latitude}°, {longitude}° · Receiver-derived",
     "location_surveyed": "Surveyed site · {latitude}°, {longitude}°",

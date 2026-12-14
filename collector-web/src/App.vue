@@ -684,7 +684,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section id="observers" class="content-section" aria-labelledby="receiver-heading">
-      <div class="section-heading"><div><h2 id="receiver-heading"><span class="section-index" aria-hidden="true">02</span>{{ t('receiver.heading') }}</h2><p>{{ t('receiver.description') }}</p></div><span class="section-label">{{ observerTotal }}</span></div>
+      <div class="section-heading"><div><h2 id="receiver-heading"><span class="section-index" aria-hidden="true">02</span>{{ t('receiver.heading') }}</h2><p>{{ t('receiver.description') }} <a href="https://stations.intsat.net/stations/">{{ t('receiver.my_stations') }} ↗</a></p></div><span class="section-label">{{ observerTotal }}</span></div>
       <div class="panel">
         <article v-for="observer in observers" :key="observer.id" class="receiver">
           <div class="receiver-identity">
