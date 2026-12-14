@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ReceiverInterference from './components/ReceiverInterference.vue'
 import CoverageMap from './components/CoverageMap.vue'
 import HighAccuracyService from './components/HighAccuracyService.vue'
 import QzssL1s from './components/QzssL1s.vue'
@@ -476,7 +477,22 @@ function handleVisibility() {
   else if (!paused.value) refresh()
 }
 
+const operatorStation = ref(null)
+function operatorRoute() {
+  const hash = window.location.hash
+  operatorStation.value = null
+  if (props.page !== 'overview') return
+  if (hash === '#interference') operatorStation.value = ''
+  if (hash.startsWith('#interference/')) {
+    try { operatorStation.value = decodeURIComponent(hash.slice('#interference/'.length)).slice(0, 256) } catch { return }
+  }
+  if (operatorStation.value !== null) window.scrollTo(0, 0)
+  else if (hash) nextTick(() => document.getElementById(hash.slice(1))?.scrollIntoView())
+}
+
 onMounted(() => {
+  window.addEventListener('hashchange', operatorRoute)
+  operatorRoute()
   theme.value = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
   document.addEventListener('visibilitychange', handleVisibility)
   if (props.page === 'overview') {
@@ -486,6 +502,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', operatorRoute)
   document.removeEventListener('visibilitychange', handleVisibility)
   clearTimeout(refreshTimer)
   clearInterval(ageTimer)
@@ -522,6 +539,9 @@ onBeforeUnmount(() => {
     <CoverageMap :locale="props.locale" full />
   </main>
 
+  <main v-else-if="operatorStation !== null" id="overview" class="wrap" tabindex="-1">
+    <ReceiverInterference :requested="operatorStation" :observers="observers" />
+  </main>
   <main v-else id="overview" class="wrap" tabindex="-1">
     <CoverageMap :locale="props.locale" @activity="updateCoverageActivity" />
 
@@ -669,6 +689,7 @@ onBeforeUnmount(() => {
         <article v-for="observer in observers" :key="observer.id" class="receiver">
           <div class="receiver-identity">
             <h3>{{ t('receiver.name', { number: observer.number }) }}</h3>
+            <a class="receiver-rf" :href="'#interference/' + encodeURIComponent(observer.id)">{{ t('receiver.interference') }} ↗</a>
             <p v-if="observer.publicLabel" class="receiver-model">{{ observer.publicLabel }}</p>
             <p v-if="observer.locationLabel" class="receiver-note">{{ observer.locationLabel }}</p>
             <p v-if="observer.clientStatus.length" class="receiver-note">

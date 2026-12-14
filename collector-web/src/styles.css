@@ -328,3 +328,5 @@ footer .wrap { padding-block: 26px; color: var(--muted); font-size: 11px; }
 .l1s-content dd { margin: 0; }
 .l1s-reports .l1s-instruction { white-space: normal; min-width: 12rem; max-width: 30rem; }
 .l1s-content ul { padding-inline-start: 1.2rem; }
+
+.receiver-rf { display:inline-block; font-size:12px; margin-block:4px 9px; color:var(--accent-hover) }
