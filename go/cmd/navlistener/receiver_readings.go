@@ -1,0 +1,160 @@
+package main
+
+import (
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/ptudor/navlistener/internal/ingest"
+)
+
+// Expose bounded, current station observations only on the private metrics
+// listener. Slots are array positions, never frequencies or receiver text.
+// Replace a complete group on every report so vanished bands disappear.
+type readingKey struct{ station, group string }
+type readingGroup struct {
+	at     time.Time
+	ttl    time.Duration
+	points []prometheus.Metric
+}
+type receiverReadings struct {
+	sync.Mutex
+	groups map[readingKey]readingGroup
+}
+
+var readings = &receiverReadings{groups: make(map[readingKey]readingGroup)}
+var readingDesc = prometheus.NewDesc("navlistener_receiver_reading",
+	"Recent receiver readings by station, field and zero-based slot. Timestamp fields are Unix seconds.",
+	[]string{"station", "field", "slot"}, nil)
+
+func init()                                                   { prometheus.MustRegister(readings) }
+func (*receiverReadings) Describe(ch chan<- *prometheus.Desc) { ch <- readingDesc }
+func (r *receiverReadings) snapshot(now time.Time) []prometheus.Metric {
+	r.Lock()
+	defer r.Unlock()
+	var points []prometheus.Metric
+	for k, g := range r.groups {
+		if now.Sub(g.at) > g.ttl {
+			delete(r.groups, k)
+			continue
+		}
+		points = append(points, g.points...)
+	}
+	return points
+}
+func (r *receiverReadings) Collect(ch chan<- prometheus.Metric) {
+	for _, m := range r.snapshot(time.Now()) {
+		ch <- m
+	}
+}
+func (r *receiverReadings) observe(f *ingest.RawFrame) {
+	at := f.ObservationTime()
+	if at.IsZero() {
+		return
+	}
+	var points []prometheus.Metric
+	emit := func(field string, slot int, v float64) {
+		points = append(points, prometheus.MustNewConstMetric(readingDesc, prometheus.GaugeValue, v, f.Source, field, strconv.Itoa(slot)))
+	}
+	put := func(field string, v int64) { emit(field, 0, float64(v)) }
+	flag := func(field string, on bool) {
+		if on {
+			put(field, 1)
+		} else {
+			put(field, 0)
+		}
+	}
+	finish := func(group string, ttl time.Duration) {
+		k := readingKey{f.Source, group}
+		r.Lock()
+		if at.After(r.groups[k].at) {
+			r.groups[k] = readingGroup{at, ttl, points}
+		}
+		r.Unlock()
+		points = nil
+	}
+	const recent = 20 * time.Second
+	if d := f.Details; d != nil && d.Attention != nil {
+		a := d.Attention
+		put("lamp_time", at.Unix())
+		flag("panel", a.Panel)
+		put("active", int64(a.Active))
+		put("displayed", int64(a.Displayed))
+		put("lamp", map[string]int64{"off": 0, "steady": 1, "flashing": 2}[a.Lamp])
+		put("policy", map[string]int64{"normal": 0, "three_seconds": 1, "one_second": 2, "record_only": 3}[a.Mode])
+		put("period_ms", int64(a.PeriodMS))
+		put("signature", int64(a.Signature))
+		put("crossings", int64(a.Crossings))
+		put("matches", int64(a.Matches))
+		if t := d.Timing; t != nil && t.GNSS.Flags&1 != 0 {
+			flag("pps", t.GNSS.LastRiseMS > 0 && d.UptimeMS >= t.GNSS.LastRiseMS && d.UptimeMS-t.GNSS.LastRiseMS <= 1500)
+		}
+		finish("lamp", recent)
+	}
+	if f.Solution != nil && f.Solution.PVT != nil {
+		p := f.Solution.PVT
+		put("fix_time", at.Unix())
+		put("fix_type", int64(p.FixType))
+		flag("fix", p.FixFlags&1 != 0 && p.FixType >= 2 && p.FixType <= 4)
+		put("satellites", int64(p.NumSV))
+		if p.HAccMM != 0 && p.HAccMM != 0xffffffff {
+			emit("accuracy_m", 0, float64(p.HAccMM)/1000)
+		}
+		finish("fix", recent)
+	}
+	rf := f.RF
+	if rf == nil {
+		return
+	}
+	if s := rf.RFStatus; s != nil {
+		put("rf_time", at.Unix())
+		put("auth_flags", int64(s.Flags&3))
+		put("band_count", int64(len(s.Bands)))
+		for i, b := range s.Bands[:min(len(s.Bands), 16)] {
+			emit("mode", i, float64(b.Mode))
+			emit("center_hz", i, float64(b.CenterHz))
+			emit("width_khz", i, float64(b.BandwidthKHz))
+			emit("antenna", i, float64(b.Antenna))
+			if b.PowerDBM != nil {
+				emit("power_dbm", i, float64(*b.PowerDBM))
+			}
+		}
+		finish("sbf", recent)
+	}
+	if s := rf.SignalSecurity; s != nil {
+		put("security_time", at.Unix())
+		if s.JamEnabled {
+			put("security_jam", int64(s.JamState))
+		}
+		if s.SpoofEnabled {
+			put("security_spoof", int64(s.SpoofState))
+		}
+		for i, c := range s.Centers[:min(len(s.Centers), 16)] {
+			if c.Jammed {
+				emit("flagged_hz", i, float64(c.KHz)*1000)
+			}
+		}
+		finish("security", 45*time.Second)
+	}
+	if len(rf.Bands) > 0 {
+		put("monitor_time", at.Unix())
+		for i, b := range rf.Bands[:min(len(rf.Bands), 8)] {
+			emit("block", i, float64(b.Block))
+			emit("agc", i, float64(b.AGC))
+			emit("noise", i, float64(b.NoiseLevel))
+			emit("cw", i, float64(b.CWSuppress))
+			emit("jam", i, float64(b.JamState))
+		}
+		finish("monitor", recent)
+	}
+	if s := rf.Status; s != nil {
+		for i, b := range s.FrontEnds[:min(len(s.FrontEnds), 16)] {
+			emit("front_end", i, float64(b.ID))
+			if b.GainDB != nil {
+				emit("gain_db", i, float64(*b.GainDB))
+			}
+		}
+		finish("gain", recent)
+	}
+}

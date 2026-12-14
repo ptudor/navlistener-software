@@ -32,7 +32,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"interference\",state!=\"clear\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"interference\"}[$__rate_interval])) > 0)",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"interference\",state!=\"clear\"}[$__rate_interval]) / on(station) group_left() (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"interference\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{station}} · {{state}}",
           "range": true,
           "datasource": {
@@ -87,7 +87,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\",state!=\"clear\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\"}[$__rate_interval])) > 0)",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\",state!=\"clear\"}[$__rate_interval]) / on(station) group_left() (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{station}} · {{state}}",
           "range": true,
           "datasource": {
@@ -142,7 +142,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\",state!=\"off\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\"}[$__rate_interval])) > 0)",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\",state!=\"off\"}[$__rate_interval]) / on(station) group_left() (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{station}} · {{state}}",
           "range": true,
           "datasource": {
@@ -197,7 +197,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"cause\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\"}[$__rate_interval])) > 0)",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"cause\"}[$__rate_interval]) / on(station) group_left() (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{station}} · {{state}}",
           "range": true,
           "datasource": {
@@ -333,6 +333,222 @@
       "fieldConfig": {
         "defaults": {
           "min": 0,
+          "unit": "short",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "title": "Reported centers · MHz",
+      "description": "Receiver-reported centers by slot. Manual notches can also have a center. See mode in the operator view.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"center_hz|flagged_hz\"} / 1e6",
+          "legendFormat": "{{station}} · {{field}} {{slot}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "MHz",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "title": "Fix, PPS and lamp",
+      "description": "Fix and recent PPS use 1 for present. Lamp 0 is off, 1 steady and 2 flashing.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=~\"fix|pps|lamp\"}",
+          "legendFormat": "{{station}} · {{field}} {{slot}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "title": "Septentrio front-end gain",
+      "description": "Front-end gain in dB by slot. Unlocked readings are absent.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=\"gain_db\"}",
+          "legendFormat": "{{station}} · {{field}} {{slot}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dB",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "title": "u-blox automatic gain control",
+      "description": "Receiver AGC counts by slot.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "navlistener_receiver_reading{station=~\"$station\",field=\"agc\"}",
+          "legendFormat": "{{station}} · {{field}} {{slot}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
           "unit": "short",
           "custom": {
             "lineInterpolation": "stepAfter",

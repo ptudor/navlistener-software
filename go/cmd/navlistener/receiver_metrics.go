@@ -15,6 +15,10 @@ var receiverReports = promauto.NewCounterVec(prometheus.CounterOpts{
 }, []string{"station", "measurement", "state"})
 
 func recordReceiver(f *ingest.RawFrame) {
+	if f.RF == nil && f.Details == nil && f.Solution == nil {
+		return
+	}
+	readings.observe(f)
 	// Pre-create each possible state with the first sample so increase()
 	// includes the first brief warning after a quiet baseline.
 	initStates := func(measurement string, states ...string) {
