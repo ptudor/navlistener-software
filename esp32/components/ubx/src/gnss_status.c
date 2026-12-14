@@ -39,7 +39,8 @@ int gnss_signal_kind(uint8_t g, uint8_t sig)
 static bool locked_row(const uint8_t *r) { return r[0] < 8 && r[0] != 4 && r[1] && r[6] && r[7] >= 4 && r[7] <= 7; }
 uint8_t gnss_status_counted_jam(const gnss_status_t *s, int64_t now)
 {
-    return s->jam == 2 && jam_pulse_explains(&s->pulse, now) ? 1 : s->jam;
+    (void)now;
+    return s->jam;
 }
 static void set_counted_jam(gnss_status_t *s, uint8_t counted, bool first, int64_t now)
 {
@@ -49,19 +50,7 @@ static void set_counted_jam(gnss_status_t *s, uint8_t counted, bool first, int64
     }
     s->jam_counted = counted;
 }
-// A crossing is explained for a bounded time even if the next RF report is missing. Ordinary
-// receiver traffic advances the cached event state; displays and ATTENTION also calculate it
-// directly for the time at which they are read.
-static void jam_tick(gnss_status_t *s, int64_t now)
-{
-    if (!s->rf_valid || !fresh(s->rf_ms, now)) return;
-    set_counted_jam(s, gnss_status_counted_jam(s, now), false, now);
-}
-// One jamming reading, with a signature of the frequencies it flags. The first makes the
-// baseline, which is an event only as an alarm. A warning-level crossing of a periodic source
-// the tracker knows is no event and no cause for attention: the state those follow leaves it
-// out, and takes it in again if the flags outlast a crossing. Critical jamming never trains
-// the tracker and always counts at once.
+// Record every transition. Periodicity changes presentation only by explicit policy.
 static void jam_reading(gnss_status_t *s, uint8_t jam, uint32_t signature, bool first, int64_t now)
 {
     if (jam == 3) {
@@ -84,7 +73,6 @@ void gnss_status_feed(gnss_status_t *s, uint8_t cls, uint8_t id,
     if (!p) return;
     const bool mon_rf = cls == 0x0a && id == 0x38 && len >= 4 && p[0] == 0 && p[1] && len == 4u + 24u*p[1];
     const bool sec_sig = cls == 0x27 && id == 9 && rf_sec_sig_valid(p, len);
-    if (!sec_sig && !(mon_rf && !s->sec_sig)) jam_tick(s, now);
     if (cls == 0x0d && id == 1 && len == 16 && !(p[14] & 0xc0) && le32(p) < 604800000) {
         s->tp_valid=true; s->tp_flags=p[14]; s->tp_ref=p[15]; s->tp_ms=now;
     } else if (mon_rf) {

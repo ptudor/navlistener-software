@@ -23,6 +23,7 @@ bool observer_board_sensor_settings(void);
 // 20%; subsequent boots restore the saved setting before enabling PWM.
 void observer_board_set_brightness(unsigned percent);
 void observer_board_cycle_brightness(void);
+void observer_attention_control(const uint8_t *body, size_t size);
 // Peripheral identification, GNSS-only RTC startup and the two-colour panel.
 esp_err_t observer_board_start(void);
 // The identifiers a commissioning record binds (docs/COMMISSIONING.md §2), read from the
@@ -56,7 +57,7 @@ typedef struct {
         int32_t ma;
     } rail[3];
     bool rail_alert;             // the rail monitor reported an alert within the last minute
-    // The receiver's GNSS_ATTENTION_* flags (gnss_status.h), each held 10 s from its last
+    // The receiver's GNSS_ATTENTION_* flags (gnss_status.h), normally held 10 s from its last
     // report. These, rail_alert and reception_alarm are what the ATTENTION lamp is lit for.
     uint8_t receiver_attention;
     bool rtc_temperature_valid;

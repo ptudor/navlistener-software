@@ -1,5 +1,6 @@
 #include "update_runtime.h"
 #include "board.h"
+#include "attention.h"
 #include "reception_runtime.h"
 #include "sdkconfig.h"
 #include "board_reservations.h"
@@ -90,7 +91,45 @@ static panel_boot_t boot_sequence;
 enum { PANEL_ATTENTION_OFF, PANEL_ATTENTION_ON, PANEL_ATTENTION_FLASHING };
 static atomic_uint panel_attention;
 static uint8_t receiver_attention;
+// Set from a usable manifest before the tasks start. NULL for unsupported boards.
+static const observer_board_t *board;
 static bool rail_attention;
+static portMUX_TYPE policy_lock = portMUX_INITIALIZER_UNLOCKED;
+static attention_policy_t lamp_policy;
+static attention_state_t lamp_state;
+static uint16_t active_causes, displayed_causes;
+
+void observer_attention_control(const uint8_t *body, size_t size)
+{
+    attention_policy_t policy = attention_decode(body, size, esp_timer_get_time()/1000);
+    taskENTER_CRITICAL(&policy_lock);
+    lamp_policy = policy;
+    taskEXIT_CRITICAL(&policy_lock);
+}
+
+// Observer tag 28 v1. Report the commanded lamp mode even between flash edges.
+static size_t append_attention(uint8_t *b, size_t n, size_t cap, const gnss_status_t *s)
+{
+    if (n + 23 > cap) return n;
+    uint8_t *v = b+n;
+    v[0]=28; v[1]=0; v[2]=20; v+=3;
+    v[0]=1;
+    v[1]=(board && board->panel_status_byte ? 1 : 0) | (lamp_state.matched ? 2 : 0);
+    v[2]=(displayed_causes & GNSS_ATTENTION_FLASHING) ? 2 : displayed_causes ? 1 : 0;
+    v[3]=lamp_state.mode;
+    v[4]=active_causes>>8; v[5]=(uint8_t)active_causes;
+    v[6]=displayed_causes>>8; v[7]=(uint8_t)displayed_causes;
+    uint32_t sig=s->pulse.known ? s->pulse.source : 0;
+    unsigned period=s->pulse.known ? s->pulse.period_ms : 0;
+    unsigned count=s->pulse.known ? s->pulse.crossings : 0;
+    v[8]=period>>8; v[9]=(uint8_t)period;
+    v[10]=count>>8; v[11]=(uint8_t)count;
+    for (int i=0;i<4;i++) {
+        v[12+i]=(uint8_t)(sig>>(24-8*i));
+        v[16+i]=(uint8_t)(lamp_state.matches>>(24-8*i));
+    }
+    return n+23;
+}
 // The RTK_STAT pin's latest change of state (rtk_stat.h), from the panel refresh task, which
 // samples it for the RTK lamp: RTK_STAT_REPORT | changes << 8 | state, taken by the board
 // task to log; 0 when none waits.
@@ -112,9 +151,6 @@ static const struct { observer_board_t board; bool driven; } known[] = {
     {NVF_BOARD_MAX_ROW, CONFIG_NVF_BOARD_SUPPORT_MAX},
     {NVF_BOARD_P3_ROW, CONFIG_NVF_BOARD_SUPPORT_MOSAIC_P3},
 };
-// Set once by observer_board_manifest, before the tasks that read them start. The board is
-// NULL, and nothing is listed, unless a usable manifest names a board this image drives.
-static const observer_board_t *board;
 static eeprom_capabilities_t listed;
 static observer_rtc_part_t rtc_part;
 static bool thermocouple_listed, imu_listed, barometer_listed, magnetometer_listed, rails_listed;
@@ -1195,6 +1231,7 @@ static void timing_poll(const gnss_status_t *status)
     size_t length=observer_timing_encode(body,sizeof body,&report.timing,esp_timer_get_time()/1000);
     if (!length) return;
     length=append_update(body,length,sizeof body);
+    length=append_attention(body,length,sizeof body,status);
     size_t n=gnf1_encode_telem(record,report_now_ns ? report_now_ns() : 0,GNF1_T_OBSERVER,body,length);
     if (n) (void)spool_append(record,n);
     // Same versioned bytes as collector telemetry. A serial capture can produce
@@ -1205,33 +1242,24 @@ static void timing_poll(const gnss_status_t *status)
     hex[2*length]=0;
     ESP_LOGI("pulse_timing","sample=%s",hex);
 }
-// A cause stays held this long after its last report, so that a moment of jamming is a lamp
-// an eye can catch and a line a display has time to show.
-#define ATTENTION_HOLD_MS 10000
-static uint8_t attention_hold(uint8_t flags, int64_t now)
-{
-    static int64_t seen_ms[8];
-    static uint8_t seen;
-    uint8_t held = 0;
-    for (unsigned b = 0; b < 8; b++) {
-        const uint8_t bit = (uint8_t)(1u << b);
-        if (flags & bit) { seen_ms[b] = now; seen |= bit; }
-        if ((seen & bit) && now - seen_ms[b] < ATTENTION_HOLD_MS) held |= bit;
-    }
-    return held;
-}
 // Each pass: what needs attention now, for the lamp and the display, and one log line when
 // that changes. A rail alert that persists is logged again at every rail sample, 30 s apart
 // at most, so it counts for a minute from its last line.
 static void attention_poll(const gnss_status_t *status, uint8_t alarm, int64_t now)
 {
-    receiver_attention = attention_hold(gnss_status_attention(status, now), now);
+    taskENTER_CRITICAL(&policy_lock);
+    const attention_policy_t policy = lamp_policy;
+    taskEXIT_CRITICAL(&policy_lock);
+    const uint8_t raw = gnss_status_attention(status, now);
+    receiver_attention = attention_display(&lamp_state, &policy, status, raw, now);
     rail_attention = rail_alert_logged && now - rail_alert_logged_ms < 60000;
     const bool flashing = (receiver_attention & GNSS_ATTENTION_FLASHING) != 0;
     atomic_store(&panel_attention, flashing ? PANEL_ATTENTION_FLASHING :
                  receiver_attention || rail_attention ? PANEL_ATTENTION_ON : PANEL_ATTENTION_OFF);
     static unsigned logged; // the receiver's flags; bit 8 the reception alarm, bit 9 a rail alert
     const unsigned causes = receiver_attention | (alarm ? 0x100u : 0) | (rail_attention ? 0x200u : 0);
+    active_causes = raw | (causes & 0x300);
+    displayed_causes = causes;
     if (causes == logged) return;
     logged = causes;
     const bool lamp = board && board->panel_status_byte;

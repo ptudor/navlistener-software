@@ -312,6 +312,8 @@ static bool drain_acks(esp_tls_t *tls, int fd)
             if (!renewal_reply(tls, len)) return false;
         } else if (type == 0x09 && s_cfg.update_control) {
             s_cfg.update_control(s_control_frame,len);
+        } else if (type == 0x10 && s_cfg.attention_control) {
+            s_cfg.attention_control(s_control_frame,len);
         } else if((type==0x0b || type==0x0c || type==0x0d) && s_cfg.reception_control) {
             s_cfg.reception_control(type,s_control_frame,len);
         }

@@ -1,4 +1,4 @@
-#include "gnss_status.h"
+#include "attention.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -273,10 +273,7 @@ static void second(gnss_status_t *s, int64_t at_ms, unsigned flagged)
     gnss_status_feed(s, 1, 0x35, sat, sizeof sat, at_ms);
     gnss_status_feed(s, 0x27, 9, sec, sizeof sec, at_ms);
 }
-// A rotating radar on the path that carries L2, B3, E6 and GLONASS L2: one flagged report
-// every 12 s. Its first four crossings are jamming like any other; once the source is known
-// its crossings are neither events nor causes for attention, while the receiver's own state
-// is kept as reported. Flags that outlast a crossing, or name other frequencies, count.
+// A learned period annotates the raw warnings. Every transition still counts.
 static void periodic_source(void)
 {
     static gnss_status_t s;
@@ -296,57 +293,52 @@ static void periodic_source(void)
     assert(s.pulse.known && s.pulse.period_ms == 12000);
     for (unsigned turn = 0; turn < 30; turn++) {
         second(&s, t, path2);
-        assert(s.jam == 2 && s.jam_counted == 1 && s.centers_jammed == 4); // the receiver's state is kept
-        assert(s.event_count == events && gnss_status_attention(&s, t + 400) == 0);
-        for (unsigned i = 1; i < 12; i++) {
-            second(&s, t + 1000 * i, 0);
-            assert(s.event_count == events && gnss_status_attention(&s, t + 1000 * i) == 0);
-        }
+        assert(s.jam_counted == 2 && s.centers_jammed == 4 && s.event_count == ++events);
+        assert(gnss_status_attention(&s, t) == GNSS_ATTENTION_JAMMING && jam_pulse_explains(&s.pulse, t));
+        for (unsigned i = 1; i < 12; i++) second(&s, t + 1000 * i, 0);
+        assert(s.event_count == ++events);
         t += 12000;
     }
-    // Flags on every frequency when a crossing is due: jamming, at once.
     second(&s, t, every);
-    assert(s.jam_counted == 2 && s.event_count == ++events && gnss_status_attention(&s, t) == GNSS_ATTENTION_JAMMING);
-    second(&s, t + 1000, 0);
+    assert(!jam_pulse_explains(&s.pulse, t) && s.event_count == ++events);
+    for (unsigned i = 1; i < 12; i++) second(&s, t + 1000 * i, 0);
     assert(s.event_count == ++events);
-    for (unsigned i = 2; i < 12; i++) second(&s, t + 1000 * i, 0);
-    t += 12000;
-    // The source's own frequencies, due, but staying up: a crossing for two reports, jamming
-    // from the third, and over when they clear.
-    second(&s, t, path2);
-    second(&s, t + 1000, path2);
-    assert(s.jam_counted == 1 && s.event_count == events && gnss_status_attention(&s, t + 1400) == 0);
-    second(&s, t + 2000, path2);
-    assert(s.jam_counted == 2 && s.event_count == ++events && gnss_status_attention(&s, t + 2000) == GNSS_ATTENTION_JAMMING);
-    for (unsigned i = 3; i < 9; i++) second(&s, t + 1000 * i, path2);
-    assert(s.event_count == events && gnss_status_attention(&s, t + 8000) == GNSS_ATTENTION_JAMMING);
-    second(&s, t + 9000, 0);
-    assert(s.jam_counted == 1 && s.event_count == ++events && gnss_status_attention(&s, t + 9000) == 0);
-    for (unsigned i = 10; i < 12; i++) second(&s, t + 1000 * i, 0);
-    t += 12000;
-    // The source is still known, and its next crossing still explained.
-    second(&s, t, path2);
-    assert(s.pulse.known && s.jam_counted == 1 && s.event_count == events && gnss_status_attention(&s, t) == 0);
-    second(&s, t + 1000, 0);
-    // A spoofing report during a crossing records the counted state, not the crossing.
-    for (unsigned i = 2; i < 12; i++) second(&s, t + 1000 * i, 0);
     t += 12000;
     second(&s, t, path2);
-    // The explanation expires even when SEC-SIG does not send a clearing report. A display
-    // or ATTENTION read sees the warning immediately; ordinary receiver traffic advances
-    // the cached event state as well.
-    gnss_status_t expiry = s;
-    const int64_t expired = t + JAM_PULSE_EXPLAIN_MS + 1;
-    const unsigned before_expiry = expiry.event_count;
-    assert(expiry.jam_counted == 1 && gnss_status_counted_jam(&expiry, expired) == 2);
-    assert(gnss_status_attention(&expiry, expired) == GNSS_ATTENTION_JAMMING);
-    uint8_t keepalive[8] = {0}; keepalive[4] = 1;
-    gnss_status_feed(&expiry, 1, 0x35, keepalive, sizeof keepalive, expired);
-    assert(expiry.jam_counted == 2 && expiry.event_count == before_expiry + 1);
-    assert(expiry.event_flags == 1 && expiry.event_states == 2);
+    position(&s, 45, 10, t);
+    uint32_t sig = s.pulse.source;
+    uint8_t frame[] = {1,60,1,sig>>24,sig>>16,sig>>8,sig,0x2e,0xe0,ATT_THREE};
+    attention_policy_t policy = attention_decode(frame,sizeof frame,t);
+    assert(!attention_decode(frame,sizeof frame-1,t).count);
+    for (int mode = ATT_NORMAL; mode <= ATT_RECORD; mode++) {
+        attention_state_t a = {0};
+        policy.rules[0].mode = mode;
+        const uint8_t jam = GNSS_ATTENTION_JAMMING;
+        assert(attention_display(&a,&policy,&s,jam,t) == (mode == ATT_RECORD ? 0 : jam));
+        assert(a.matches == (mode != ATT_NORMAL));
+        assert(attention_display(&a,&policy,&s,0,t+1000) == (mode < ATT_ONE ? jam : 0));
+        assert(attention_display(&a,&policy,&s,0,t+2999) == (mode < ATT_ONE ? jam : 0));
+        assert(attention_display(&a,&policy,&s,0,t+3000) == (mode == ATT_NORMAL ? jam : 0));
+        assert(attention_display(&a,&policy,&s,0,t+10000) == 0);
+    }
+    attention_state_t a = {0};
+    assert(attention_display(&a,&policy,&s,32|8,t) == (32|8));
+    assert(attention_display(&a,&policy,&s,16,t+1) == (32|16|8));
+    a = (attention_state_t){0};
+    policy.until_ms = t;
+    assert(attention_display(&a,&policy,&s,8,t) == 8 && !a.matched);
+    policy.until_ms = t+60000;
+    policy.rules[0].signature++;
+    assert(attention_display(&a,&policy,&s,8,t) == 8 && !a.matched);
+    policy.rules[0].signature--;
+    second(&s, t+1000, path2);
+    second(&s, t+2000, path2);
+    assert(!jam_pulse_explains(&s.pulse, t+2000));
+    assert(attention_display(&a,&policy,&s,8,t+2000) == 8 && !a.matched);
+    assert(s.event_count == ++events);
     uint8_t ns[16] = {0}; ns[7] = 2 << 3;
-    gnss_status_feed(&s, 1, 3, ns, sizeof ns, t + 100);
-    assert(s.event_count == ++events && s.event_flags == 2 && s.event_states == (1 | 2 << 2));
+    gnss_status_feed(&s, 1, 3, ns, sizeof ns, t + 2100);
+    assert(s.event_count == ++events && s.event_flags == 2 && s.event_states == (2 | 2 << 2));
 
     // A receiver whose jamming flag is MON-RF's names no frequency, and is tracked the same.
     static gnss_status_t m;
@@ -361,14 +353,14 @@ static void periodic_source(void)
         if (crossing && gnss_status_attention(&m, at) == GNSS_ATTENTION_JAMMING) counted++;
         if (!crossing) assert(gnss_status_attention(&m, at) == 0);
     }
-    assert(counted == 4 && m.pulse.known && m.pulse.period_ms == 10000 && m.event_count == 8);
+    assert(counted == 18 && m.pulse.known && m.pulse.period_ms == 10000 && m.event_count == 36);
     // A critical MON-RF report at exactly the next turn is never explained or fed to the
     // periodic tracker: critical means interference with no fix.
     const uint16_t crossings = m.pulse.crossings;
     rf[4 + 1] = 3;
     gnss_status_feed(&m, 1, 0x35, sat, sizeof sat, 200000);
     gnss_status_feed(&m, 0x0a, 0x38, rf, sizeof rf, 200000);
-    assert(m.jam == 3 && m.jam_counted == 3 && m.event_count == 9);
+    assert(m.jam == 3 && m.jam_counted == 3 && m.event_count == 37);
     assert(m.pulse.crossings == crossings && gnss_status_attention(&m, 200000) == GNSS_ATTENTION_JAMMING_CRITICAL);
 
     // Nor can a critical report finish the warning report before it and thereby teach a
@@ -461,5 +453,5 @@ int main(void)
     assert(gnss_status_same_place(377000000,-1224000000,377010000,-1224010000));
     assert(!gnss_status_same_place(377000000,-1224000000,357000000,1397000000));
     assert(gnss_status_same_place(0,1799999000,0,-1799999000));
-    puts("GNSS status: tracking, stale data, regional expectations, learned override, movement, RF blocks, SEC-SIG jamming, signal kinds, satellites by name, signals as JSON, fix accuracy, the attention flags and a periodic source left out of them passed");
+    puts("GNSS status: tracking, stale data, regional expectations, learned override, movement, RF blocks, SEC-SIG jamming, signal kinds, satellites by name, signals as JSON, fix accuracy, attention policy leases and raw periodic warnings passed");
 }

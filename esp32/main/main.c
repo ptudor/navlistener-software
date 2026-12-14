@@ -679,6 +679,7 @@ void app_main(void)
         .tunnel_up = tunnel_up,
         .update_control = nvf_update_control,
 #if CONFIG_NVF_BOARD_GNSS_COLOR
+        .attention_control = observer_attention_control,
         .reception_control = reception_control,
 #endif
         .evidence = session_evidence,

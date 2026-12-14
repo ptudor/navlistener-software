@@ -558,45 +558,23 @@ frequencies in MHz. Read the full assessment over USB or in the collector. A pan
 driver has no such lamp, and trouble with the network is not among its causes: the uplink
 column shows that.
 
-One kind of jamming warning does not light the lamp: the beam of a rotating radar crossing
-the antenna, once the observer knows the radar. A long-range L-band radar turns once in 10
-to 12 seconds and transmits inside the band of GPS L2, GLONASS L2, BeiDou B3 and Galileo
-E6, and a ZED-X20P in its sight flags that RF path's four frequencies for one report at
-each crossing. An observer about 30 km from such a radar was flagged in 148 of 152 turns,
-which with the ten-second hold kept its lamp lit 88 % of the time; the receiver's own
-`CFG-SEC-JAMDET_SENSITIVITY_HI` at 0 still left 47 of 50 turns flagged. The firmware
-therefore watches when the flags come and how long they last
-([`jam_pulse.h`](components/ubx/include/jam_pulse.h)):
+All receiver warnings count as events. On u-blox receivers the observer also learns
+recurring patterns from SEC-SIG or MON-RF. Four brief crossings on the same reported
+frequencies must agree on a period between four and twenty seconds. The tracker
+forgets the pattern after two mismatches or ten missed turns. Periodicity alone
+cannot identify the transmitter. Septentrio RFStatus indications always count.
 
-- **A source becomes known** when four warning-level crossings agree: each up for one
-  report, or two when it falls across them; all on the same frequencies; whole turns of one
-  period apart,
-  two of the three intervals single turns; the period between 4 and 20 seconds, including
-  as it adapts to later crossings. A turn may measure a quarter of a second outside that
-  range, which is the timing of the reports and keeps a source at the range's edge; a turn
-  a whole report outside it does not fit. The console
-  says so once: `periodic source: warning flags for one report every 12.0 s on 1227.60
-  1268.52 1278.75 1246.00 MHz, as from a rotating radar`.
-- **Its warning-level crossings then do not count.** Flags that begin when a crossing is due (a quarter
-  of the period either side, 1.5 seconds at most), on the source's frequencies, are neither
-  a cause for ATTENTION nor an interference event for the reports and RF surveys that such
-  events start. A suppressed warning starts counting again after 3.5 seconds even if the
-  receiver sends no clearing RF report. A source may go unflagged for ten turns and still be due.
-- **Everything else counts as before.** A MON-RF critical indication, interference with no
-  fix, counts at once and never trains the tracker. Warning flags still up in a third report
-  count from that report. Flags that come when no crossing is due, or name other frequencies,
-  count at once.
-- **A source is forgotten** after two crossings in a row that fit no turn, or after ten
-  turns without one; `periodic source: gone`. A restart forgets it too, so the lamp lights
-  for the first four crossings after one.
+The default lamp hold is ten seconds after the last warning. A collector operator
+can opt an individual station into a shorter indication for a specific learned
+signature and period. The one and three second settings run from onset and stay
+lit while the warning continues. Record-only leaves the lamp unchanged. A frequency
+change, prolonged warning, missing fix or expired policy restores normal handling.
+Critical and authenticity warnings always flash. The receiver display and event
+counter include every warning regardless of lamp settings.
 
-The receiver's state is not altered: the telemetry carries every flag as the receiver gave
-it, and `RF:` and `rf lna` show it, the latter with `periodic_ms` while a source is known.
-The display's GNSS page reads `PULSE 12s` in place of `JAM NONE`. What this gives up is
-a jammer keyed for a second at a time on a radar's beat and on its frequencies: the lamp
-would not show it, and the telemetry would. The tracker judges timing alone; it does not
-know what the source is. It follows the u-blox receivers' flags, SEC-SIG's or MON-RF's; a
-Septentrio receiver's interference indication counts as it comes.
+Timing telemetry carries the commanded lamp state, panel presence, active and
+displayed causes, learned period, signature, crossing count and policy matches.
+The board cannot sense whether a physical LED actually lights.
 
 ### Status display
 

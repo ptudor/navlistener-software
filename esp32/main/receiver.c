@@ -87,7 +87,7 @@ static portMUX_TYPE health_lock = portMUX_INITIALIZER_UNLOCKED;
 static void log_periodic_source(bool known)
 {
     if (!known) {
-        ESP_LOGI(TAG, "periodic source: gone; warning flags count as jamming again");
+        ESP_LOGI(TAG, "periodic source: gone");
         return;
     }
     char named[96] = "";
@@ -98,9 +98,7 @@ static void log_periodic_source(bool known)
         if (n < 0) break;
         used += (size_t)n;
     }
-    ESP_LOGW(TAG, "periodic source: warning flags for one report every %ld.%ld s%s%s%s, as from a rotating "
-                  "radar. Timely warnings no longer count as events or for ATTENTION; critical flags and "
-                  "warnings that last, come when none is due or name other frequencies still do",
+    ESP_LOGW(TAG, "periodic source: warning flags for one report every %ld.%ld s%s%s%s",
              (long)((health.pulse.period_ms + 50) / 1000), (long)((health.pulse.period_ms + 50) % 1000 / 100),
              health.flagged_last ? " on" : "", named, health.flagged_last ? " MHz" : "");
 }

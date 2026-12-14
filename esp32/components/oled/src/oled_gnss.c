@@ -76,8 +76,7 @@ void oled_gnss_from_status(oled_gnss_t *out, const gnss_status_t *s, int64_t now
         out->antenna = shorted ? OLED_ANTENNA_SHORT : open ? OLED_ANTENNA_OPEN : ok ? OLED_ANTENNA_OK : OLED_ANTENNA_UNKNOWN;
     }
     if (s->rf_valid && fresh(s->rf_ms, now)) {
-        // The state the ATTENTION lamp follows, and beside it the period of a source whose
-        // crossings that state leaves out (jam_pulse.h).
+        // Keep the raw warning visible alongside any learned period.
         out->jam = gnss_status_counted_jam(s, now) & 3;
         if (s->pulse.known) {
             const int32_t seconds = (s->pulse.period_ms + 500) / 1000;

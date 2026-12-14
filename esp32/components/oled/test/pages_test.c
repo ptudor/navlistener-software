@@ -686,7 +686,7 @@ static void from_receiver(void)
     assert(g.spoof == OLED_RF_CRITICAL);
 
     // A periodic source: MON-RF's jamming flag for one report in ten. Once it is known, the
-    // page's jamming state leaves its crossings out and its period stands beside it.
+    // page's jamming state includes its crossings and its period stands beside it.
     static gnss_status_t radar;
     oled_gnss_t r;
     uint8_t turn[4 + 24] = {0};
@@ -697,7 +697,7 @@ static void from_receiver(void)
         gnss_status_feed(&radar, 0x0a, 0x38, turn, sizeof turn, at);
         oled_gnss_from_status(&r, &radar, at);
         if (at == 21000 || at == 51000) assert(r.jam == OLED_RF_WARNING && r.pulse_s == 0); // not yet known
-        if (at == 61000 || at == 71000) assert(radar.jam == 2 && r.jam == OLED_RF_NONE && r.pulse_s == 10);
+        if (at == 61000 || at == 71000) assert(radar.jam == 2 && r.jam == OLED_RF_WARNING && r.pulse_s == 10);
         if (at == 65000) assert(r.jam == OLED_RF_NONE && r.pulse_s == 10);
     }
     // With no clearing RF report, the crossing still stops being explained after its hard

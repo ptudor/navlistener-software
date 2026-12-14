@@ -1,16 +1,7 @@
 #ifndef JAM_PULSE_H
 #define JAM_PULSE_H
-// Warning-level jamming flags that come one report at a time at a steady period: the beam
-// of a rotating radar crossing the antenna. A long-range L-band radar turns once in 10 to
-// 12 seconds and
-// transmits inside the band of GPS L2, GLONASS L2, BeiDou B3 and Galileo E6, and a receiver
-// within its sight reports each crossing as jamming, for one report, on the frequencies of
-// that RF path (esp32/README.md, The ATTENTION lamp). The tracker recognises such a source
-// from the reports themselves and says of the flags now up whether they are its next
-// crossing, so that an observer beside an airway is not held in alarm by its radar. It
-// judges only when warning flags arrive and how long they last: flags that outlast a crossing,
-// arrive when none is due or name other frequencies are never a crossing. Critical receiver
-// states do not enter this tracker.
+// Learn repeated brief u-blox warning patterns without attributing their source.
+// The tracker labels crossings. The station policy controls lamp timing.
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
