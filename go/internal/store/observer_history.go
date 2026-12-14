@@ -80,11 +80,14 @@ func (q ObserverSampleQuery) Validate() error {
 	if !identity.ValidOpaqueObserverID(q.Observer) || strings.ContainsRune(q.Observer, 0) || len(q.Observer) > ObserverHistoryMaxIDBytes {
 		return fmt.Errorf("observer must be nonempty UTF-8, without NUL, at most %d bytes", ObserverHistoryMaxIDBytes)
 	}
-	if q.Kind != "environment" && q.Kind != "timing" && q.Kind != "network" {
-		return fmt.Errorf("kind must be environment, timing or network")
+	if q.Kind != "environment" && q.Kind != "timing" && q.Kind != "network" && q.Kind != "interference" {
+		return fmt.Errorf("kind must be environment, timing, network or interference")
 	}
 	if q.Since.IsZero() || q.Until.IsZero() || q.Since.After(q.Until) || q.Until.Sub(q.Since) > ObserverHistoryMaxWindow {
 		return fmt.Errorf("history window must be ordered and at most 30 days")
+	}
+	if q.Kind == "interference" && q.Until.Sub(q.Since) > 10*time.Minute {
+		return fmt.Errorf("interference history window exceeds ten minutes")
 	}
 	if q.Limit < 1 || q.Limit > ObserverHistoryMaxLimit || q.Offset < 0 || q.Offset > ObserverHistoryMaxOffset {
 		return fmt.Errorf("limit must be 1..500 and offset 0..100000")
@@ -137,7 +140,7 @@ func (s *Store) QueryObserverSamples(ctx context.Context, q ObserverSampleQuery)
 	}
 	// Protect the reader from oversized historical records before transferring
 	// them to Go. A rejected record fails the page; it is never silently skipped.
-	rows, err := s.pool.Query(ctx, `SELECT received_at, sample_time,
+	query := `SELECT received_at, sample_time,
 		CASE WHEN octet_length(source_session) <= 256 THEN source_session END,
 		source_seq,
 		CASE WHEN octet_length(hardware_trust) <= 32 THEN hardware_trust END,
@@ -146,10 +149,36 @@ func (s *Store) QueryObserverSamples(ctx context.Context, q ObserverSampleQuery)
 			THEN data END
 		FROM observer_samples
 		WHERE collector_instance_id = $1 AND source_id = $2 AND kind = $3
-		AND received_at >= $4 AND received_at <= $5`+scope+`
+		AND received_at >= $4 AND received_at <= $5` + scope + `
 		ORDER BY received_at, ts, source_session COLLATE "C" NULLS FIRST,
 			source_seq NULLS FIRST, sample_time NULLS FIRST, hardware_trust COLLATE "C", data::text COLLATE "C"
-		LIMIT $6 OFFSET $7`, args...)
+		LIMIT $6 OFFSET $7`
+	if q.Kind == "interference" {
+		// Keep source and receipt bounds on both hypertables. Only allowlisted
+		// measurements cross this projection. No raw frames, ephemerides or positions.
+
+		query = `SELECT received_at,sample_time,source_session,source_seq,hardware_trust,
+    CASE WHEN octet_length(body::text)<=$8 THEN body END
+   FROM (
+    SELECT local_received_at AS received_at,sample_time,source_session,source_seq,hardware_trust,
+      CASE WHEN kind='solution' THEN jsonb_build_object('fix_type',data#>'{pvt,fix_type}',
+        'fix_flags',data#>'{pvt,fix_flags}','satellites',data#>'{pvt,num_sv}','accuracy_mm',data#>'{pvt,h_acc_mm}')
+       ELSE jsonb_build_object('rf_status',data->'rf_status','signal_security',data->'signal_security','bands',data->'Bands') END AS body
+    FROM rf_samples WHERE collector_instance_id=$1 AND source_id=$2 AND $3::text='interference'
+     AND kind IN ('jamming','combined','solution') AND ts >= $4 AND ts <= $5
+     AND local_received_at >= $4 AND local_received_at <= $5 AND sample_time >= $4 AND sample_time <= $5
+     AND (data ? 'pvt' OR data ? 'rf_status' OR data ? 'signal_security' OR jsonb_typeof(data->'Bands')='array')` + scope + `
+    UNION ALL
+    SELECT received_at,sample_time,source_session,source_seq,hardware_trust,
+      jsonb_build_object('attention',data->'attention') AS body
+    FROM observer_samples WHERE collector_instance_id=$1 AND source_id=$2 AND kind='timing'
+     AND ts >= $4 AND ts <= $5 AND received_at >= $4 AND received_at <= $5
+     AND sample_time >= $4 AND sample_time <= $5 AND data ? 'attention'` + scope + `
+    ) readings
+   ORDER BY received_at,sample_time,source_session COLLATE "C",source_seq,body::text COLLATE "C"
+   LIMIT $6 OFFSET $7`
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return page, fmt.Errorf("observer history query: %w", err)
 	}

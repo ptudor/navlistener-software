@@ -243,6 +243,8 @@ func (b *agcBaseline) relearned(now time.Time) (at *int64, accepted *float64) {
 // rfStation is one observer's RF-environment state: per-band front-end state and the
 // derived C/N₀-vs-elevation residual (the spoofing gate).
 type rfStation struct {
+	receiver [2]receiverTrack
+	edges    [2][]ReceiverTransition
 	id       string
 	lastSeen time.Time
 	bands    map[int]*rfBand
@@ -313,6 +315,7 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 		s.rf[f.Source] = st
 	}
 	st.lastSeen = recv
+	st.observeReceiver(f)
 	updateRFReading(&st.rfStatus, f, f.RF.RFStatus)
 	updateRFReading(&st.security, f, f.RF.SignalSecurity)
 	updateRFReading(&st.securityLog, f, f.RF.SecurityLog)

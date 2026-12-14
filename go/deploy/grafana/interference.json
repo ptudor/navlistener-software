@@ -1,0 +1,371 @@
+{
+  "uid": "navlisten-interference",
+  "title": "Receiver interference",
+  "description": "Choose a station to compare receiver reports, authenticity warnings and panel indications. Missing reports leave gaps.",
+  "schemaVersion": 39,
+  "timezone": "utc",
+  "refresh": "15s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "tags": [
+    "NavListen",
+    "RF"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Interference · affected reports",
+      "description": "Canceled and unmitigated are the highest reported Septentrio mode in a sample. Warning and critical come from u-blox.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"interference\",state!=\"clear\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"interference\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{station}} · {{state}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "percentunit",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "title": "Authenticity · flagged reports",
+      "description": "Receiver flags alone do not establish spoofing. A combined flag represents both tests.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\",state!=\"clear\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{station}} · {{state}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "percentunit",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "ATTENTION · displayed time",
+      "description": "Fraction of timing reports commanding a steady or flashing indication, including holds.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\",state!=\"off\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{station}} · {{state}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "percentunit",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "ATTENTION · active causes",
+      "description": "Fractions of timing reports with active receiver causes. Multiple causes can coexist.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"cause\"}[$__rate_interval]) / on(station) group_left (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"lamp\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{station}} · {{state}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "percentunit",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "Matched warnings · reports per minute",
+      "description": "A zero means no shortened indication was applied. Station rules never change receiver observations.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "60 * rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"matched\"}[$__rate_interval])",
+          "legendFormat": "{{station}} · {{state}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "Coverage · reports per second",
+      "description": "Check coverage before interpreting a quiet interval.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(station,measurement) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=~\"interference|authenticity|lamp\"}[$__rate_interval]))",
+          "legendFormat": "{{station}} · {{measurement}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "station",
+        "label": "Receiver",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(navlistener_receiver_indications_total, station)",
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "refresh": 1,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      }
+    ]
+  }
+}

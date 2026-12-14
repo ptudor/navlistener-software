@@ -920,6 +920,7 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 			}
 			stations.ObservePower(f.Source, f.Recv, observations)
 		}
+		recordReceiver(f)
 		live.Apply(f)
 		if scoped != nil {
 			scoped.ApplyPrivate(f)
@@ -1259,6 +1260,19 @@ func detectEvents(live *state.Store, det *detect.Detector, audienceKey string, r
 	// Board health (rtc_backup) from each station's latest board report. Board reports
 	// are private, so a public view has none and raises nothing here.
 	events = append(events, det.TickBoards(now, live.FeedBoardHealth(now))...)
+	if audienceKey != "public" {
+		for _, tr := range live.DrainReceiverEvents() {
+			severity := detect.SevWarning
+			if tr.After == "clear" {
+				severity = detect.SevInfo
+			} else if tr.Kind == "receiver_authenticity" || tr.After == "critical" {
+				severity = detect.SevCritical
+			}
+			events = append(events, detect.Event{Time: tr.Time, SV: tr.Station, Type: tr.Kind, OldValue: tr.Before, NewValue: tr.After,
+				Severity: severity, Message: strings.ReplaceAll(tr.Kind+" · "+tr.After, "_", " "),
+				Params: map[string]any{"station": tr.Station, "detector": "receiver"}})
+		}
+	}
 	// Station liveness (station_offline, regression fix/regression fix) reads the unfiltered
 	// per-station age map — retained state, not the staleness-filtered RF view.
 	// Private audiences see every input a station produces, so a station that

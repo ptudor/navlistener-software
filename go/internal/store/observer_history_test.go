@@ -243,3 +243,30 @@ func TestObserverHistoryPostgres(t *testing.T) {
 		}
 	})
 }
+
+func TestInterferenceHistoryPostgres(t *testing.T) {
+	s := observerHistoryTestStore(t)
+	ctx := context.Background()
+	start := strings.Index(schemaSQL, "CREATE TABLE IF NOT EXISTS rf_samples (")
+	end := strings.Index(schemaSQL[start:], "\n);")
+	if _, err := s.pool.Exec(ctx, schemaSQL[start:start+end+3]+"ALTER TABLE rf_samples ADD COLUMN local_received_at timestamptz"); err != nil {
+		t.Fatal(err)
+	}
+	q := historyQuery()
+	q.Kind = "interference"
+	if q.Validate() == nil {
+		t.Fatal("wide window")
+	}
+	q.Until = q.Since.Add(time.Minute)
+	for _, org := range []string{"org-a", "org-b"} {
+		_, err := s.pool.Exec(ctx, `INSERT INTO rf_samples(ts,received_at,local_received_at,sample_time,source_id,collector_instance_id,organization_id,kind,raw,data)
+   VALUES($1,$1,$1,$1,$2,$3,$4,'solution','wire','{"pvt":{"fix_type":3,"lat_e7":123}}')`, q.Since, q.Observer, q.CollectorID, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.QueryObserverSamples(ctx, q)
+	if err != nil || len(page.Samples) != 1 || strings.Contains(string(page.Samples[0].Details), "lat_e7") || !strings.Contains(string(page.Samples[0].Details), "fix_type") {
+		t.Fatal(page, err)
+	}
+}
