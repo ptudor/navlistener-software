@@ -10,6 +10,25 @@ exported at `/in/map/`, with a localized map page beside every locale overview.
 The collector supplies coverage data through its API and does not serve page
 content.
 
+### Private interference view
+
+Open `/in/#interference` with an active same-origin Grafana session. The
+browser queries Prometheus through Grafana. Public collector data supplies
+display names when available. The static export contains no credentials.
+
+The current cards show the latest fresh readings. A canceled RF band means
+the receiver reports mitigation. The lamp reflects the device's attention
+policy. NAV-STATUS and SEC-SIG have separate reporting rates and warning
+counts, so a clear report on one cannot hide a warning on the other.
+Receiver warnings alone do not establish spoofing.
+
+The timeline uses changes in report counters between scrapes. Gaps indicate
+insufficient data. A warning can clear between refreshes and still appear
+in the last day of activity. Reviewing it only affects this browser and
+cannot dismiss a current warning.
+
+### Satellite status
+
 The satellite table shows health and reception age for each signal. Health
 filters match any signal on a satellite, so a satellite can appear in more than
 one category. GPS L5's expected pre-operational health flag has its own category;

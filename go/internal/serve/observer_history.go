@@ -55,7 +55,11 @@ func observerHistoryParams(r *http.Request, now time.Time, view requestView, col
 	if q.Until.After(now) {
 		q.Until = now
 	}
-	q.Since, err = parseTimeParam(values.Get("since"), q.Until.Add(-time.Hour))
+	window := time.Hour
+	if q.Kind == "interference" {
+		window = store.InterferenceMaxWindow
+	}
+	q.Since, err = parseTimeParam(values.Get("since"), q.Until.Add(-window))
 	if err != nil {
 		return q, "", fmt.Errorf("since must be RFC3339")
 	}

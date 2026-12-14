@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  authenticity,
   centerRows,
   classify,
   current,
@@ -8,10 +9,12 @@ import {
   dashboard,
   history,
   incidents,
+  interference,
+  isRecent,
   lampNames,
   maskNames,
   policyNames,
-  userID,
+  session,
   utcTime,
 } from '../interference.js'
 
@@ -27,7 +30,8 @@ const state = ref('loading'),
   account = ref(null)
 const active = computed(() => stations.value.get(selected.value) || {})
 const title = (id) => props.observers.find((o) => o.id === id)?.receiver_model || id
-const fresh = (at) => at && updated.value - at < 45 && at <= updated.value + 2
+const clock = ref(0)
+const fresh = (at) => isRecent(at, clock.value)
 const hasLamp = computed(() => fresh(active.value.lamp_time))
 const format = (v, unit = '', places = 0) => (Number.isFinite(v) ? v.toFixed(places) + unit : '—')
 const causes = (bits) => maskNames(bits).join(' · ') || 'None'
@@ -74,17 +78,21 @@ const steps = computed(() => bins.value.map(classify))
 const focus = computed(() => bins.value[cursor.value ?? bins.value.length - 1])
 const recent = computed(() => incidents(bins.value))
 const day = ref(new Map())
-const lastAuth = computed(() =>
-  Math.max(day.value.get(selected.value) || 0, recent.value.find((e) => e.type === 'Authenticity')?.end || 0),
-)
-const flags = (bin) =>
-  bin.counts['authenticity.signal_and_message']
-    ? 'Signal and message flagged'
-    : bin.counts['authenticity.message_failed']
-      ? 'Message authentication failed'
-      : bin.counts['authenticity.signal_suspect']
-        ? 'Signal suspect'
-        : ''
+const lastAuth = computed(() => {
+  const latest = recent.value.find((e) => e.type === 'Authenticity')
+  const at = latest && bins.value[latest.index].readings.last_auth_flag
+  return Math.max(day.value.get(selected.value) || 0, at || latest?.end || 0)
+})
+function flags(bin) {
+  const c = bin.counts
+  const labels = []
+  if (c['authenticity.signal_and_message']) labels.push('Signal and message flagged')
+  if (c['authenticity.message_failed']) labels.push('Message authentication failed')
+  if (c['authenticity.signal_suspect']) labels.push('Signal suspect')
+  if (c['nav_status.signal_suspect']) labels.push('NAV-STATUS signal suspect')
+  if (c['cause.authenticity']) labels.push('ATTENTION authenticity warning')
+  return labels.join(' · ')
+}
 const reviewKey = () => 'navlisten.review.' + JSON.stringify([account.value, selected.value])
 function markReviewed() {
   if (!lastAuth.value || !account.value) return
@@ -99,15 +107,17 @@ const summary = computed(() => {
   const total = (key) => steps.value.reduce((n, b) => n + (b[key] || 0), 0)
   return { warnings: total('warnings'), reports: total('reports'), matches: total('matches') }
 })
-const auth = computed(() => {
-  const r = active.value
-  if (fresh(r.rf_time))
-    return ['Clear', 'Signal suspect', 'Message failed', 'Both tests flagged'][r.auth_flags] || 'Unknown'
-  if (hasLamp.value && r.active & 32) return 'Warning'
-  if (fresh(r.security_time) && r.security_spoof) return r.security_spoof >= 2 ? 'Signal suspect' : 'Clear'
-  return 'No recent test'
-})
-const lampText = (r) => (fresh(r.lamp_time) ? lampNames[r.lamp] || 'Unknown' : 'No recent report')
+const auth = computed(() => authenticity(active.value, clock.value))
+const rf = computed(() => interference(active.value, clock.value))
+const binSeconds = computed(() => (minutes.value === 1440 ? 60 : 15))
+const axisTime = (seconds) =>
+  minutes.value === 1440
+    ? new Date(seconds * 1000).toISOString().slice(5, 16).replace('T', ' ')
+    : utcTime(seconds)
+const hasPPS = computed(
+  () => fresh(active.value.pps_time ?? active.value.lamp_time) && active.value.pps != null,
+)
+const lampText = (r) => (fresh(r.lamp_time) ? lampNames[r.lamp] || 'Unknown' : 'No lamp report')
 const mode = (r) =>
   fresh(r.lamp_time) ? (r.displayed & 48 ? 'danger' : r.displayed ? 'warn' : 'ok') : 'muted'
 const switchStation = (id) => {
@@ -121,7 +131,7 @@ function clear() {
   selected.value = ''
   day.value = new Map()
 }
-let timer, controller
+let timer, controller, clockTimer, refreshedAt
 async function refresh(reset = false) {
   clearTimeout(timer)
   controller?.abort()
@@ -136,22 +146,30 @@ async function refresh(reset = false) {
     if (controller?.signal === signal) controller.abort()
   }, 12000)
   try {
-    const [user, live, alerts] = await Promise.all([userID(signal), current(signal), dailyFlags(signal)])
+    const { id: user, now } = await session(signal)
+    const started = performance.now()
+    const [live, alerts] = await Promise.all([current(signal), dailyFlags(signal, now)])
+    for (const [id, r] of live) {
+      if (r.last_auth_flag > (alerts.get(id) || 0)) alerts.set(id, r.last_auth_flag)
+    }
     const ids = [...new Set([...live.keys(), ...alerts.keys()])].sort((a, b) => a.localeCompare(b))
     const id =
       props.requested ||
       selected.value ||
+      ids.find((x) => authenticity(live.get(x) || {}, now).flagged) ||
       ids.find((x) => alerts.has(x)) ||
       ids.find((x) => live.get(x)?.displayed) ||
       ids[0]
-    const samples = id ? await history(id, minutes.value, signal) : []
+    const samples = id ? await history(id, minutes.value, signal, now) : []
     if (signal.aborted) return
     account.value = user
     stations.value = new Map(ids.map((x) => [x, live.get(x) || {}]))
     selected.value = id
     bins.value = samples
     day.value = alerts
-    updated.value = Date.now() / 1000
+    refreshedAt = started
+    updated.value = now
+    updateClock()
     try {
       reviewed.value = Number(localStorage.getItem(reviewKey())) || 0
     } catch {
@@ -167,6 +185,9 @@ async function refresh(reset = false) {
     if (controller?.signal === signal && !document.hidden) timer = setTimeout(() => refresh(), 15000)
   }
 }
+function updateClock() {
+  if (updated.value) clock.value = updated.value + (performance.now() - refreshedAt) / 1000
+}
 function visibility() {
   if (document.hidden) {
     clearTimeout(timer)
@@ -179,10 +200,12 @@ function visibility() {
 watch([() => props.requested, minutes], () => refresh(true))
 onMounted(() => {
   refresh(true)
+  clockTimer = setInterval(updateClock, 1000)
   document.addEventListener('visibilitychange', visibility)
 })
 onBeforeUnmount(() => {
   clearTimeout(timer)
+  clearInterval(clockTimer)
   controller?.abort()
   controller = null
   document.removeEventListener('visibilitychange', visibility)
@@ -260,33 +283,43 @@ const traces = computed(() => {
         >
           <span>{{ title(id) }}</span
           ><small :class="mode(r)">● {{ lampText(r) }}{{ r.panel === 0 ? ' · virtual' : '' }}</small
-          ><small v-if="day.has(id)" class="danger">Authenticity · last 24 h</small>
+          ><small v-if="authenticity(r, clock).flagged" class="danger">Authenticity warning now</small>
+          <small v-else-if="day.has(id)" class="warn">Authenticity · last 24 h</small>
         </button>
       </div>
       <div class="rf-sub">
         <strong>{{ selected }}</strong
         ><span>Updated {{ utcTime(updated) }} UTC · 15 s refresh</span>
       </div>
-      <div v-if="lastAuth && lastAuth > reviewed" class="rf-alert" role="alert">
-        <b
-          >Authenticity warning in the last 24 h ·
-          {{ new Date(lastAuth * 1000).toISOString().slice(0, 19).replace('T', ' ') }} UTC</b
-        ><button class="button" @click="markReviewed">Mark reviewed on this browser</button>
+      <div v-if="auth.flagged || lastAuth > reviewed" class="rf-alert" role="alert">
+        <b v-if="auth.flagged">Current authenticity warning · {{ auth.sources }}</b>
+        <template v-else>
+          <b
+            >Authenticity warning in the last 24 h ·
+            {{ new Date(lastAuth * 1000).toISOString().slice(0, 19).replace('T', ' ') }} UTC</b
+          ><button class="button" @click="markReviewed">Mark reviewed on this browser</button>
+        </template>
+        <span>A receiver indication alone does not establish spoofing.</span>
       </div>
       <div class="rf-cards">
+        <article>
+          <small>Interference</small>
+          <strong :class="rf.tone">{{ rf.text }}</strong>
+          <p>{{ rf.source }}</p>
+        </article>
         <article>
           <small>ATTENTION {{ active.panel === 0 ? '· virtual' : '' }}</small
           ><strong :class="mode(active)">{{ lampText(active) }}</strong>
           <p>{{ hasLamp ? policyNames[active.policy] : 'Awaiting lamp telemetry' }}</p>
         </article>
         <article>
-          <small>Authenticity</small
-          ><strong :class="{ danger: auth !== 'Clear' && auth !== 'No recent test' }">{{ auth }}</strong>
+          <small>Authenticity</small><strong :class="{ danger: auth.flagged }">{{ auth.text }}</strong>
+          <p v-if="auth.sources">{{ auth.sources }}</p>
           <p>
             {{
               lastAuth
-                ? 'Last flagged interval · ' + utcTime(lastAuth) + ' UTC'
-                : auth === 'No recent test'
+                ? 'Last flag · ' + utcTime(lastAuth) + ' UTC'
+                : auth.flagged || !auth.sources
                   ? 'Detector coverage unknown'
                   : 'No flags observed in 24 h'
             }}
@@ -295,30 +328,25 @@ const traces = computed(() => {
         <article>
           <small>Navigation</small
           ><strong
-            >{{ fresh(active.fix_time) ? (active.fix ? 'Fix' : 'No fix') : 'Unknown' }} ·
-            {{ hasLamp && active.pps != null ? (active.pps ? 'PPS' : 'No PPS') : 'PPS unknown' }}</strong
+            >{{
+              fresh(active.fix_time) && active.fix != null ? (active.fix ? 'Fix' : 'No fix') : 'Unknown'
+            }}
+            · {{ hasPPS ? (active.pps ? 'PPS' : 'No PPS') : 'PPS unknown' }}</strong
           >
           <p v-if="fresh(active.fix_time)">
             {{ active.satellites }} satellites · {{ format(active.accuracy_m, ' m', 2) }} horizontal accuracy
           </p>
         </article>
-        <article>
-          <small>Learned period</small
-          ><strong>{{ active.period_ms && hasLamp ? format(active.period_ms / 1000, ' s', 2) : '—' }}</strong>
-          <p>
-            {{
-              active.period_ms && hasLamp
-                ? active.crossings + ' crossings · signature ' + active.signature
-                : 'No current pattern'
-            }}
-          </p>
-        </article>
       </div>
-      <div class="rf-causes">
+      <div v-if="hasLamp" class="rf-causes">
         <span
-          >Active <b>{{ hasLamp ? causes(active.active) : 'Unknown' }}</b></span
+          >Active <b>{{ causes(active.active) }}</b></span
         ><span
-          >Held <b>{{ hasLamp ? causes(active.displayed & ~active.active) : 'Unknown' }}</b></span
+          >Held <b>{{ causes(active.displayed & ~active.active) }}</b></span
+        >
+        <span v-if="active.period_ms"
+          >Learned period <b>{{ format(active.period_ms / 1000, ' s', 2) }}</b> ·
+          {{ active.crossings }} crossings · signature {{ active.signature }}</span
         >
       </div>
       <div class="rf-box">
@@ -346,7 +374,7 @@ const traces = computed(() => {
               ? summary.warnings + ' of ' + summary.reports + ' RF reports flagged'
               : 'No comparable RF reports'
           }}
-          · {{ summary.matches }} matched lamp samples · {{ minutes === 1440 ? 60 : 15 }} s intervals
+          · {{ summary.matches }} matched lamp samples · {{ binSeconds }} s intervals
         </p>
         <div class="rf-chart">
           <div class="rf-labels">
@@ -367,8 +395,8 @@ const traces = computed(() => {
           </div>
         </div>
         <div v-if="focus" class="rf-sub">
-          <span>{{ utcTime(bins[0].at) }}</span
-          ><span>UTC</span><span>{{ utcTime(bins.at(-1).at) }}</span>
+          <span>{{ axisTime(bins[0].at - binSeconds) }}</span
+          ><span>UTC</span><span>{{ axisTime(bins.at(-1).at) }}</span>
         </div>
         <input
           v-if="bins.length"
@@ -421,7 +449,7 @@ const traces = computed(() => {
         <div class="rf-box">
           <h2>Recent indications</h2>
           <p v-if="!recent.length">No indications in comparable samples.</p>
-          <div v-for="e in recent.slice(0, 8)" :key="e.start" class="rf-band">
+          <div v-for="e in recent.slice(0, 8)" :key="e.type + e.start" class="rf-band">
             <span>{{ e.type }}</span
             ><small>{{ utcTime(e.start) }}{{ e.start === e.end ? '' : ' – ' + utcTime(e.end) }} UTC</small>
           </div>
@@ -635,13 +663,10 @@ const traces = computed(() => {
     padding: 12px;
   }
   .rf-switch {
-    display: flex;
-    overflow-x: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 7px;
   }
   .rf-switch button {
-    flex: none;
-    max-width: 180px;
     padding: 8px;
   }
   .rf-cards {

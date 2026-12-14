@@ -76,6 +76,34 @@ func TestPerReceiverReceptionFieldsAndGeometry(t *testing.T) {
 	}
 }
 
+func TestDelayedReceptionPreservesObservationAge(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	ctx := identity.NewPrivateContext("roof", identity.CredentialToken)
+	ctx.OrganizationID = "operator"
+	ctx.Publication.AggregateUse = identity.AggregatePublicAttributed
+	ctx.Publication.StationMetadata = identity.MetadataCoarse
+	ctx.Publication.Revision = "policy-1"
+	for _, public := range []bool{false, true} {
+		s := New(1)
+		s.Apply(gpsFrame(sf1Words(85), now))
+		s.Apply(gpsFrame(sf2Words(85, 205075516), now))
+		s.Apply(gpsFrame(sf3Words(85), now))
+		apply := s.Apply
+		if public {
+			apply = s.RecordPublicStation
+		}
+		for i, age := range []time.Duration{10, 30} {
+			apply(&ingest.RawFrame{Source: "roof", Observer: ctx, RecvStamped: true,
+				Recv: now.Add(-age * time.Second), RecvLocal: now.Add(time.Duration(i) * time.Second),
+				RF: &ingest.RawRF{Sats: []ingest.SatCN0{{GnssID: 0, SvID: 5, Cn0: 42 - i}}}})
+		}
+		per := s.FeedSVs(now.Add(2 * time.Second))["G05@0"].Perrecv["roof"]
+		if per == nil || per.Cn0DBHz == nil || *per.Cn0DBHz != 42 || per.LastSeenS == nil || *per.LastSeenS != 12 {
+			t.Fatalf("public=%t delayed observation rewound reception: %+v", public, per)
+		}
+	}
+}
+
 func TestPublicReceptionIsAttributedAndSignalScoped(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	s := New(1)

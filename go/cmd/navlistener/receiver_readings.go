@@ -48,7 +48,7 @@ func (r *receiverReadings) Collect(ch chan<- prometheus.Metric) {
 		ch <- m
 	}
 }
-func (r *receiverReadings) observe(f *ingest.RawFrame) {
+func (r *receiverReadings) observe(f *ingest.RawFrame, authenticityFlag bool) {
 	at := f.ObservationTime()
 	if at.IsZero() {
 		return
@@ -75,6 +75,12 @@ func (r *receiverReadings) observe(f *ingest.RawFrame) {
 		points = nil
 	}
 	const recent = 20 * time.Second
+	// Retain the actual observation time through several scrapes, even when
+	// the first report after startup was flagged and a clear follows at once.
+	if authenticityFlag {
+		put("last_auth_flag", at.Unix())
+		finish("auth_flag", 3*time.Minute)
+	}
 	if d := f.Details; d != nil && d.Attention != nil {
 		a := d.Attention
 		put("lamp_time", at.Unix())
@@ -87,18 +93,28 @@ func (r *receiverReadings) observe(f *ingest.RawFrame) {
 		put("signature", int64(a.Signature))
 		put("crossings", int64(a.Crossings))
 		put("matches", int64(a.Matches))
-		if t := d.Timing; t != nil && t.GNSS.Flags&1 != 0 {
-			flag("pps", t.GNSS.LastRiseMS > 0 && d.UptimeMS >= t.GNSS.LastRiseMS && d.UptimeMS-t.GNSS.LastRiseMS <= 1500)
-		}
 		finish("lamp", recent)
+	}
+	if d := f.Details; d != nil && d.Timing != nil {
+		if ch := d.Timing.GNSS; ch.Flags&1 != 0 {
+			put("pps_time", at.Unix())
+			flag("pps", ch.LastRiseMS > 0 && d.UptimeMS >= ch.LastRiseMS && d.UptimeMS-ch.LastRiseMS <= 1500)
+		}
+		finish("pps", recent)
+	}
+	if f.Solution != nil && f.Solution.Status != nil {
+		put("nav_status_time", at.Unix())
+		put("nav_spoof", int64(f.Solution.Status.SpoofState))
+		finish("nav_status", recent)
 	}
 	if f.Solution != nil && f.Solution.PVT != nil {
 		p := f.Solution.PVT
 		put("fix_time", at.Unix())
 		put("fix_type", int64(p.FixType))
-		flag("fix", p.FixFlags&1 != 0 && p.FixType >= 2 && p.FixType <= 4)
+		valid := p.FixFlags&ingest.FixFlagOK != 0 && p.PosFlags&ingest.PosFlagInvalidLLH == 0 && p.FixType >= 2 && p.FixType <= 4
+		flag("fix", valid)
 		put("satellites", int64(p.NumSV))
-		if p.HAccMM != 0 && p.HAccMM != 0xffffffff {
+		if valid && p.HAccMM != 0 && p.HAccMM != 0xffffffff {
 			emit("accuracy_m", 0, float64(p.HAccMM)/1000)
 		}
 		finish("fix", recent)

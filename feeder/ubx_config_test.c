@@ -285,15 +285,20 @@ static void test_sec_sig_jamming(void) {
 	monrf(2, 1);
 	assert(spooled_jam(0) == 2 && spooled_jam(1) == 1);
 	const unsigned char warning[8] = {2, 1 | 2 << 1, 0, 1, 0x10, 0x0a, 0x18, 0};
-	assert(observe_secsig(warning, sizeof warning));
+	assert(emit_rf_details(UBX_CLASS_SEC, UBX_ID_SECSIG, warning, sizeof warning) == 1);
+	monrf(0, 0); assert(spooled_jam(0) == 2 && spooled_jam(1) == 2);
+	/* An unchanged assessment refreshes the override without duplicating the report. */
+	assert(emit_rf_details(UBX_CLASS_SEC, UBX_ID_SECSIG, warning, sizeof warning) == 0);
 	monrf(0, 0); assert(spooled_jam(0) == 2 && spooled_jam(1) == 2);
 	monrf(0, 0); assert(spooled_jam(0) == 2 && spooled_jam(1) == 2);
 	monrf(0, 0); assert(spooled_jam(0) == 0 && spooled_jam(1) == 0); /* stale */
 	const unsigned char quiet[8] = {3, 1 | 1 << 1, 0, 1, 0x10, 0x0a, 0x18, 0};
-	assert(observe_secsig(quiet, sizeof quiet));
+	assert(emit_rf_details(UBX_CLASS_SEC, UBX_ID_SECSIG, quiet, sizeof quiet) == 1);
 	monrf(0, 3); assert(spooled_jam(0) == 1 && spooled_jam(1) == 1);
 	const unsigned char v1[8] = {1, 1 | 2 << 1, 0, 1, 0, 0, 0, 0};
-	assert(!observe_secsig(v1, sizeof v1) && !observe_secsig(warning, sizeof warning - 1));
+	assert(emit_rf_details(UBX_CLASS_SEC, UBX_ID_SECSIG, v1, sizeof v1) == 0);
+	assert(emit_rf_details(UBX_CLASS_SEC, UBX_ID_SECSIG, warning, sizeof warning - 1) == 0);
+	monrf(0, 3); assert(spooled_jam(0) == 1 && spooled_jam(1) == 1);
 	while (g_spool.count) { free(g_spool.ring[g_spool.head].data); g_spool.head = (g_spool.head + 1) % g_spool.cap; g_spool.count--; }
 	free(g_spool.ring);
 	pthread_mutex_destroy(&g_spool.mu);

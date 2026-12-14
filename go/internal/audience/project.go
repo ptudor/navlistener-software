@@ -76,7 +76,10 @@ func ProjectPublic(f *ingest.RawFrame) (*ingest.RawFrame, bool) {
 	out.Observer.DeclaredCapabilities = filterSignals(c.DeclaredCapabilities, c.Publication)
 	out.RF = nil       // no current policy grant exposes RF/security telemetry publicly
 	out.Solution = nil // nor the receiver's own position, clock and status
-	if f.Solution != nil || f.MsgType == ingest.SBFPVTGeodeticBlock && len(f.SBFHeader) != 0 {
+	// Raw station telemetry contains the same private information as the
+	// decoded fields. Also cover SBF revisions with no supported decoder.
+	if f.Solution != nil || f.RF != nil || (len(f.SBFHeader) != 0 &&
+		(f.MsgType == ingest.SBFPVTGeodeticBlock || f.MsgType == ingest.SBFRFStatusBlock || f.MsgType == ingest.SBFReceiverStatusBlock)) {
 		out.Bytes, out.SBFHeader = nil, nil
 	}
 	switch c.Publication.AggregateUse {

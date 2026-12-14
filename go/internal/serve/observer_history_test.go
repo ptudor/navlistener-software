@@ -92,6 +92,25 @@ func TestObserverSamplesScopesAndEnvelope(t *testing.T) {
 	}
 }
 
+func TestInterferenceHistoryDefaultWindow(t *testing.T) {
+	scope := identity.Audience{Kind: identity.AudienceOrganization, ID: "org-a"}
+	calls := 0
+	s := sensorTestServer(scope, func(_ context.Context, q store.ObserverSampleQuery) (store.ObserverSamplePage, error) {
+		calls++
+		if q.Kind != "interference" || q.Until.Sub(q.Since) != 10*time.Minute || q.Audience != scope {
+			t.Fatalf("unexpected query %+v", q)
+		}
+		return store.ObserverSamplePage{}, nil
+	})
+	params := "observer=station&kind=interference&until=2026-09-20T11:00:00Z"
+	if w := sensorRequest(s, "GET", params, "token", scope.Key()); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := sensorRequest(s, "GET", params+"&since=2026-09-20T10:49:59Z", "token", scope.Key()); w.Code != 400 || calls != 1 {
+		t.Fatal("wide query reached historian", w.Code, calls)
+	}
+}
+
 func TestObserverSamplesRejectRequestsBeforeDatabase(t *testing.T) {
 	scope := identity.Audience{Kind: identity.AudienceOrganization, ID: "org-a"}
 	for _, tc := range []struct {

@@ -97,6 +97,27 @@ func TestProjectPublicDropsReceiverStatus(t *testing.T) {
 	}
 }
 
+func TestPublicViewsStripReceiverBodies(t *testing.T) {
+	c := contextFor(identity.AggregatePublicAttributed, identity.MetadataFull)
+	c.Publication.EventVisibility = identity.EventsPublic
+	for _, msg := range []int{ingest.SBFRFStatusBlock, ingest.SBFReceiverStatusBlock, ingest.SBFPVTGeodeticBlock, ingest.TelemReceptionData} {
+		f := &ingest.RawFrame{Source: c.ObserverID, Observer: c, MsgType: msg, Bytes: []byte{1, 2, 3}}
+		if msg == ingest.TelemReceptionData {
+			f.RF = &ingest.RawRF{Sats: []ingest.SatCN0{{Cn0: 41}}}
+		} else {
+			f.SBFHeader = make([]byte, 8)
+		}
+		for _, project := range []func(*ingest.RawFrame) (*ingest.RawFrame, bool){ProjectPublic, ProjectPublicEvents} {
+			if out, ok := project(f); ok && (out.Bytes != nil || out.SBFHeader != nil || out.RF != nil) {
+				t.Fatalf("public view retained receiver body for %d", msg)
+			}
+			if len(f.Bytes) != 3 {
+				t.Fatal("lost private evidence")
+			}
+		}
+	}
+}
+
 func TestProjectPublicEventsIsIndependentlyGatedAndRedacted(t *testing.T) {
 	in := &ingest.RawFrame{
 		Source: "hardware-id", Recv: time.Now(),

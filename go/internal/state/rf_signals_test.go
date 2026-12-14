@@ -37,6 +37,30 @@ func TestLockedSatellites(t *testing.T) {
 	}
 }
 
+func TestReplayedListCannotCreateOrClearALoss(t *testing.T) {
+	s := New(1)
+	now := time.Unix(1_800_000_000, 0)
+	push := func(age int, locked int) StationRF {
+		f := satList("roof", now.Add(-time.Duration(age)*time.Second), locked)
+		if locked == 0 {
+			f.RF.Sats = nil
+		}
+		f.RecvLocal, f.RecvStamped = now, true
+		s.Apply(f)
+		return s.FeedStationRF(now)["roof"]
+	}
+	push(10, 8)
+	if rf := push(20, 0); rf.SignalsLost || rf.Cn0Mean == nil {
+		t.Fatal("a delayed empty snapshot created a loss", rf)
+	}
+	if rf := push(5, 0); !rf.SignalsLost || rf.Cn0Mean != nil {
+		t.Fatal("a current empty snapshot retained a previous fit", rf)
+	}
+	if rf := push(10, 8); !rf.SignalsLost || rf.Cn0Mean != nil {
+		t.Fatal("a delayed snapshot cleared a loss", rf)
+	}
+}
+
 // TestSignalsLostNeedsSignalsToLose: the collapse is claimed only of a station that has
 // been seen tracking, while its receiver keeps sending satellite lists with none locked.
 func TestSignalsLostNeedsSignalsToLose(t *testing.T) {

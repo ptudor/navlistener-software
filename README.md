@@ -95,9 +95,9 @@ through `[serve].addr`. See the [collector guide](go/README.md),
 The [database operations guide](DATABASE_OPERATIONS.md) records historian sizing,
 production PostgreSQL tuning, rollout, rollback and comparable health checks.
 
-The collector also serves a [monitoring map](docs/MONITORING-MAP.md) at
-`/gnss/map/`: NASA Earth imagery, live daylight, and audience-scoped observation
-gaps. An independent orbit reference keeps unobserved satellites visible; expired
+The dashboard's [monitoring map](docs/MONITORING-MAP.md) at `/in/map/` uses the
+collector's coverage API to show audience-scoped observation gaps over NASA Earth
+imagery with live daylight. An independent orbit reference keeps unobserved satellites visible. Expired
 orbits remain explicitly unknown instead of silently improving coverage.
 
 ## Tests
@@ -134,6 +134,7 @@ tolerances are documented in [the fixture guide](gnss/testdata/README.md).
 | [feeder/](feeder/deploy/README.md) | C feeder for serial or TCP receivers |
 | [esp32/](esp32/README.md) | ESP32 feeder firmware and host tests |
 | [swift/](swift/) | Integrity Station companion app for iOS and macOS |
+| [collector-web/](collector-web/README.md) | Collector dashboard, coverage map and private receiver diagnostics |
 | [web/](web/README.md) | Project website |
 | [docs/](docs/DESIGN.md) | Architecture, math, integrity monitoring, and API contracts |
 | [reference/](reference/REFERENCES.md) | Interface Control Document catalog and source records |

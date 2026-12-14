@@ -243,11 +243,10 @@ func (b *agcBaseline) relearned(now time.Time) (at *int64, accepted *float64) {
 // rfStation is one observer's RF-environment state: per-band front-end state and the
 // derived C/N₀-vs-elevation residual (the spoofing gate).
 type rfStation struct {
-	receiver [2]receiverTrack
-	edges    [2][]ReceiverTransition
-	id       string
-	lastSeen time.Time
-	bands    map[int]*rfBand
+	interference, authenticity receiverTrack
+	id                         string
+	lastSeen                   time.Time
+	bands                      map[int]*rfBand
 	// frontEnds are a Septentrio receiver's front ends, by FrontEndID. A station has
 	// bands or front ends, by its receiver.
 	frontEnds       map[uint8]*rfFrontEnd
@@ -359,20 +358,25 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 	if f.RF.Status != nil {
 		s.applyFrontEnds(st, f.RF.Status.FrontEnds, recv)
 	}
-	if len(f.RF.Sats) > 0 || f.MsgType == ingest.TelemReceptionData {
-		s.recordStationReceptionLocked(f.Source, recv, f.RF.Sats)
-		st.satsAt, st.satsLocked = recv, lockedSatellites(f.RF.Sats)
+	// The receiver may replay an earlier list after a newer one. Keep the
+	// antenna check, C/N₀ fit and per-receiver rows on the same observation.
+	at := f.ObservationTime()
+	if at.IsZero() {
+		at = recv // historical replay of legacy rows without an independent stamp
+	}
+	newList := (len(f.RF.Sats) > 0 || f.MsgType == ingest.TelemReceptionData) && !at.Before(st.satsAt)
+	if newList {
+		s.recordStationReceptionLocked(f.Source, at, f.RF.Sats)
+		st.satsAt, st.satsLocked = at, lockedSatellites(f.RF.Sats)
 		if st.satsLocked >= cn0MinSats {
 			st.hadSignals = true
 		}
-	}
-	if len(f.RF.Sats) > 0 {
 		st.cn0Mean, st.cn0Resid, st.cn0NumSats = cn0ElevationResidual(f.RF.Sats)
 		st.cn0ByGNSS = cn0ElevationResidualByConstellation(f.RF.Sats)
 		st.haveCn0 = st.cn0NumSats >= cn0MinSats
-		st.cn0LastSeen = recv
+		st.cn0LastSeen = at
 	}
-	s.integrityRF(st, f, recv)
+	s.integrityRF(st, f, recv, newList)
 }
 
 // applyFrontEnds folds one ReceiverStatus block's AGC state into the station's front

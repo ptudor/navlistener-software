@@ -72,7 +72,7 @@
     {
       "id": 2,
       "title": "Authenticity · flagged reports",
-      "description": "Receiver flags alone do not establish spoofing. A combined flag represents both tests.",
+      "description": "RFStatus and SEC-SIG use the authenticity series. NAV-STATUS has its own report rate and denominator. A receiver flag alone cannot establish spoofing.",
       "type": "timeseries",
       "gridPos": {
         "x": 12,
@@ -87,8 +87,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\",state!=\"clear\"}[$__rate_interval]) / on(station) group_left() (sum by(station) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=\"authenticity\"}[$__rate_interval])) > 0)",
-          "legendFormat": "{{station}} · {{state}}",
+          "expr": "rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=~\"authenticity|nav_status\",state!=\"clear\"}[$__rate_interval]) / on(station,measurement) group_left() (sum by(station,measurement) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=~\"authenticity|nav_status\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{station}} · {{measurement}} · {{state}}",
           "range": true,
           "datasource": {
             "type": "prometheus",
@@ -126,7 +126,7 @@
     },
     {
       "id": 3,
-      "title": "ATTENTION · displayed time",
+      "title": "ATTENTION · displayed reports",
       "description": "Fraction of timing reports commanding a steady or flashing indication, including holds.",
       "type": "timeseries",
       "gridPos": {
@@ -182,7 +182,7 @@
     {
       "id": 4,
       "title": "ATTENTION · active causes",
-      "description": "Fractions of timing reports with active receiver causes. Multiple causes can coexist.",
+      "description": "Share of timing reports with each active cause. Receiver, reception and power warnings can coexist.",
       "type": "timeseries",
       "gridPos": {
         "x": 12,
@@ -307,7 +307,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(station,measurement) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=~\"interference|authenticity|lamp\"}[$__rate_interval]))",
+          "expr": "sum by(station,measurement) (rate(navlistener_receiver_indications_total{station=~\"$station\",measurement=~\"interference|authenticity|nav_status|lamp\"}[$__rate_interval]))",
           "legendFormat": "{{station}} · {{measurement}}",
           "range": true,
           "datasource": {
@@ -571,7 +571,7 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "query": "label_values(navlistener_receiver_indications_total, station)",
+        "query": "label_values({__name__=~\"navlistener_receiver_indications_total|navlistener_receiver_reading\"}, station)",
         "includeAll": true,
         "allValue": ".*",
         "multi": true,

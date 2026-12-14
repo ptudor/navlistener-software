@@ -15,6 +15,7 @@ const (
 	ObserverHistoryMaxLimit   = 500
 	ObserverHistoryMaxOffset  = 100_000
 	ObserverHistoryMaxWindow  = 30 * 24 * time.Hour
+	InterferenceMaxWindow     = 10 * time.Minute
 	ObserverHistoryMaxIDBytes = 4096
 	// historyMaxSampleBytes caps one stored body (a sample's decoded JSON, an
 	// evidence sample's raw wire body) the history readers will serve, and
@@ -86,7 +87,7 @@ func (q ObserverSampleQuery) Validate() error {
 	if q.Since.IsZero() || q.Until.IsZero() || q.Since.After(q.Until) || q.Until.Sub(q.Since) > ObserverHistoryMaxWindow {
 		return fmt.Errorf("history window must be ordered and at most 30 days")
 	}
-	if q.Kind == "interference" && q.Until.Sub(q.Since) > 10*time.Minute {
+	if q.Kind == "interference" && q.Until.Sub(q.Since) > InterferenceMaxWindow {
 		return fmt.Errorf("interference history window exceeds ten minutes")
 	}
 	if q.Limit < 1 || q.Limit > ObserverHistoryMaxLimit || q.Offset < 0 || q.Offset > ObserverHistoryMaxOffset {
@@ -162,12 +163,15 @@ func (s *Store) QueryObserverSamples(ctx context.Context, q ObserverSampleQuery)
    FROM (
     SELECT local_received_at AS received_at,sample_time,source_session,source_seq,hardware_trust,
       CASE WHEN kind='solution' THEN jsonb_build_object('fix_type',data#>'{pvt,fix_type}',
-        'fix_flags',data#>'{pvt,fix_flags}','satellites',data#>'{pvt,num_sv}','accuracy_mm',data#>'{pvt,h_acc_mm}')
+        'fix_flags',data#>'{pvt,fix_flags}','pos_flags',data#>'{pvt,pos_flags}',
+        'satellites',data#>'{pvt,num_sv}','accuracy_mm',data#>'{pvt,h_acc_mm}',
+        'nav_spoof',data#>'{status,spoof_state}')
        ELSE jsonb_build_object('rf_status',data->'rf_status','signal_security',data->'signal_security','bands',data->'Bands') END AS body
     FROM rf_samples WHERE collector_instance_id=$1 AND source_id=$2 AND $3::text='interference'
      AND kind IN ('jamming','combined','solution') AND ts >= $4 AND ts <= $5
      AND local_received_at >= $4 AND local_received_at <= $5 AND sample_time >= $4 AND sample_time <= $5
-     AND (data ? 'pvt' OR data ? 'rf_status' OR data ? 'signal_security' OR jsonb_typeof(data->'Bands')='array')` + scope + `
+     AND (data ? 'pvt' OR data#>'{status,spoof_state}' IS NOT NULL OR data ? 'rf_status'
+          OR data ? 'signal_security' OR jsonb_typeof(data->'Bands')='array')` + scope + `
     UNION ALL
     SELECT received_at,sample_time,source_session,source_seq,hardware_trust,
       jsonb_build_object('attention',data->'attention') AS body

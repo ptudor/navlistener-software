@@ -51,10 +51,11 @@ blind when a receiver boots inside an already degraded environment (§5).
 The table maps receiver telemetry to current and proposed detector inputs. Current
 GNF1 telemetry carries the supported UBX records described in
 `docs/CONSTELLATIONS.md §6.2`. The collector retains the X20's detector states,
-assessed frequencies, security log, spectrum and active jamming sensitivity. From a Septentrio receiver the collector
-decodes one block, ReceiverStatus, for its front-end gains; its solution, measurement and
-interference blocks are stored and not yet decoded. Listing a
-receiver message here does not imply a wired detector.
+assessed frequencies, security log, spectrum and active jamming sensitivity.
+For Septentrio receivers it decodes ReceiverStatus, RFStatus and PVTGeodetic.
+The private interference view tracks NAV-STATUS separately from SEC-SIG and
+RFStatus. A clear assessment from one detector cannot cancel a warning from
+another. These reports do not add independent votes to the integrity quorum.
 
 | Source message | Carries | GNF1 type | Threat signal it feeds |
 |---|---|---|---|
@@ -66,6 +67,8 @@ receiver message here does not imply a wired detector.
 | **UBX-RXM-RAWX** | pseudorange, carrier phase, Doppler, lock-time, C/N₀ | `RFData` (0x02) | Doppler plausibility, measured iono (§3, `docs/MATH.md §7.4`) |
 | **UBX-NAV-PVT / NAV-CLOCK / NAV-STATUS** | position, velocity, UTC, clock bias/drift, fix and spoofing state | `ReceiverSolution` (0x03) | position, clock and time-reference integrity checks |
 | **SBF ReceiverStatus** (4014) | per-front-end AGC gain in dB, sample variance, pulse-blanking share; the receiver's temperature, load, uptime and state | the block itself, on an `sbf` session (`SbfBlock`, 0x80) or a dial capture | broadband jamming and antenna-path loss, from the gains (§2) |
+| **SBF RFStatus** (4092) | affected bands, mitigation modes and authenticity flags | `SbfBlock` (0x80) or dial capture | private interference and authenticity reports |
+| **SBF PVTGeodetic** (4007) | position, velocity and available accuracy bounds | `SbfBlock` (0x80) or dial capture | private receiver solution history |
 
 **Software task P-Jam-1 (done for MON-RF/MON-HW/NAV-SAT):** the `JammingStats` (0x05) record
 carries the full MON-RF per-band block (per RF path: AGC, noiseLevel, cwSuppression/jamInd,

@@ -1,13 +1,29 @@
 package state
 
 import (
-	"github.com/ptudor/navlistener/internal/ingest"
 	"time"
+
+	"github.com/ptudor/navlistener/internal/ingest"
+	"github.com/ptudor/navlistener/internal/integrity"
 )
 
 // ReceiverReport separates a receiver's own indications from the collector's
 // independent integrity assessment. Empty means unobserved or disabled.
 type ReceiverReport struct{ Interference, Authenticity string }
+
+// NAVStatusIndication is independent of SEC-SIG. A receiver may send both
+// at very different rates. State zero reports no usable assessment.
+func NAVStatusIndication(status *ingest.SolutionStatus) string {
+	if status != nil {
+		switch status.SpoofState {
+		case integrity.SpoofNone:
+			return "clear"
+		case integrity.SpoofIndicated, integrity.SpoofMultiple:
+			return "signal_suspect"
+		}
+	}
+	return ""
+}
 
 func ReadReceiver(r *ingest.RawRF) ReceiverReport {
 	var v ReceiverReport
@@ -59,47 +75,52 @@ type ReceiverTransition struct {
 type receiverTrack struct {
 	at, lastWarning time.Time
 	value           string
+	edges           []ReceiverTransition
 }
 
 // Capture edges before the detector tick. Group repeated warnings separated
 // by less than 25 seconds of quiet. Authenticity changes always stand alone.
 func (st *rfStation) observeReceiver(f *ingest.RawFrame) {
+	report := ReadReceiver(f.RF)
+	st.interference.observe(f, "receiver_interference", report.Interference)
+	st.authenticity.observe(f, "receiver_authenticity", report.Authenticity)
+}
+
+func (track *receiverTrack) observe(f *ingest.RawFrame, kind, next string) {
 	at, ok := f.WallClockStamp()
-	if !ok {
+	if next == "" || !ok || !at.After(track.at) {
 		return
 	}
-	report := ReadReceiver(f.RF)
-	for i, next := range []string{report.Interference, report.Authenticity} {
-		track := &st.receiver[i]
-		if next == "" || !at.After(track.at) {
-			continue
-		}
-		track.at = at
-		if next != "clear" {
-			track.lastWarning = at
-		} else if i == 0 && track.value == "warning" && at.Sub(track.lastWarning) < 25*time.Second {
-			continue
-		}
-		if track.value == next {
-			continue
-		}
-		prev := track.value
-		track.value = next
-		if prev == "" && next == "clear" {
-			continue
-		}
-		if prev == "" {
-			prev = "unknown"
-		}
-		kind := []string{"receiver_interference", "receiver_authenticity"}[i]
-		edge := ReceiverTransition{st.id, kind, prev, next, f.LocalRecv()}
-		// Bound a flapping receiver between drain ticks, preserving the latest state.
-		if len(st.edges[i]) == 16 {
-			st.edges[i][15] = edge
-		} else {
-			st.edges[i] = append(st.edges[i], edge)
-		}
+	track.at = at
+	if next != "clear" {
+		track.lastWarning = at
+	} else if track.value == "warning" && at.Sub(track.lastWarning) < 25*time.Second {
+		return
 	}
+	if track.value == next {
+		return
+	}
+	prev := track.value
+	track.value = next
+	if prev == "" && next == "clear" {
+		return
+	}
+	if prev == "" {
+		prev = "unknown"
+	}
+	edge := ReceiverTransition{f.Source, kind, prev, next, f.LocalRecv()}
+	// Bound a flapping receiver between drain ticks, preserving the latest state.
+	if len(track.edges) == 16 {
+		track.edges[15] = edge
+	} else {
+		track.edges = append(track.edges, edge)
+	}
+}
+
+func (track *receiverTrack) drain(out []ReceiverTransition) []ReceiverTransition {
+	out = append(out, track.edges...)
+	track.edges = nil
+	return out
 }
 
 func (s *Store) DrainReceiverEvents() []ReceiverTransition {
@@ -107,10 +128,11 @@ func (s *Store) DrainReceiverEvents() []ReceiverTransition {
 	defer s.rfMu.Unlock()
 	var out []ReceiverTransition
 	for _, st := range s.rf {
-		for i, edges := range st.edges {
-			out = append(out, edges...)
-			st.edges[i] = nil
-		}
+		out = st.interference.drain(out)
+		out = st.authenticity.drain(out)
+	}
+	for _, st := range s.integrity {
+		out = st.navStatus.drain(out)
 	}
 	return out
 }

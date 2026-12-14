@@ -260,13 +260,20 @@ func TestInterferenceHistoryPostgres(t *testing.T) {
 	q.Until = q.Since.Add(time.Minute)
 	for _, org := range []string{"org-a", "org-b"} {
 		_, err := s.pool.Exec(ctx, `INSERT INTO rf_samples(ts,received_at,local_received_at,sample_time,source_id,collector_instance_id,organization_id,kind,raw,data)
-   VALUES($1,$1,$1,$1,$2,$3,$4,'solution','wire','{"pvt":{"fix_type":3,"lat_e7":123}}')`, q.Since, q.Observer, q.CollectorID, org)
+   VALUES($1,$1,$1,$1,$2,$3,$4,'solution','wire','{"pvt":{"fix_type":3,"lat_e7":123,"pos_flags":1}}'),
+         ($5,$5,$5,$5,$2,$3,$4,'solution','wire','{"status":{"spoof_state":2,"since_start_ms":123}}')`,
+			q.Since, q.Observer, q.CollectorID, org, q.Since.Add(time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	page, err := s.QueryObserverSamples(ctx, q)
-	if err != nil || len(page.Samples) != 1 || strings.Contains(string(page.Samples[0].Details), "lat_e7") || !strings.Contains(string(page.Samples[0].Details), "fix_type") {
+	if err != nil || len(page.Samples) != 2 {
 		t.Fatal(page, err)
+	}
+	fix, status := string(page.Samples[0].Details), string(page.Samples[1].Details)
+	if strings.Contains(fix, "lat_e7") || !strings.Contains(fix, `"fix_type": 3`) || !strings.Contains(fix, `"pos_flags": 1`) ||
+		strings.Contains(status, "since_start_ms") || !strings.Contains(status, `"nav_spoof": 2`) {
+		t.Fatal(fix, status)
 	}
 }

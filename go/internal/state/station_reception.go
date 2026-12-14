@@ -58,10 +58,12 @@ func (s *Store) RecordPublicStation(f *ingest.RawFrame) {
 			allowed = append(allowed, sat)
 		}
 	}
-	s.recordStationReceptionLocked(c.ObserverID, f.LocalRecv(), allowed)
+	s.recordStationReceptionLocked(c.ObserverID, f.ObservationTime(), allowed)
 }
 
-// recordStationReceptionLocked retains a complete, bounded snapshot. rfMu is held.
+// recordStationReceptionLocked retains a complete, bounded snapshot. Use
+// observation time so a replay arriving later cannot replace a fresher sky
+// or reset the age of a previous observation. rfMu is held.
 func (s *Store) recordStationReceptionLocked(id string, at time.Time, sats []ingest.SatCN0) {
 	if id == "" || at.IsZero() {
 		return

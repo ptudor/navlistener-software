@@ -17,6 +17,60 @@ export const stationSelector = (station) => 'station=' + JSON.stringify(station)
 export const lampNames = ['Off', 'Steady', 'Flashing']
 export const policyNames = ['Normal · 10 s hold', '3 s from onset', '1 s from onset', 'Record only']
 export const utcTime = (epoch) => new Date(epoch * 1000).toISOString().slice(11, 19)
+export const isRecent = (at, now) => Number.isFinite(at) && now - at >= -2 && now - at < 45
+
+// A more frequent clear status must never cancel a different detector's flag.
+// State zero in either u-blox report means the assessment is unavailable.
+export function authenticity(r, now) {
+  const tests = []
+  if (isRecent(r.rf_time, now) && r.auth_flags != null) {
+    const text = ['Clear', 'Signal suspect', 'Message failed', 'Both tests flagged'][r.auth_flags]
+    if (text) tests.push(['RFStatus', text])
+  }
+  if (isRecent(r.security_time, now) && r.security_spoof > 0)
+    tests.push(['SEC-SIG', r.security_spoof >= 2 ? 'Signal suspect' : 'Clear'])
+  if (isRecent(r.nav_status_time, now) && r.nav_spoof > 0)
+    tests.push(['NAV-STATUS', r.nav_spoof >= 2 ? 'Signal suspect' : 'Clear'])
+  if (isRecent(r.lamp_time, now) && r.active & 32) tests.push(['ATTENTION', 'Warning'])
+  const flagged = tests.filter(([, text]) => text !== 'Clear')
+  return {
+    text: flagged[0]?.[1] || (tests.length ? 'Clear' : 'No recent test'),
+    flagged: Boolean(flagged.length),
+    sources: (flagged.length ? flagged : tests).map(([name]) => name).join(' · '),
+  }
+}
+
+export function interference(r, now) {
+  if (isRecent(r.rf_time, now)) {
+    const modes = Array.from(
+      { length: Math.min(r.band_count || 0, 16) },
+      (_, i) => r[i ? 'mode.' + i : 'mode'],
+    )
+    if (modes.includes(8)) return { text: 'Unmitigated', tone: 'warn', source: 'RFStatus' }
+    if (r.band_count <= 16 && modes.every((mode) => [1, 2].includes(mode))) {
+      if (modes.includes(2))
+        return { text: 'Canceled', tone: 'blue', source: 'RFStatus · mitigation applied' }
+      return { text: 'Clear', tone: 'ok', source: 'RFStatus' }
+    }
+    return { text: 'Unknown', tone: 'muted', source: 'Incomplete RFStatus data' }
+  }
+  const monitor = isRecent(r.monitor_time, now)
+    ? Math.max(
+        0,
+        ...Object.entries(r)
+          .filter(([k]) => /^jam(\.\d+)?$/.test(k))
+          .map(([, value]) => value),
+      )
+    : 0
+  const security = isRecent(r.security_time, now) ? r.security_jam || 0 : 0
+  const level = Math.max(monitor, security)
+  if (!level) return { text: 'Unknown', tone: 'muted', source: 'No recent assessment' }
+  return {
+    text: ['', 'Clear', 'Warning', 'Critical'][level],
+    tone: ['', 'ok', 'warn', 'danger'][level],
+    source: security === level ? 'SEC-SIG' : 'Receiver RF monitor',
+  }
+}
 
 async function read(path, signal) {
   const response = await fetch(path, {
@@ -28,7 +82,7 @@ async function read(path, signal) {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     throw new Error([401, 403].includes(response.status) ? 'access' : 'unavailable')
   }
-  return response.json()
+  return response
 }
 
 export function unpack(rows) {
@@ -43,24 +97,39 @@ export function unpack(rows) {
 }
 
 export async function current(signal) {
-  const { data } = await read(proxy + 'query?query=navlistener_receiver_reading', signal)
+  const response = await read(proxy + 'query?query=navlistener_receiver_reading', signal)
+  const { data } = await response.json()
   return unpack(data.result)
 }
 
-export async function userID(signal) {
-  const user = await read('/g/grafana/api/user', signal)
-  return user.uid || user.id
+export async function session(signal) {
+  const response = await read('/g/grafana/api/user', signal)
+  const user = await response.json()
+  const id = user.uid || user.id
+  if (!id) throw new Error('access')
+  const date = Date.parse(response.headers.get('date'))
+  return { id, now: (Number.isFinite(date) ? date : Date.now()) / 1000 }
 }
 
 // Keep a short authenticity incident discoverable after it clears, even while
 // inspecting a much shorter chart. No user identity or token goes into PromQL.
-export async function dailyFlags(signal) {
-  const end = Math.floor(Date.now() / 60000) * 60
+export async function dailyFlags(signal, now) {
+  const end = Math.floor(now / 60) * 60
+  // Prefer the observation time, which remains stable through later scrapes.
+  // A zero marks an interval from a collector with only the original counters.
   const query =
-    'sum by (station) (increase(navlistener_receiver_indications_total{measurement=~"authenticity|cause",state=~"signal_suspect|message_failed|signal_and_message|authenticity"}[90s])) > 0'
-  const args = new URLSearchParams({ query, start: end - 86400, end, step: 60 })
-  const { data } = await read(proxy + 'query_range?' + args, signal)
-  return new Map(data.result.map(({ metric, values }) => [metric.station, values.at(-1)?.[0]]))
+    'max by (station) (navlistener_receiver_reading{field="last_auth_flag"}) or ' +
+    '0 * (sum by (station) (increase(navlistener_receiver_indications_total{measurement=~"authenticity|nav_status|cause",state=~"signal_suspect|message_failed|signal_and_message|authenticity"}[90s])) > 0)'
+  const args = new URLSearchParams({ query, start: end - 86400 + 60, end, step: 60 })
+  const response = await read(proxy + 'query_range?' + args, signal)
+  const { data } = await response.json()
+  const alerts = new Map()
+  for (const { metric, values } of data.result) {
+    const [at, raw] = values.at(-1)
+    const flag = Number(raw) || at
+    if (flag > now - 86400 && flag <= now + 2) alerts.set(metric.station, flag)
+  }
+  return alerts
 }
 
 export function centerRows(bins) {
@@ -78,9 +147,9 @@ export function centerRows(bins) {
   return [...lanes.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 8)
 }
 
-export async function history(station, minutes, signal) {
+export async function history(station, minutes, signal, now) {
   const step = minutes > 120 ? 60 : 15
-  const end = Math.floor(Date.now() / 1000 / step) * step
+  const end = Math.floor(now / step) * step
   const start = end - minutes * 60
   const filter = stationSelector(station)
   const query =
@@ -88,10 +157,12 @@ export async function history(station, minutes, signal) {
     filter +
     '} or navlistener_receiver_reading{' +
     filter +
-    ',field=~"fix|pps|satellites|accuracy_m|fix_time|lamp_time|lamp|active|displayed|rf_time|center_hz|mode|security_time|flagged_hz|auth_flags"}'
-  const args = new URLSearchParams({ query, start: start - step, end, step })
-  const { data } = await read(proxy + 'query_range?' + args, signal)
-  return intervals(data.result, start, end, step)
+    ',field=~"fix|pps|satellites|accuracy_m|fix_time|pps_time|lamp_time|center_hz|mode|flagged_hz|last_auth_flag"}'
+  const args = new URLSearchParams({ query, start, end, step })
+  const response = await read(proxy + 'query_range?' + args, signal)
+  const { data } = await response.json()
+  // The first point is the baseline. Each subsequent point ends one interval.
+  return intervals(data.result, start + step, end, step)
 }
 
 // Counter differences preserve brief reports between scrapes. A gap or reset
@@ -102,6 +173,7 @@ export function intervals(series, start, end, step) {
     readings: Object.create(null),
     counts: Object.create(null),
   }))
+  const resets = new Set()
   for (const { metric, values } of series) {
     let previous, lastTime
     for (const [at, raw] of values) {
@@ -112,14 +184,17 @@ export function intervals(series, start, end, step) {
         if (bin) bin.readings[metric.field + (metric.slot === '0' ? '' : '.' + metric.slot)] = value
         continue
       }
-      if (bin && at - lastTime === step && value >= previous) {
-        const key = metric.measurement + '.' + metric.state
-        bin.counts[key] = value - previous
+      if (bin && at - lastTime === step) {
+        if (value < previous) resets.add(bin)
+        else bin.counts[metric.measurement + '.' + metric.state] = value - previous
       }
       previous = value
       lastTime = at
     }
   }
+  // All counters come from one collector. On restart some may have already
+  // passed their old values while others reveal the reset.
+  for (const bin of resets) bin.counts = Object.create(null)
   return bins
 }
 
@@ -134,12 +209,14 @@ function sum(bin, group, states) {
 export function classify(bin) {
   const lamp = sum(bin, 'lamp'),
     rf = sum(bin, 'interference'),
-    auth = sum(bin, 'authenticity')
+    auth = sum(bin, 'authenticity') || sum(bin, 'nav_status')
   const c = bin.counts,
     r = bin.readings
-  const signal = sum(bin, 'authenticity', ['signal_suspect', 'message_failed', 'signal_and_message'])
+  const signal = auth
+    ? (sum(bin, 'authenticity', ['signal_suspect', 'message_failed', 'signal_and_message']) || 0) +
+      (c['nav_status.signal_suspect'] || 0)
+    : null
   const warnings = sum(bin, 'interference', ['warning', 'critical', 'canceled', 'unmitigated'])
-  const fresh = r.fix_time && bin.at - r.fix_time >= -2 && bin.at - r.fix_time < 40
   return {
     lamp: !lamp ? null : c['lamp.flashing'] ? 3 : c['lamp.steady'] ? 2 : 0,
     rf:
@@ -155,14 +232,9 @@ export function classify(bin) {
                 ? 0
                 : null,
     auth: signal || c['cause.authenticity'] ? 3 : auth ? 0 : null,
-    fix: fresh && r.fix != null ? (r.fix ? 0 : 2) : null,
-    pps:
-      r.lamp_time && bin.at - r.lamp_time >= -2 && bin.at - r.lamp_time < 40 && r.pps != null
-        ? r.pps
-          ? 0
-          : 2
-        : null,
-    warnings,
+    fix: isRecent(r.fix_time, bin.at) && r.fix != null ? (r.fix ? 0 : 2) : null,
+    pps: isRecent(r.pps_time ?? r.lamp_time, bin.at) && r.pps != null ? (r.pps ? 0 : 2) : null,
+    warnings: rf ? warnings : null,
     signal,
     reports: rf,
     matches: sum(bin, 'matched'),
@@ -171,11 +243,11 @@ export function classify(bin) {
 
 export function incidents(bins) {
   const events = []
+  const latest = new Map()
   for (const [index, bin] of bins.entries()) {
     const { rf, auth, lamp } = classify(bin)
-    const type = auth
-      ? 'Authenticity'
-      : rf === 3
+    const interference =
+      rf === 3
         ? 'Critical interference'
         : bin.counts['interference.unmitigated']
           ? 'Unmitigated'
@@ -183,15 +255,22 @@ export function incidents(bins) {
             ? 'Canceled'
             : rf
               ? 'Interference warning'
-              : lamp
-                ? 'Lamp indication'
-                : ''
-    if (!type) continue
-    const prev = events.at(-1)
-    if (prev?.type === type && prev.index + 1 === index) {
-      prev.end = bin.at
-      prev.index = index
-    } else events.push({ start: bin.at, end: bin.at, type, index })
+              : ''
+    const types = []
+    if (auth) types.push('Authenticity')
+    if (interference) types.push(interference)
+    if (!types.length && lamp) types.push('Lamp indication')
+    for (const type of types) {
+      const prev = latest.get(type)
+      if (prev && prev.index + 1 === index) {
+        prev.end = bin.at
+        prev.index = index
+      } else {
+        const event = { start: bin.at, end: bin.at, type, index }
+        events.push(event)
+        latest.set(type, event)
+      }
+    }
   }
-  return events.reverse()
+  return events.sort((a, b) => b.end - a.end || b.start - a.start)
 }

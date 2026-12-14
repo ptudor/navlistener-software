@@ -1,10 +1,40 @@
 package state
 
 import (
-	"github.com/ptudor/navlistener/internal/ingest"
 	"testing"
 	"time"
+
+	"github.com/ptudor/navlistener/internal/ingest"
 )
+
+func TestNAVStatusTransitionsIndependentOfSEC(t *testing.T) {
+	s := New(1)
+	status := func(sec int64, value byte) {
+		s.Apply(&ingest.RawFrame{Source: "sample", Recv: time.Unix(sec, 0), Solution: &ingest.ReceiverSolution{
+			Status: &ingest.SolutionStatus{SpoofState: value},
+		}})
+	}
+	status(1, 2)
+	status(2, 3)
+	status(3, 0)
+	status(1, 1)
+	s.Apply(&ingest.RawFrame{Source: "sample", Recv: time.Unix(4, 0), RF: &ingest.RawRF{
+		SignalSecurity: &ingest.SignalSecurity{SpoofEnabled: true, SpoofState: 1},
+	}})
+	edges := s.DrainReceiverEvents()
+	if len(edges) != 1 || edges[0].Kind != "receiver_nav_status" || edges[0].After != "signal_suspect" {
+		t.Fatal(edges)
+	}
+	status(5, 1)
+	if edges := s.DrainReceiverEvents(); len(edges) != 1 || edges[0].After != "clear" || edges[0].Before != "signal_suspect" {
+		t.Fatal(edges)
+	}
+	status(6, 2)
+	s.Reset()
+	if edges := s.DrainReceiverEvents(); len(edges) != 0 {
+		t.Fatal("pending event survived audience reset", edges)
+	}
+}
 
 func TestReceiverTransitions(t *testing.T) {
 	s := New(16)

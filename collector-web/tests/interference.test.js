@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  authenticity,
   centerRows,
   classify,
+  dailyFlags,
+  history,
   incidents,
+  interference,
   intervals,
   maskNames,
+  session,
   stationSelector,
   unpack,
 } from '../src/interference.js'
@@ -48,7 +53,170 @@ test('reports between scrapes survive, reset and missing interval stay unknown',
     const { rf, auth, pps, lamp } = classify(bin)
     assert.deepEqual([rf, auth, pps, lamp], [null, null, null, null])
   }
-  assert.equal(incidents(bins)[0].type, 'Authenticity')
+  assert.deepEqual(
+    incidents(bins).map((e) => e.type),
+    ['Authenticity', 'Canceled'],
+  )
+})
+
+test('NAV-STATUS, SEC-SIG, RFStatus and the lamp can raise independent warnings', () => {
+  const r = { nav_status_time: 100, nav_spoof: 1 }
+  assert.deepEqual(authenticity(r, 101), { text: 'Clear', flagged: false, sources: 'NAV-STATUS' })
+  assert.equal(authenticity({ ...r, nav_spoof: 0 }, 101).text, 'No recent test')
+  assert.equal(authenticity(r, 145).text, 'No recent test')
+  assert.equal(authenticity(r, 97).text, 'No recent test')
+  Object.assign(r, { security_time: 105, security_spoof: 2 })
+  assert.deepEqual(authenticity(r, 106), { text: 'Signal suspect', flagged: true, sources: 'SEC-SIG' })
+  Object.assign(r, { nav_spoof: 3, security_spoof: 1 })
+  assert.deepEqual(authenticity(r, 106), { text: 'Signal suspect', flagged: true, sources: 'NAV-STATUS' })
+  assert.equal(authenticity(r, 146).text, 'Clear')
+  assert.equal(authenticity({ rf_time: 100, auth_flags: 2 }, 101).text, 'Message failed')
+  assert.ok(authenticity({ rf_time: 100, auth_flags: 0, lamp_time: 101, active: 32 }, 102).flagged)
+})
+
+test('current RF assessments distinguish mitigation from a lamp warning and unavailable tests', () => {
+  const mosaic = { rf_time: 100, band_count: 1, mode: 2, active: 8 }
+  assert.equal(interference(mosaic, 103).text, 'Canceled')
+  assert.equal(interference({ ...mosaic, band_count: 2, 'mode.1': 8 }, 103).text, 'Unmitigated')
+  assert.equal(interference({ ...mosaic, band_count: 17 }, 103).text, 'Unknown')
+  assert.equal(interference(mosaic, 150).text, 'Unknown')
+  assert.equal(interference({ monitor_time: 100, jam: 1, 'jam.1': 3 }, 101).text, 'Critical')
+  assert.equal(interference({ monitor_time: 100, jam: 0 }, 101).text, 'Unknown')
+  assert.equal(interference({ security_time: 100, security_jam: 1 }, 101).text, 'Clear')
+})
+
+test('brief status warnings survive a clear from another detector and a simultaneous RF incident', () => {
+  const bins = intervals(
+    [
+      counter('nav_status', 'signal_suspect', [
+        [0, 0],
+        [15, 1],
+        [30, 1],
+      ]),
+      counter('nav_status', 'clear', [
+        [0, 0],
+        [15, 14],
+        [30, 29],
+      ]),
+      counter('authenticity', 'clear', [
+        [0, 0],
+        [15, 1],
+        [30, 1],
+      ]),
+      counter('interference', 'critical', [
+        [0, 1],
+        [15, 2],
+        [30, 3],
+      ]),
+    ],
+    15,
+    30,
+    15,
+  )
+  assert.deepEqual(
+    bins.map((bin) => classify(bin).auth),
+    [3, 0],
+  )
+  assert.deepEqual(
+    incidents(bins).map(({ type, start, end }) => [type, start, end]),
+    [
+      ['Critical interference', 15, 30],
+      ['Authenticity', 15, 15],
+    ],
+  )
+})
+
+test('a collector reset invalidates crossed counters but permits independent PPS observations', () => {
+  const [bin] = intervals(
+    [
+      counter('interference', 'warning', [
+        [0, 50],
+        [15, 0],
+      ]),
+      counter('interference', 'clear', [
+        [0, 1],
+        [15, 5],
+      ]),
+      counter('nav_status', 'clear', [
+        [0, 1],
+        [15, 10],
+      ]),
+      { metric: { field: 'pps_time', slot: '0' }, values: [[15, 12]] },
+      { metric: { field: 'pps', slot: '0' }, values: [[15, 1]] },
+    ],
+    15,
+    15,
+    15,
+  )
+  const { rf, auth, pps, lamp } = classify(bin)
+  assert.deepEqual([rf, auth, pps, lamp], [null, null, 0, null])
+  assert.equal(classify({ ...bin, at: 90 }).pps, null)
+})
+
+test('operator queries use server time, exact windows and the observation time of a reviewed flag', async (t) => {
+  const now = 1700000000
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(options.credentials, 'same-origin')
+    assert.equal(options.cache, 'no-store')
+    const url = new URL(path, 'https://example.invalid')
+    if (url.pathname.endsWith('/user')) {
+      return Response.json({ uid: 'abc' }, { headers: { date: new Date(now * 1000).toUTCString() } })
+    }
+    const query = url.searchParams.get('query')
+    assert.ok(!query.includes('abc'))
+    if (query.includes('increase(')) {
+      assert.match(query, /nav_status/)
+      return Response.json({
+        data: {
+          result: [
+            {
+              metric: { station: 'a' },
+              values: [
+                [now - 120, String(now - 140)],
+                [now - 60, String(now - 140)],
+              ],
+            },
+            { metric: { station: 'b' }, values: [[now - 120, '0']] },
+            { metric: { station: 'c' }, values: [[now - 86399, String(now - 86401)]] },
+          ],
+        },
+      })
+    }
+    assert.ok(query.includes(stationSelector('roof".*')))
+    const start = Number(url.searchParams.get('start'))
+    const end = Number(url.searchParams.get('end'))
+    const step = Number(url.searchParams.get('step'))
+    assert.equal(end, Math.floor(now / step) * step)
+    return Response.json({
+      data: {
+        result: [
+          counter('nav_status', 'clear', [
+            [start, 1],
+            [start + step, 2],
+          ]),
+        ],
+      },
+    })
+  })
+  assert.deepEqual(await session(), { id: 'abc', now })
+  assert.deepEqual(
+    await dailyFlags(null, now),
+    new Map([
+      ['a', now - 140],
+      ['b', now - 120],
+    ]),
+  )
+  for (const [minutes, size] of [
+    [5, 20],
+    [30, 120],
+    [120, 480],
+    [1440, 1440],
+  ]) {
+    const bins = await history('roof".*', minutes, null, now)
+    assert.equal(bins.length, size)
+    assert.equal(classify(bins[0]).auth, 0)
+    assert.equal(classify(bins[1]).auth, null)
+  }
 })
 
 test('one incident spans adjacent bins and never bridges a reporting gap', () => {

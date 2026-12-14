@@ -71,15 +71,16 @@ an ordinary empty window through `history_limited`.
 | Parameter | Meaning and bounds |
 | --- | --- |
 | `observer` | Required opaque receiver ID; nonempty UTF-8, no NUL, maximum 4096 bytes. |
-| `kind` | `environment` (default), `timing` or `network`. |
-| `since` | Inclusive collector receipt-time lower bound, RFC3339 with optional fractional seconds; defaults to one hour before `until`. |
+| `kind` | `environment` (default), `timing`, `network` or `interference`. |
+| `since` | Inclusive collector receipt-time lower bound, RFC3339 with optional fractional seconds. Defaults to ten minutes before `until` for interference and one hour before `until` otherwise. |
 | `until` | Inclusive receipt-time upper bound, RFC3339; defaults to now, future values clamp to now. |
 | `limit` | Integer 1–500; defaults to 100. |
 | `offset` | Integer 0–100000; defaults to zero. |
 | `revision` | Optional response revision from the previous page; mismatch returns 409. |
 
-Windows exceeding 30 days or with `since > until` are rejected before applying
-the policy boundary. Empty, duplicate, unknown, malformed, or excessive
+The maximum window is ten minutes for interference and 30 days otherwise.
+The collector checks this limit and `since <= until` before applying the
+policy boundary. Empty, duplicate, unknown, malformed, or excessive
 parameters return 400. The complete encoded query is limited to 16 KiB.
 Database timestamps have microsecond precision; lower bounds round up and
 upper bounds round down when necessary.
@@ -129,7 +130,14 @@ An example response, with the revision abbreviated for readability:
 
 ## Sample semantics and pagination
 
-`details` is the persisted decoded [ObserverDetails](OBSERVER-TELEMETRY.md)
+For `interference`, the collector combines RF and timing history. Both sample
+and receipt times must fall within the window. Each `details` object contains
+selected fields from one report, such as RF bands, signal security, lamp
+attention, fix quality or the NAV-STATUS spoofing state (`nav_spoof`).
+A status report can arrive without a position fix. The response excludes
+coordinates and raw receiver messages.
+
+For the other kinds, `details` is the persisted decoded [ObserverDetails](OBSERVER-TELEMETRY.md)
 object, with its original units, validity flags, missing fields, and nulls.
 `environment` is the historian's general non-timing board-report category;
 it can also contain resource, reception, or update reports. It does not promise

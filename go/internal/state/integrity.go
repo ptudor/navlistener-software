@@ -61,6 +61,7 @@ type integrityStation struct {
 	eval       *integrity.Station
 	lastInput  time.Time
 	lastStatus time.Time
+	navStatus  receiverTrack
 	// recent holds a paired station's latest accepted solutions, oldest first.
 	recent []integrity.Solution
 	// fix is the latest valid 3D position, for neighbour matching only; it is
@@ -161,6 +162,7 @@ func (s *Store) applySolution(f *ingest.RawFrame) {
 		})
 	}
 	if status := sol.Status; status != nil {
+		st.navStatus.observe(f, "receiver_nav_status", NAVStatusIndication(status))
 		st.lastStatus = recv
 		st.eval.ApplyStatus(integrity.ReceiverStatus{
 			Received: recv, SpoofState: int(status.SpoofState), SinceStartMS: status.SinceStart, HaveStart: true,
@@ -253,7 +255,7 @@ func (s *Store) integrityBaseline(id string, st *integrityStation, sol integrity
 // integrityRF folds a MON-RF, NAV-SAT or Septentrio ReceiverStatus update into the
 // station's checks after applyRF has refreshed the baselines and fits. The caller
 // holds rfMu.
-func (s *Store) integrityRF(st *rfStation, f *ingest.RawFrame, recv time.Time) {
+func (s *Store) integrityRF(st *rfStation, f *ingest.RawFrame, recv time.Time, newList bool) {
 	is := s.integrityFor(st.id, recv)
 	if is == nil {
 		return
@@ -288,7 +290,7 @@ func (s *Store) integrityRF(st *rfStation, f *ingest.RawFrame, recv time.Time) {
 		}
 		is.eval.ApplyRF(sample)
 	}
-	if len(f.RF.Sats) > 0 {
+	if newList && len(f.RF.Sats) > 0 {
 		fit := integrity.Cn0Fit{Received: recv, Mean: st.cn0Mean, ResidVar: st.cn0Resid, NumSats: st.cn0NumSats,
 			PerConstellation: make(map[int]integrity.Cn0Group, len(st.cn0ByGNSS))}
 		for id, g := range st.cn0ByGNSS {

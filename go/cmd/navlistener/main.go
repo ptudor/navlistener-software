@@ -1265,7 +1265,7 @@ func detectEvents(live *state.Store, det *detect.Detector, audienceKey string, r
 			severity := detect.SevWarning
 			if tr.After == "clear" {
 				severity = detect.SevInfo
-			} else if tr.Kind == "receiver_authenticity" || tr.After == "critical" {
+			} else if tr.Kind == "receiver_authenticity" || tr.Kind == "receiver_nav_status" || tr.After == "critical" {
 				severity = detect.SevCritical
 			}
 			events = append(events, detect.Event{Time: tr.Time, SV: tr.Station, Type: tr.Kind, OldValue: tr.Before, NewValue: tr.After,
