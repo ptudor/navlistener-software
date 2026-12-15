@@ -1,9 +1,9 @@
 # Deploying the NavListen website on Junia
 
 The public site is <https://navlisten.com/>. It is a generated Vue 3 site
-served directly by Apache httpd. Routine releases run from `web/` with
-`make deploy`: Junia fetches the exact pushed commit into
-`/home/daybreak2026/Git/apps/navlistener-software`, installs the lockfile with
+served directly by Apache httpd. For routine releases, run `make deploy`
+from `web/`. Junia fetches the exact pushed commit into
+`/var/db/navlistenbuild/navlistener-software`, installs the lockfile with
 `npm ci`, audits it, runs the full test and semantic static-export checks, and
 copies the generated files locally into `/usr/local/www`.
 
@@ -16,12 +16,13 @@ revision check. Local output and untracked files are excluded.
 ## Ownership and data boundary
 
 ```text
-/home/daybreak2026/Git/apps/navlistener-software/  daybreak2026:daybreak2026
-/usr/local/www/navlistener/                       daybreak2026:navlistener
-└── web/                                          daybreak2026:navlistener
-    └── assets/boards/                            daybreak2026:navlistener 2775
-        ├── manifest.json                         generated from Git
-        └── *.png, *.jpg                          production media, preserved
+/var/db/navlistenbuild/               navlistenbuild:navlistenbuild 0700
+└── navlistener-software/             private checkout
+/usr/local/www/navlistener/           daybreak2026:navlistener 0755
+└── web/                              navlistenbuild:navlistener 0755
+    └── assets/boards/                navlistenbuild:navlistener 2775
+        ├── manifest.json             generated from Git
+        └── *.png, *.jpg              production media, preserved
 ```
 
 The website mirror excludes the published PNG and JPEG board previews and
@@ -49,33 +50,32 @@ Restrict the existing deployment account's privilege rule to the command
 `/usr/local/sbin/navlisten-deploy ^(--check )?[0-9a-f]{40}$` and validate the
 policy with `visudo -c`. Check ownership and ACLs of the installed copy and
 its ancestors. Only the installed helper invokes the service configuration
-check. It runs the checkout wrapper, Git, build and mirror as `daybreak2026`.
+check. It runs the checkout wrapper, Git, build and mirror as `navlistenbuild`.
 Review and reinstall helper updates separately.
 
 ## First conversion
 
+Keep the existing media account and group. Create a locked local build
+account without SSH keys or sudo privileges. Its login home stays empty.
+The helper sets `HOME` to a private workspace for the build and package cache.
+
 ```sh
-pw groupadd -n navlistener
-pw useradd -n navlistener -g navlistener \
-    -d /usr/local/www/navlistener -s /usr/sbin/nologin \
-    -c "NavListen static media"
-pw groupmod navlistener -m ptudor,daybreak2026
-
-install -d -o daybreak2026 -g daybreak2026 -m 0755 \
-    /home/daybreak2026/Git /home/daybreak2026/Git/apps
-sudo -u daybreak2026 env HOME=/home/daybreak2026 \
-    git -c safe.directory=/git/apps/navlistener-software clone \
+pw groupadd -n navlistenbuild
+pw useradd -n navlistenbuild -g navlistenbuild -G navlistener \
+    -d /var/empty -s /usr/sbin/nologin -w no -c "NavListen website build"
+pw lock navlistenbuild
+install -d -o navlistenbuild -g navlistenbuild -m 0700 /var/db/navlistenbuild
+sudo -u navlistenbuild env -i HOME=/var/db/navlistenbuild \
+    PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin \
+    git -c safe.directory=/git/apps/navlistener-software clone --no-local --single-branch --branch main \
     /git/apps/navlistener-software \
-    /home/daybreak2026/Git/apps/navlistener-software
-
-chown -R daybreak2026:navlistener /usr/local/www/navlistener
-chown -R navlistener:navlistener \
-    /usr/local/www/navlistener/web/assets/boards
-chown daybreak2026:navlistener \
-    /usr/local/www/navlistener/web/assets/boards
-chmod 2775 /usr/local/www/navlistener/web/assets/boards
+    /var/db/navlistenbuild/navlistener-software
 ```
 
-Before the first deployment, archive the current document root and record the
-board-media file count. The deployment script verifies the count again after
-every release.
+Before changing ownership, archive the current document root and record
+the media checksums. Verify the directory owners, resolve each path and
+check for links. Transfer only the generated files and directories under
+`web/`, including the directory itself, to `navlistenbuild:navlistener`.
+Keep the parent directory, backups, media files and their digests intact.
+Restore mode `2775` on the board directory. Verify the dry run, then check
+the media checksums after the first release. Every release checks the count.

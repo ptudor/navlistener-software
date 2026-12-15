@@ -11,15 +11,21 @@ base=/usr/local/www/navlistener
 dest="$base/web"
 boards="$dest/assets/boards"
 
-[ "$(id -un)" = daybreak2026 ] || {
-    echo "deploy-host: run this script as daybreak2026" >&2
+[ "$(id -un)" = navlistenbuild ] || {
+    echo "deploy-host: run this script as navlistenbuild" >&2
     exit 1
 }
 check_directories()
 {
+    [ ! -w "$base" ] || {
+        echo "deploy-host: unexpected write access to $base" >&2
+        exit 1
+    }
     for path in "$base" "$dest" "$dest/assets" "$boards"; do
+        owner=navlistenbuild
+        if [ "$path" = "$base" ]; then owner=daybreak2026; fi
         [ -d "$path" ] && [ ! -L "$path" ] && [ "$(realpath "$path")" = "$path" ] &&
-            [ "$(stat -f %Su "$path")" = daybreak2026 ] || {
+            [ "$(stat -f %Su "$path")" = "$owner" ] || {
             echo "deploy-host: unexpected directory or owner at $path" >&2
             exit 1
         }
@@ -37,7 +43,7 @@ NODE_EXTRA_CA_CERTS=/usr/local/etc/ssl/cert.pem make -C "$source_dir" install au
 
 after=$(check_directories)
 [ "$after" = "$identities" ] || exit 1
-chmod 0755 "$base" "$dest"
+chmod 0755 "$dest"
 chmod 2775 "$boards"
 
 boards_after=$(find "$boards" -type f \( -name '*.png' -o -name '*.jpg' \) | wc -l | tr -d ' ')

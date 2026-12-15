@@ -61,8 +61,8 @@ policy in `index.html`.
 
 ## Deploy
 
-`make deploy` requires a clean, pushed `main`. Junia fetches that exact commit into
-`/home/daybreak2026/Git/apps/navlistener-software`, runs `npm ci`, audits the lockfile,
+`make deploy` requires a clean, pushed `main`. Junia’s local-only `navlistenbuild` account fetches
+that exact commit into `/var/db/navlistenbuild/navlistener-software`, runs `npm ci`, audits the lockfile,
 runs the tests and production build, writes a `.sha256` file beside every generated file,
 and publishes `dist/` locally at `/usr/local/www/navlistener/web/`.
 

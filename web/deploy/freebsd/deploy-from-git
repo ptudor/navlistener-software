@@ -1,5 +1,5 @@
 #!/bin/sh
-# Update Junia's daybreak checkout to one reviewed commit and deploy it locally.
+# Update the private build checkout to one reviewed commit and deploy it locally.
 
 set -eu
 
@@ -12,11 +12,11 @@ if [ "${1:-}" = --check ]; then
     shift
 fi
 revision=${1:-}
-repo=/home/daybreak2026/Git/apps/navlistener-software
+repo=/var/db/navlistenbuild/navlistener-software
 source_repo=/git/apps/navlistener-software
 
-[ "$(id -un)" = daybreak2026 ] || {
-    echo "deploy-from-git: run this script as daybreak2026" >&2
+[ "$(id -un)" = navlistenbuild ] || {
+    echo "deploy-from-git: run this script as navlistenbuild" >&2
     exit 1
 }
 [ "${#revision}" -eq 40 ] || {
