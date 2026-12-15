@@ -4,7 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/ptudor/navlistener/internal/ingest"
+	"github.com/ptudor/navlistener/internal/metrics"
 )
 
 func TestNAVStatusTransitionsIndependentOfSEC(t *testing.T) {
@@ -69,5 +71,34 @@ func TestReceiverTransitions(t *testing.T) {
 	band(63, 1)
 	if e := s.DrainReceiverEvents(); len(e) != 1 || e[0].After != "clear" {
 		t.Fatal(e)
+	}
+}
+
+func TestReceiverOverflowPreservesChain(t *testing.T) {
+	for _, n := range []int{15, 16, 17, 40} {
+		const kind = "receiver_authenticity"
+		counter := metrics.ReceiverEdgesLost.WithLabelValues(kind)
+		before := testutil.ToFloat64(counter)
+		var track, other receiverTrack
+		for i := 0; i < n; i++ {
+			f := &ingest.RawFrame{Source: "a", Recv: time.Unix(int64(i+1), 0)}
+			track.observe(f, kind, []string{"signal_suspect", "message_failed"}[i%2])
+			if i == 0 {
+				other.observe(&ingest.RawFrame{Source: "b", Recv: f.Recv}, "receiver_interference", "critical")
+			}
+		}
+		edges := track.drain(nil)
+		last := "unknown"
+		var at time.Time
+		for _, e := range edges {
+			if e.Before != last || e.Before == e.After || !e.Time.After(at) {
+				t.Fatal("broken chain", e)
+			}
+			at, last = e.Time, e.After
+		}
+		if len(edges) > 16 || last != track.value || len(track.drain(nil)) != 0 || len(other.drain(nil)) != 1 ||
+			testutil.ToFloat64(counter)-before != float64(n-len(edges)) {
+			t.Fatalf("failed overflow at %d", n)
+		}
 	}
 }

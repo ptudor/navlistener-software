@@ -47,26 +47,25 @@ type powerForecast struct {
 	power reception.PowerExpectation
 }
 type station struct {
-	site               reception.Site
-	session            string
-	receptionVersion   uint8
-	lastControl        time.Time
-	lastForecast       time.Time
-	forecasts          []reception.Expectation
-	powerForecasts     []powerForecast
-	machine            reception.Machine
-	remotePowerMachine reception.Machine
-	jointPowerMachine  reception.Machine
-	model              *reception.PowerModel
-	modelRevision      uint64
-	savedRevision      uint64
-	request            uint64
-	scopes             uint8
-	expires            int64
-	result             *reception.SnapshotResult
-	lastUptime         uint64
-	lastPowerUptime    uint64
-	lastForecastWarn   time.Time
+	site                reception.Site
+	session             string
+	receptionVersion    uint8
+	lastControl         time.Time
+	lastForecast        time.Time
+	forecasts           []reception.Expectation
+	powerForecasts      []powerForecast
+	machine             reception.Machine
+	remotePowerMachine  reception.Machine
+	jointPowerMachine   reception.Machine
+	model               *reception.PowerModel
+	modelRevision       uint64
+	savedRevision       uint64
+	request             uint64
+	scopes              uint8
+	expires             int64
+	result              *reception.SnapshotResult
+	availability, power measurementOrder
+	lastForecastWarn    time.Time
 }
 type Manager struct {
 	mu       sync.Mutex
@@ -158,14 +157,14 @@ func (m *Manager) BeginSession(c identity.ObserverContext, session string, versi
 	if s := m.stations[c.ObserverID]; s != nil {
 		s.session = session
 		s.receptionVersion = version
+		s.lastControl = time.Time{}
 		s.lastForecast = time.Time{}
 		s.forecasts = nil
 		s.powerForecasts = nil
 		s.machine = reception.Machine{Alarm: s.machine.Alarm}
 		s.remotePowerMachine = reception.Machine{Alarm: s.remotePowerMachine.Alarm}
 		s.jointPowerMachine = reception.Machine{Alarm: s.jointPowerMachine.Alarm}
-		s.lastUptime = 0
-		s.lastPowerUptime = 0
+		s.availability, s.power = measurementOrder{}, measurementOrder{}
 	}
 }
 func (m *Manager) Pending(c identity.ObserverContext, session string, now time.Time) ([]byte, []byte, []byte) {
@@ -280,6 +279,22 @@ func bitmapConstellations(base reception.Expectation, count uint8, bits [16]byte
 	return mask
 }
 
+// Reports may repeat a measurement while updating the report clock. Only
+// the first report at an uptime can mutate dwell. A repeat more than 15 s
+// after that first sample interrupts coverage, even with a fresh report time.
+type measurementOrder struct {
+	uptime uint64
+	first  time.Time
+}
+
+func (o *measurementOrder) observe(uptime uint64, at, now time.Time) (advance, lapsed bool) {
+	if !o.first.IsZero() && uptime <= o.uptime {
+		return false, uptime == o.uptime && now.Sub(o.first) > 15*time.Second
+	}
+	o.uptime, o.first = uptime, at
+	return true, false
+}
+
 // CheckPower recomputes the delivered-model comparison from the reported C/N0
 // values. Local and remote history must agree before JointAlarm can advance.
 func (m *Manager) CheckPower(c identity.ObserverContext, session string, sample reception.PowerSample, now time.Time) *reception.PowerCheck {
@@ -289,11 +304,15 @@ func (m *Manager) CheckPower(c identity.ObserverContext, session string, sample 
 	if s == nil || s.session != session {
 		return nil
 	}
-	check := &reception.PowerCheck{LocalModelID: sample.LocalModelID, RemoteModelID: sample.RemoteModelID}
+	check := &reception.PowerCheck{RemoteAlarm: s.remotePowerMachine.Alarm, JointAlarm: s.jointPowerMachine.Alarm, LocalModelID: sample.LocalModelID, RemoteModelID: sample.RemoteModelID}
 	at := time.Unix(sample.Unix, 0)
-	if now.Sub(at) > 15*time.Second || at.Sub(now) > 5*time.Second {
-		s.remotePowerMachine = reception.Machine{Alarm: s.remotePowerMachine.Alarm}
-		s.jointPowerMachine = reception.Machine{Alarm: s.jointPowerMachine.Alarm}
+	advance, lapsed := s.power.observe(sample.UptimeMS, at, now)
+	stale := now.Sub(at) > 15*time.Second || at.Sub(now) > 5*time.Second
+	if lapsed || (advance && stale) {
+		s.remotePowerMachine.RetainCoverage(0)
+		s.jointPowerMachine.RetainCoverage(0)
+	}
+	if stale || lapsed {
 		return check
 	}
 	for _, forecast := range s.powerForecasts {
@@ -316,21 +335,19 @@ func (m *Manager) CheckPower(c identity.ObserverContext, session string, sample 
 		_, _, check.JointValid, check.JointAbnormal = reception.CountPower(forecast.base, sample.Count, joint)
 		check.ModelConflict = bitmapConstellations(forecast.base, sample.Count, conflict.Bad)
 		check.ReportDisagreement = bitmapConstellations(forecast.base, sample.Count, disagreement.Bad)
-		s.remotePowerMachine.RetainCoverage(check.RemoteValid)
-		s.jointPowerMachine.RetainCoverage(check.JointValid)
-		if sample.UptimeMS > s.lastPowerUptime {
+		if advance {
+			s.remotePowerMachine.RetainCoverage(check.RemoteValid)
+			s.jointPowerMachine.RetainCoverage(check.JointValid)
 			check.RemoteAlarm = s.remotePowerMachine.Step(check.RemoteValid, check.RemoteAbnormal, at, forecast.base.AlarmSeconds, forecast.base.ClearSeconds)
 			check.JointAlarm = s.jointPowerMachine.Step(check.JointValid, check.JointAbnormal, at, forecast.base.AlarmSeconds, forecast.base.ClearSeconds)
-			s.lastPowerUptime = sample.UptimeMS
-		} else {
-			check.RemoteAlarm = s.remotePowerMachine.Alarm
-			check.JointAlarm = s.jointPowerMachine.Alarm
 		}
 		check.ReportDisagreement |= (check.RemoteValid ^ sample.RemoteValid) | (check.RemoteAlarm ^ sample.RemoteAlarm)
 		return check
 	}
-	s.remotePowerMachine = reception.Machine{Alarm: s.remotePowerMachine.Alarm}
-	s.jointPowerMachine = reception.Machine{Alarm: s.jointPowerMachine.Alarm}
+	if advance {
+		s.remotePowerMachine.RetainCoverage(0)
+		s.jointPowerMachine.RetainCoverage(0)
+	}
 	return check
 }
 func (m *Manager) Check(c identity.ObserverContext, session string, sample reception.Sample, now time.Time) *reception.Check {
@@ -342,8 +359,12 @@ func (m *Manager) Check(c identity.ObserverContext, session string, sample recep
 	}
 	check := &reception.Check{Alarm: s.machine.Alarm, PerSignal: s.site.PerSignal}
 	at := time.Unix(sample.Unix, 0)
-	if now.Sub(at) > 15*time.Second || at.Sub(now) > 5*time.Second {
-		s.machine = reception.Machine{Alarm: s.machine.Alarm}
+	advance, lapsed := s.availability.observe(sample.UptimeMS, at, now)
+	stale := now.Sub(at) > 15*time.Second || at.Sub(now) > 5*time.Second
+	if lapsed || (advance && stale) {
+		s.machine.RetainCoverage(0)
+	}
+	if stale || lapsed {
 		return check
 	}
 	for _, e := range s.forecasts {
@@ -352,26 +373,57 @@ func (m *Manager) Check(c identity.ObserverContext, session string, sample recep
 		}
 		var bad uint8
 		check.Expected, check.Observed, check.Valid, bad = reception.Counts(e, sample)
-		s.machine.RetainCoverage(check.Valid)
-		if check.Valid == 0 {
-			s.machine = reception.Machine{Alarm: s.machine.Alarm}
-		} else if sample.UptimeMS > s.lastUptime {
+		if advance {
+			s.machine.RetainCoverage(check.Valid)
 			check.Alarm = s.machine.Step(check.Valid, bad, at, e.AlarmSeconds, e.ClearSeconds)
-			s.lastUptime = sample.UptimeMS
 		}
 		check.Disagreement = (check.Alarm ^ sample.Alarm) & check.Valid
 		return check
 	}
-	s.machine = reception.Machine{Alarm: s.machine.Alarm}
+	if advance {
+		s.machine.RetainCoverage(0)
+	}
 	return check
 }
 func (m *Manager) SnapshotResult(c identity.ObserverContext, session string, r reception.SnapshotResult) {
+	m.snapshotResultAt(c, session, r, time.Now())
+}
+
+// The collector must receive a terminal result strictly before the deadline.
+// The edge cannot extend the deadline by retrying an earlier conversion.
+func (m *Manager) snapshotResultAt(c identity.ObserverContext, session string, r reception.SnapshotResult, received time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.stations[c.ObserverID]
-	if s != nil && s.session == session && s.request == r.ID && r.ID != 0 && r.Scopes & ^s.scopes == 0 {
-		s.result = &r
+	if s == nil || s.session != session || s.request != r.ID || r.ID == 0 {
+		return
 	}
+	if s.result != nil {
+		if *s.result != r {
+			m.logger().Warn("conflicting station snapshot result", "observer", c.ObserverID, "request", r.ID, "status", r.Status, "scopes", r.Scopes)
+		}
+		return
+	}
+	if received.Unix() >= s.expires || r.Scopes & ^s.scopes != 0 {
+		return
+	}
+	switch r.Status {
+	case 1:
+		if r.Scopes != s.scopes {
+			return
+		}
+	case 2:
+		if r.Scopes == s.scopes {
+			return
+		}
+	case 3, 4:
+		if r.Scopes != 0 {
+			return
+		}
+	default:
+		return
+	}
+	s.result = &r
 }
 
 // Controls use a separate operator credential. Read-audience credentials cannot issue commands.
@@ -424,7 +476,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "request_id must be a positive decimal string; scopes must be 1..7", 400)
 			return
 		}
-		if now.Sub(s.lastControl) > 15*time.Second {
+		if id != s.request && (s.lastControl.IsZero() || now.Sub(s.lastControl) > 15*time.Second) {
 			http.Error(w, "station control session unavailable", 409)
 			return
 		}

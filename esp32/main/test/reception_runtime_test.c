@@ -104,6 +104,8 @@ int main(void)
     reception_snapshot_queued();nr_put(request+4,43,8);nr_put(request+12,fake_utc+2,8);
     reception_control(NR_F_SNAPSHOT,request,sizeof request);poll(&s,335,true);
     assert(!reception_snapshot_due(337000));
+    assert(reception_snapshot_append(body,24,sizeof body,&s,request_deadline)==39);
+    assert(body[28]==3 && !body[29]);
     next_report=UINT64_MAX;poll(&s,337,true);
     assert(last_tag==19 && last_value[1]==3 && completed_request==43 && !snapshot_needed);
 

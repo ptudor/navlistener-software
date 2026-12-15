@@ -5,6 +5,7 @@ import (
 
 	"github.com/ptudor/navlistener/internal/ingest"
 	"github.com/ptudor/navlistener/internal/integrity"
+	"github.com/ptudor/navlistener/internal/metrics"
 )
 
 // ReceiverReport separates a receiver's own indications from the collector's
@@ -112,9 +113,17 @@ func (track *receiverTrack) observeAt(f *ingest.RawFrame, kind, next string, sam
 		prev = "unknown"
 	}
 	edge := ReceiverTransition{f.Source, kind, prev, next, f.LocalRecv()}
-	// Bound a flapping receiver between drain ticks, preserving the latest state.
+	// Keep the first 15 edges and the net change since that prefix.
+	// Returning to the prefix's final value removes the tail entirely.
 	if len(track.edges) == 16 {
-		track.edges[15] = edge
+		edge.Before = track.edges[14].After
+		if edge.After == edge.Before {
+			track.edges = track.edges[:15]
+			metrics.ReceiverEdgesLost.WithLabelValues(kind).Add(2)
+		} else {
+			track.edges[15] = edge
+			metrics.ReceiverEdgesLost.WithLabelValues(kind).Inc()
+		}
 	} else {
 		track.edges = append(track.edges, edge)
 	}

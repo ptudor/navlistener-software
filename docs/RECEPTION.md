@@ -282,7 +282,11 @@ The UART task polls NAV-SAT, NAV-SIG, MON-RF, NAV-STATUS and NAV-PVT; the board 
 attempts fresh environmental conversions with a five-second minimum interval.
 The report includes ObserverDetails tag 19: version, status, completed scope bits,
 reserved zero, and request ID (12 bytes). Status is complete=1, partial=2,
-expired=3 or unsupported=4. Environment completion means a conversion was
+expired=3 or unsupported=4. A complete result covers every requested scope.
+Partial reports a proper subset, possibly empty. Expired and unsupported
+carry no completed scopes. Both device completion and collector receipt must
+precede the Unix expiration. The collector keeps the first valid result.
+Environment completion means a conversion was
 attempted: individual sensor validity remains authoritative. Receiver completion
 requires a fresh NAV-SAT after the request, and RF completion a fresh MON-RF.
 `GET /gnss/api/v2/station-snapshot?observer_id=roof-observer`, with the same

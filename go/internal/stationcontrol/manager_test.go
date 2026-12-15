@@ -188,6 +188,15 @@ func TestPowerForecastAndIndependentRecomputation(t *testing.T) {
 		if check.RemoteValid != 1 || check.RemoteAbnormal != 1 || check.JointAbnormal != 1 || check.ReportDisagreement != 1 {
 			t.Fatalf("power recomputation at %d: %+v", second, check)
 		}
+		if second == 3 {
+			older := sample
+			older.UptimeMS--
+			older.ExpectationID = 0
+			m.CheckPower(cx, "session", older, forecastAt.Add(4*time.Second))
+			older = sample
+			older.ObservedValid[0] = 0
+			m.CheckPower(cx, "session", older, forecastAt.Add(4*time.Second))
+		}
 		if second == 6 && (check.RemoteAlarm != 1 || check.JointAlarm != 1) {
 			t.Fatalf("power dwell did not alarm: %+v", check)
 		}
@@ -339,5 +348,92 @@ func TestRefusedControlCredentialIsCounted(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(controlauth.FailuresTotal.WithLabelValues("station-snapshot")); got != before+1 {
 		t.Fatalf("an accepted credential moved the failure counter: %v", got)
+	}
+}
+
+func TestOrderedCoverageDwell(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	for _, alarm := range []uint8{0, 1} {
+		for _, gap := range []string{"none", "invalid", "expired"} {
+			m, c := fixture(now)
+			st := m.stations["edge"]
+			st.machine.Alarm = alarm
+			check := func(up uint64, sec int, valid uint8, id uint64) uint8 {
+				sample := reception.Sample{ExpectationID: id, Unix: now.Unix() + int64(sec), UptimeMS: up, Valid: valid}
+				if alarm == 1 {
+					sample.Matched[0] = 255
+					sample.Matched[1] = 15
+				}
+				return m.Check(c, "session", sample, now.Add(time.Duration(sec)*time.Second)).Alarm
+			}
+			id := uint64(now.Unix())
+			check(10, 0, 1, id)
+			check(9, 1, 1, 0)
+			check(8, 2, 0, id)
+			check(10, 3, 0, id)
+			if gap == "invalid" {
+				check(12, 4, 0, id)
+				check(11, 4, 1, id)
+				if st.availability.uptime != 12 {
+					t.Fatal("invalid measurement lost watermark")
+				}
+			}
+			if gap == "expired" {
+				check(10, 16, 1, id)
+			}
+			want := alarm
+			if gap == "none" {
+				want ^= 1
+			}
+			sec := 5
+			if gap == "expired" {
+				sec = 17
+			}
+			if got := check(13, sec, 1, id); got != want {
+				t.Fatalf("gap %s alarm %d got %d", gap, alarm, got)
+			}
+		}
+	}
+}
+
+func TestSnapshotScopeAndDeadline(t *testing.T) {
+	start := time.Unix(1800000000, 0)
+	m, c := fixture(start)
+	st := m.stations["edge"]
+	st.request = 42
+	st.expires = start.Unix() + 30
+	for requested := uint8(1); requested <= 7; requested++ {
+		st.scopes = requested
+		for completed := uint8(0); completed <= 7; completed++ {
+			for status := uint8(1); status <= 4; status++ {
+				st.result = nil
+				r := reception.SnapshotResult{ID: 42, Status: status, Scopes: completed}
+				m.snapshotResultAt(c, "session", r, start.Add(30*time.Second))
+				if st.result != nil {
+					t.Fatal("deadline was inclusive")
+				}
+				m.snapshotResultAt(c, "session", r, start.Add(30*time.Second-time.Nanosecond))
+				want := status == 1 && completed == requested || status == 2 && completed&^requested == 0 && completed != requested || status >= 3 && completed == 0
+				if (st.result != nil) != want {
+					t.Fatalf("request %d result %+v", requested, r)
+				}
+			}
+		}
+	}
+	st.result = nil
+	done := reception.SnapshotResult{ID: 42, Status: 1, Scopes: 7}
+	m.snapshotResultAt(c, "session", done, start)
+	m.snapshotResultAt(c, "session", done, start.Add(time.Minute))
+	m.snapshotResultAt(c, "session", reception.SnapshotResult{ID: 42, Status: 2, Scopes: 3}, start.Add(time.Second))
+	if *st.result != done {
+		t.Fatal("terminal result changed")
+	}
+	m.BeginSession(c, "next", 2)
+	if !st.lastControl.IsZero() {
+		t.Fatal("session inherited readiness")
+	}
+	m.Pending(c, "next", start.Add(time.Minute))
+	if st.lastControl.IsZero() {
+		t.Fatal("control poll did not establish readiness")
 	}
 }

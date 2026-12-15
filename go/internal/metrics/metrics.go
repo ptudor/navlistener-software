@@ -30,6 +30,11 @@ import (
 var startTime = time.Now()
 
 var (
+	ReceiverEdgesLost = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "navlistener_receiver_transitions_lost_total",
+		Help: "Receiver transitions omitted when the pending queue is full.",
+	}, []string{"kind"})
+
 	// BuildInfo is a constant 1 carrying version labels.
 	BuildInfo = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "navlistener_build_info",

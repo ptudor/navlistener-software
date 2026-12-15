@@ -210,7 +210,7 @@ size_t reception_snapshot_append(uint8_t *body,size_t length,size_t cap,const gn
     if(status->satellites_valid && (uint64_t)status->satellites_ms>=request_ms && now>=(uint64_t)status->satellites_ms && now-status->satellites_ms<=15000)complete|=request_scopes&2;
     if(status->rf_valid && (uint64_t)status->rf_ms>=request_ms && now>=(uint64_t)status->rf_ms && now-status->rf_ms<=15000)complete|=request_scopes&4;
     body[length]=19;nr_put(body+length+1,12,2);uint8_t *v=body+length+3;memset(v,0,12);v[0]=1;
-    v[1]=now>request_deadline ? 3 : complete==request_scopes ? 1 : 2;v[2]=complete;nr_put(v+4,request_id,8);
+    v[1]=now>=request_deadline ? 3 : complete==request_scopes ? 1 : 2;v[2]=v[1]==3 ? 0 : complete;nr_put(v+4,request_id,8);
     memcpy(prepared_result,v,12);return length+15;
 }
 void reception_snapshot_queued(void)
