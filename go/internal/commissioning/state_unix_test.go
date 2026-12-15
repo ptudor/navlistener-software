@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -24,6 +25,26 @@ func TestRegistryStateRefusesAReplaceableDirectory(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	path := filepath.Join(dir, "registry.state")
+	if err := os.Chmod(dir, 0770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegistryState(path, testManufacturerAuthority); err == nil {
+		t.Fatal("unsafe parent accepted on first use")
+	}
+	if err := writeRegistryState(path, testManufacturerAuthority, 7); err == nil {
+		t.Fatal("wrote under unsafe parent")
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign.Sys().(*syscall.Stat_t).Uid++
+	if stateDirectoryError(dir, foreign) == nil {
+		t.Fatal("foreign owner accepted")
+	}
 	if err := writeRegistryState(path, testManufacturerAuthority, 7); err != nil {
 		t.Fatal(err)
 	}

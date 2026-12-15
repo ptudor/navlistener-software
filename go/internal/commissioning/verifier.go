@@ -71,9 +71,11 @@ type Verifier struct {
 	registry                atomic.Pointer[RegistryIndex]
 	// floor is the newest registry sequence adopted by an earlier process, read
 	// from statePath. Nothing older is ever loaded, even as the first registry.
-	floor     atomic.Uint64
-	statePath string
-	recorded  uint64 // last sequence written to statePath; owned by WatchRegistry
+	floor       atomic.Uint64
+	statePath   string
+	stateParent os.FileInfo
+	stateDirty  atomic.Bool
+	recorded    uint64 // last sequence written to statePath; owned by WatchRegistry
 }
 
 // NewVerifier pins the manufacturer keys. Without a registry every valid
@@ -118,12 +120,17 @@ func (v *Verifier) UseRegistryState(path string) error {
 	if path == "" {
 		return errors.New("registry state path is required")
 	}
-	floor, err := ReadRegistryState(path, v.manufacturerAuthorityID)
+	d, err := openStateDirectory(path, nil)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	floor, err := d.read(path, v.manufacturerAuthorityID)
 	if err != nil {
 		return err
 	}
 	v.SetRegistryFloor(floor)
-	v.statePath, v.recorded = path, floor
+	v.statePath, v.recorded, v.stateParent = path, floor, d.info
 	return nil
 }
 
@@ -185,52 +192,54 @@ func (v *Verifier) WatchRegistry(ctx context.Context, path string, every time.Du
 	go func() {
 		ticker := time.NewTicker(every)
 		defer ticker.Stop()
+		var retryAt time.Time
+		backoff := every
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 			}
-			// The bytes decide whether anything changed: a registry rewritten
-			// within the file system's timestamp granularity at the same length
-			// is still a new registry, and the one bad file is still the same
-			// bad file however many ticks pass.
 			next, data, err := readRegistryFile(path)
-			if err == nil {
-				if next.same(seen) {
-					continue
-				}
-				err = v.adoptRegistry(path, data)
-			}
-			if err != nil {
-				// One Error line and one report per distinct bad file. Its stamp
-				// is remembered so the same bytes are not read, verified and
-				// reported again every tick; the registry in force is kept.
-				if next.same(seen) {
-					continue
-				}
+			adopted := false
+			if !next.same(seen) {
 				seen = next
-				if loaded != nil {
-					loaded(v.Registry(), err)
+				if err == nil {
+					err = v.adoptRegistry(path, data)
 				}
-				log.Error("registry reload failed; keeping the registry already in force", "path", path, "error", err)
+				if err != nil {
+					if loaded != nil {
+						loaded(v.Registry(), err)
+					}
+					log.Error("registry reload failed, keeping the registry in force", "path", path, "error", err)
+				} else {
+					adopted = true
+					log.Info("registry reloaded", "path", path, "sequence", v.Registry().Sequence, "boards", v.Registry().Len())
+				}
+			}
+			// Persist the latest adopted withdrawal independently of the file
+			// stamp, including while a later registry is missing or invalid.
+			if !adopted && (!v.stateDirty.Load() || time.Now().Before(retryAt)) {
 				continue
 			}
-			seen = next
-			if loaded != nil {
-				loaded(v.Registry(), nil)
+			err = v.recordRegistrySequence()
+			if err != nil {
+				log.Error("registry sequence not durable, will retry", "path", v.statePath, "error", err)
+				retryAt = time.Now().Add(backoff)
+				backoff = min(2*backoff, time.Minute)
+			} else {
+				backoff = every
 			}
-			log.Info("registry reloaded", "path", path, "sequence", v.Registry().Sequence, "boards", v.Registry().Len())
-			if err := v.recordRegistrySequence(); err != nil {
-				log.Error("registry adopted, but its sequence was not recorded; a restart could accept an older registry", "path", path, "error", err)
-				if loaded != nil {
-					loaded(v.Registry(), err)
-				}
+			if loaded != nil {
+				loaded(v.Registry(), err)
 			}
 		}
 	}()
 	return nil
 }
+
+// RegistryStateDegraded reports whether an adopted sequence still needs a durable write.
+func (v *Verifier) RegistryStateDegraded() bool { return v.stateDirty.Load() }
 
 // recordRegistrySequence raises the floor to the registry in force and, with a
 // state path, records it for the next process.
@@ -243,10 +252,12 @@ func (v *Verifier) recordRegistrySequence() error {
 	if v.statePath == "" || ix.Sequence == v.recorded {
 		return nil
 	}
-	if err := writeRegistryState(v.statePath, v.manufacturerAuthorityID, ix.Sequence); err != nil {
+	if err := saveRegistryState(v.statePath, v.manufacturerAuthorityID, ix.Sequence, v.stateParent); err != nil {
+		v.stateDirty.Store(true)
 		return err
 	}
 	v.recorded = ix.Sequence
+	v.stateDirty.Store(false)
 	return nil
 }
 

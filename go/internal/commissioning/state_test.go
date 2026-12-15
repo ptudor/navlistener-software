@@ -142,7 +142,20 @@ func TestRegistryStateThatCannotBeWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The state directory does not exist: recording is impossible.
-	if err := v.UseRegistryState(filepath.Join(dir, "absent", "registry.state")); err != nil {
+	if err := v.UseRegistryState(filepath.Join(dir, "absent", "registry.state")); err == nil {
+		t.Fatal("missing state directory accepted")
+	}
+	parent := filepath.Join(dir, "provisioned")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.UseRegistryState(filepath.Join(parent, "registry.state")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(parent, parent+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(parent, 0700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -156,6 +169,10 @@ func TestRegistryStateThatCannotBeWritten(t *testing.T) {
 // withdrawal. Refusing it because the state file cannot be written would leave
 // the withdrawn board trusted, so it is adopted and the failure is reported.
 func TestRegistryReloadIsAdoptedEvenWhenItCannotBeRecorded(t *testing.T) {
+	t.Run("unchanged", func(t *testing.T) { testStateRetry(t, false) })
+	t.Run("newer withdrawal", func(t *testing.T) { testStateRetry(t, true) })
+}
+func testStateRetry(t *testing.T, newer bool) {
 	if os.Geteuid() == 0 {
 		t.Skip("a privileged process can write into a read-only directory")
 	}
@@ -210,5 +227,48 @@ func TestRegistryReloadIsAdoptedEvenWhenItCannotBeRecorded(t *testing.T) {
 	}
 	if got, err := ReadRegistryState(state, testManufacturerAuthority); err != nil || got != 1 {
 		t.Fatalf("recorded sequence = %d, %v; want the last one that could be written", got, err)
+	}
+	if !v.RegistryStateDegraded() {
+		t.Fatal("failed write not exposed")
+	}
+	if newer {
+		third, _ := SignRegistry(registryFor(t, 3, StatusRevoked, record), ops)
+		if err := os.WriteFile(registry, third, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for v.Registry().Sequence != 3 {
+			select {
+			case <-reports:
+			case <-deadline:
+				t.Fatal("next registry not adopted")
+			}
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for v.RegistryStateDegraded() {
+		select {
+		case <-reports:
+		case <-deadline:
+			t.Fatal("unchanged registry was not retried")
+		}
+	}
+	if err := writeRegistryState(state, testManufacturerAuthority, 1); err == nil {
+		t.Fatal("stale writer lowered floor")
+	}
+	restarted, _ := newTestVerifier(testManufacturerAuthority, mfgKeys)
+	if err := restarted.UseRegistry(opsKeys, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.UseRegistryState(state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.LoadRegistry(withdrawal); newer && err == nil {
+		t.Fatal("older withdrawal accepted after restart")
+	}
+	if _, err := restarted.LoadRegistry(first); err == nil {
+		t.Fatal("old registry accepted after restart")
 	}
 }

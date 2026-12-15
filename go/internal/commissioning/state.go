@@ -2,6 +2,7 @@ package commissioning
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,41 @@ type registryState struct {
 	RegistrySequence        uint64 `json:"registry_sequence"`
 }
 
+// Pin the provisioned parent for all leaf operations. Also check the
+// configured name again before publishing or trusting the result.
+type stateDirectory struct {
+	*os.Root
+	name string
+	info fs.FileInfo
+}
+
+func openStateDirectory(path string, expected fs.FileInfo) (*stateDirectory, error) {
+	dir := filepath.Dir(path)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("provision registry state directory %s: %w", dir, err)
+	}
+	d := &stateDirectory{root, dir, expected}
+	if err := d.validate(); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *stateDirectory) validate() error {
+	info, err := d.Stat(".")
+	if err != nil {
+		return fmt.Errorf("registry state directory: %w", err)
+	}
+	current, err := os.Stat(d.name)
+	if err != nil || !os.SameFile(info, current) || (d.info != nil && !os.SameFile(d.info, info)) {
+		return fmt.Errorf("registry state directory %s changed during use", d.name)
+	}
+	d.info = info
+	return stateDirectoryError(d.name, info)
+}
+
 // ReadRegistryState returns the recorded sequence, or 0 when no registry has
 // been adopted yet. It never writes, so a configuration check may call it.
 //
@@ -38,9 +74,19 @@ func ReadRegistryState(path, expectedAuthorityID string) (uint64, error) {
 	if !identity.ValidScopeID(expectedAuthorityID) {
 		return 0, errors.New("registry state: expected manufacturer authority id is required and must be a valid scope id")
 	}
-	info, err := os.Stat(path)
+	d, err := openStateDirectory(path, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer d.Close()
+	return d.read(path, expectedAuthorityID)
+}
+
+func (d *stateDirectory) read(path, expectedAuthorityID string) (uint64, error) {
+	name := filepath.Base(path)
+	info, err := d.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return 0, d.validate()
 	}
 	if err != nil {
 		return 0, fmt.Errorf("registry state: %w", err)
@@ -54,13 +100,19 @@ func ReadRegistryState(path, expectedAuthorityID string) (uint64, error) {
 	if err := stateOwnershipError(path, info); err != nil {
 		return 0, err
 	}
-	if err := stateDirectoryError(filepath.Dir(path)); err != nil {
-		return 0, err
-	}
 	if info.Size() > registryStateMaxBytes {
 		return 0, fmt.Errorf("registry state %s is %d bytes, limit %d", path, info.Size(), registryStateMaxBytes)
 	}
-	data, err := os.ReadFile(path)
+	f, err := d.Open(name)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return 0, fmt.Errorf("registry state %s changed during read", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, registryStateMaxBytes+1))
 	if err != nil {
 		return 0, fmt.Errorf("registry state: %w", err)
 	}
@@ -79,25 +131,52 @@ func ReadRegistryState(path, expectedAuthorityID string) (uint64, error) {
 	if state.RegistrySequence == 0 {
 		return 0, fmt.Errorf("registry state %s records no sequence", path)
 	}
-	return state.RegistrySequence, nil
+	return state.RegistrySequence, d.validate()
 }
 
 // writeRegistryState records sequence durably: a private temporary file in the
 // same directory, synced, then renamed over the old one, so a crash leaves
 // either the earlier floor or the new one and never a torn file.
 func writeRegistryState(path, manufacturerAuthorityID string, sequence uint64) error {
+	return saveRegistryState(path, manufacturerAuthorityID, sequence, nil)
+}
+
+func saveRegistryState(path, manufacturerAuthorityID string, sequence uint64, expected fs.FileInfo) error {
+	d, err := openStateDirectory(path, expected)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
 	if !identity.ValidScopeID(manufacturerAuthorityID) {
 		return errors.New("registry state: manufacturer authority id is required and must be a valid scope id")
+	}
+	dir, err := d.Open(".")
+	if err != nil {
+		return fmt.Errorf("registry state directory: %w", err)
+	}
+	defer dir.Close()
+	if err := lockStateDirectory(dir); err != nil {
+		return fmt.Errorf("lock registry state: %w", err)
+	}
+	defer unlockStateDirectory(dir)
+	floor, err := d.read(path, manufacturerAuthorityID)
+	if err != nil {
+		return err
+	}
+	if sequence < floor {
+		return fmt.Errorf("registry sequence %d below durable floor %d", sequence, floor)
 	}
 	data, err := json.Marshal(registryState{ManufacturerAuthorityID: manufacturerAuthorityID, RegistrySequence: sequence})
 	if err != nil {
 		return fmt.Errorf("registry state: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	name := filepath.Base(path)
+	temp := name + "." + rand.Text()
+	tmp, err := d.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("registry state: %w", err)
 	}
-	defer os.Remove(tmp.Name()) // a no-op once the rename has succeeded
+	defer d.Remove(temp) // a no-op once the rename has succeeded
 	if _, err = tmp.Write(append(data, '\n')); err == nil {
 		err = tmp.Sync()
 	}
@@ -105,16 +184,16 @@ func writeRegistryState(path, manufacturerAuthorityID string, sequence uint64) e
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+		err = d.validate()
+		if err == nil {
+			err = d.Rename(temp, name)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("registry state: %w", err)
 	}
-	// Make the rename itself durable. Not every platform can sync a directory,
-	// and the file's own contents are already on disk, so this is best effort.
-	if dir, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
+	if err := syncStateDirectory(dir); err != nil {
+		return fmt.Errorf("sync registry state directory: %w", err)
 	}
-	return nil
+	return d.validate()
 }

@@ -523,6 +523,10 @@ var (
 		Name: "navlistener_hardware_registry_boards",
 		Help: "Boards listed by the hardware registry in force.",
 	}, []string{"manufacturer_authority_id"})
+	HardwareRegistryStateDegraded = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "navlistener_hardware_registry_state_degraded",
+		Help: "One while the current hardware registry sequence is awaiting durable storage.",
+	}, []string{"manufacturer_authority_id"})
 	// HardwareRegistryReloadFailuresTotal counts registry files that did not
 	// verify or were older than the one in force — the earlier registry stays in
 	// force, so this is the only signal that a published update was not adopted

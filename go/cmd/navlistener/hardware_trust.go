@@ -55,6 +55,11 @@ func startHardwareTrust(ctx context.Context, cfg config.HardwareTrust, log *slog
 	}
 	observe := func(reg *commissioning.RegistryIndex, err error) {
 		observeRegistry(cfg.ManufacturerAuthorityID, reg, err)
+		degraded := 0.0
+		if verifier.RegistryStateDegraded() {
+			degraded = 1
+		}
+		metrics.HardwareRegistryStateDegraded.WithLabelValues(cfg.ManufacturerAuthorityID).Set(degraded)
 	}
 	if err := verifier.WatchRegistry(ctx, cfg.Registry, cfg.RegistryReload, log, observe); err != nil {
 		return nil, err
