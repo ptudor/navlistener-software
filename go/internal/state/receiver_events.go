@@ -82,13 +82,16 @@ type receiverTrack struct {
 // by less than 25 seconds of quiet. Authenticity changes always stand alone.
 func (st *rfStation) observeReceiver(f *ingest.RawFrame) {
 	report := ReadReceiver(f.RF)
-	st.interference.observe(f, "receiver_interference", report.Interference)
+	st.interference.observeAt(f, "receiver_interference", report.Interference, len(f.RF.Bands) > 0)
 	st.authenticity.observe(f, "receiver_authenticity", report.Authenticity)
 }
 
 func (track *receiverTrack) observe(f *ingest.RawFrame, kind, next string) {
+	track.observeAt(f, kind, next, false)
+}
+func (track *receiverTrack) observeAt(f *ingest.RawFrame, kind, next string, sameEpoch bool) {
 	at, ok := f.WallClockStamp()
-	if next == "" || !ok || !at.After(track.at) {
+	if next == "" || !ok || at.IsZero() || at.Before(track.at) || (!sameEpoch && at.Equal(track.at)) {
 		return
 	}
 	track.at = at

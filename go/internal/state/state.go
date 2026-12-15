@@ -280,6 +280,7 @@ func (k Key) Name() string {
 type productReceipt struct{ local, feeder time.Time }
 
 type svState struct {
+	order    navOrder
 	key      Key
 	lastSeen time.Time
 	// seenBy is the per-source recency of structurally-decoded nav frames for
@@ -681,6 +682,7 @@ type shard struct {
 // every message and made the critical sbas_health event unconfirmable through
 // the detector's 60 s debounce.
 type sbasState struct {
+	order     navOrder
 	prn       int
 	provider  string
 	lastType  int
@@ -1272,11 +1274,16 @@ func (s *Store) foldGPSCNAV(f *ingest.RawFrame, m *frame.GPSCNAV, observed time.
 		st.lastSeen = observed
 	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
+	if !st.order.accept(f, int(m.MsgType)) {
+		return
+	}
 	// the alert flag rides every applied message's header (types
 	// outside 10/11/30–37 returned above) — freshest-wins, as LNAV. Alert is
 	// NOTE1 "CEI refinement" in IS-GPS-200N Table 6-I-1: it may change without a
 	// toe change, so it must never wait for a cutover.
-	st.alert, st.haveAlert = m.Alert, true
+	if st.order.accept(f, navAlert) {
+		st.alert, st.haveAlert = m.Alert, true
+	}
 
 	switch {
 	case m.MsgType == 10:
@@ -1294,7 +1301,9 @@ func (s *Store) foldGPSCNAV(f *ingest.RawFrame, m *frame.GPSCNAV, observed time.
 	case m.MsgType == 11:
 		st.gc11 = m
 	default: // MT30–37 all carry the common clock block
-		st.gcClk = m
+		if st.order.accept(f, navClock) {
+			st.gcClk = m
+		}
 		if m.MsgType == 30 {
 			st.gc30 = m
 		}
@@ -1325,7 +1334,7 @@ func (s *Store) foldGPSCNAV(f *ingest.RawFrame, m *frame.GPSCNAV, observed time.
 	// A replayed older set (forensic reception before the applied set by more
 	// than the live skew) never replaces the live ephemeris or clock; the
 	// per-broadcast scalars above already folded freshest-wins.
-	if st.haveEph && s.staleReplay(f, st.ephRecvAt) {
+	if !s.acceptSet(st, f, st.ephRecvAt) {
 		return
 	}
 	if ephChanged {
@@ -1402,9 +1411,13 @@ func (s *Store) applySBAS(f *ingest.RawFrame) {
 		st = &sbasState{prn: f.SvID, provider: m.Provider}
 		s.sbas[f.SvID] = st
 	}
-	st.lastSeen = recv
-	st.lastType = m.Type
-	if m.DoNotUse {
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
+	if st.order.accept(f, navAlert) {
+		st.lastType = m.Type
+	}
+	if m.DoNotUse && st.order.accept(f, 0) {
 		// only the MT0 timestamp is recorded; the served health_code
 		// latches on its recency (feed.go), not on whether the *latest* message
 		// happened to be MT0.
@@ -1437,12 +1450,22 @@ func (s *Store) applyGPSLNAV(f *ingest.RawFrame) (accepted bool) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
+	if !st.order.accept(f, int(sf.SubframeID)) {
+		if sf.SubframeID == 3 && st.haveEph {
+			s.staleReplay(f, st.ephRecvAt)
+		}
+		return
+	}
 	// the HOW alert flag rides EVERY subframe (1–5) and belongs to no
 	// IODC-gated data set — apply freshest-wins before the subframe switch, so
 	// even an almanac page's HOW keeps it current (the regression fix discipline).
-	st.alert, st.haveAlert = sf.Alert, true
+	if st.order.accept(f, navAlert) {
+		st.alert, st.haveAlert = sf.Alert, true
+	}
 
 	switch sf.SubframeID {
 	case 1:
@@ -1500,7 +1523,7 @@ func (s *Store) applyGPSLNAV(f *ingest.RawFrame) (accepted bool) {
 	}
 	// A replayed older set never replaces the live ephemeris or clock
 	// (staleReplay); health/URA/alert above already folded freshest-wins.
-	if st.haveEph && s.staleReplay(f, st.ephRecvAt) {
+	if !s.acceptSet(st, f, st.ephRecvAt) {
 		return
 	}
 	if ephChanged {
@@ -1578,8 +1601,13 @@ func (s *Store) markGalileoAlertPage(f *ingest.RawFrame) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime())
+	if !st.order.accept(f, navAlert) {
+		return
+	}
 	st.galileoAlertAt = recv
 }
 
@@ -1647,13 +1675,18 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) (accepted bool) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
+	if !st.order.accept(f, int(w.Type)) {
+		return
+	}
 
 	// OSNMA presence rides every nominal non-dummy page, whatever the
 	// word type — fold it before the per-word-type dispatch below so pages
 	// whose word types are otherwise ignored (0, 6-9, spare…) still feed it.
-	if w.HasOSNMA {
+	if w.HasOSNMA && st.order.accept(f, navOSNMA) {
 		st.haveOSNMA = true
 		st.osnmaLastObserved = recv
 		if w.OSNMA != 0 {
@@ -1673,7 +1706,7 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) (accepted bool) {
 	// half of the next, so only this relay's previous almanac word, of the
 	// preceding type and within galAlmanacPairWindow on the feeder clock, can
 	// complete it.
-	if w.Almanac != nil {
+	if w.Almanac != nil && st.order.accept(f, navAlmanac) {
 		relay := gloAlmRelay{f.Source, f.Session, f.SigID}
 		prev, ok := st.swapGalAlmanacWord(relay, galAlmWord{w: w, at: f.Recv, local: recv})
 		if delta := f.Recv.Sub(prev.at); ok && prev.w.Type+1 == w.Type && delta >= 0 && delta <= galAlmanacPairWindow {
@@ -1734,7 +1767,7 @@ func (s *Store) applyGalileoINAV(f *ingest.RawFrame) (accepted bool) {
 	}
 	// A replayed older set never replaces the live one (staleReplay); word 5's
 	// health and the OSNMA/GGTO folds above are per-broadcast and already applied.
-	if st.haveEph && s.staleReplay(f, st.ephRecvAt) {
+	if !s.acceptSet(st, f, st.ephRecvAt) {
 		return
 	}
 	if st.haveEph {
@@ -1786,8 +1819,13 @@ func (s *Store) applyGalileoE5b(f *ingest.RawFrame) (accepted bool) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime())
+	if !st.order.accept(f, int(w.Type)) {
+		return
+	}
 	switch w.Type {
 	case 63:
 		st.markGalileoDummy(recv)
@@ -1854,8 +1892,13 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) (accepted bool) {
 			st = &svState{key: key}
 			sh.m[key] = st
 		}
-		st.lastSeen = recv
+		if recv.After(st.lastSeen) {
+			st.lastSeen = recv
+		}
 		st.markSeenBy(f.Source, f.ObservationTime())
+		if !st.order.accept(f, int(w.PageType)) {
+			return
+		}
 		st.markGalileoDummy(recv)
 		sh.mu.Unlock()
 		return
@@ -1910,8 +1953,13 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) (accepted bool) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
+	if !st.order.accept(f, int(w.PageType)) {
+		return
+	}
 
 	st.fnav[w.PageType] = w
 	// Page 1 carries the complete E5a status input: SISA, SHS and DVS. Fold all
@@ -1955,7 +2003,7 @@ func (s *Store) applyGalileoFNAV(f *ingest.RawFrame) (accepted bool) {
 	}
 	// A replayed older set never replaces the live one (staleReplay); page 1's
 	// health/SISA and the GGTO fold above are per-broadcast and already applied.
-	if st.haveEph && s.staleReplay(f, st.ephRecvAt) {
+	if !s.acceptSet(st, f, st.ephRecvAt) {
 		return
 	}
 	if st.haveEph {
@@ -2009,8 +2057,13 @@ func (s *Store) applyBeiDouD1(f *ingest.RawFrame) (accepted bool) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
+	if !st.order.accept(f, int(sf.FraID)) {
+		return
+	}
 
 	switch sf.FraID {
 	case 1:
@@ -2058,14 +2111,14 @@ func (s *Store) applyBeiDouD1(f *ingest.RawFrame) (accepted bool) {
 		// polynomial, or group delay without changing the orbital TOE.
 		// Assembly has already checked +6/+6 SOW coherence (including rollover).
 		// Leave orbital freshness and discontinuities attached to the orbit.
-		if !st.haveClk || clk != st.clk {
+		if (!st.haveClk || clk != st.clk) && s.acceptSet(st, f, st.ephRecvAt) {
 			st.clk, st.haveClk = clk, true
 		}
 		return
 	}
 	// A replayed older set never replaces the live one (staleReplay); subframe
 	// 1's health/URA/AOD above are per-broadcast and already applied.
-	if st.haveEph && s.staleReplay(f, st.ephRecvAt) {
+	if !s.acceptSet(st, f, st.ephRecvAt) {
 		return
 	}
 	if st.haveEph {
@@ -2129,8 +2182,13 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
+	if !st.order.accept(f, int(m.MesType)) {
+		return
+	}
 
 	// the per-signal integrity flag block (DIF/SIF/AIF(B2a) + SISMAI)
 	// rides every message type this decoder parses (Figures 6-3…6-10), and HS
@@ -2153,14 +2211,18 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 	// if/when their bodies are decoded (almanac support).
 	switch m.MesType {
 	case 10, 11, 30, 34, 40:
-		st.bdsDIF, st.bdsSIF, st.bdsAIF, st.bdsSISMAI, st.haveBdsFlags = m.DIF, m.SIF, m.AIF, m.SISMAI, true
+		if st.order.accept(f, navFlags) {
+			st.bdsDIF, st.bdsSIF, st.bdsAIF, st.bdsSISMAI, st.haveBdsFlags = m.DIF, m.SIF, m.AIF, m.SISMAI, true
+		}
 	}
 	switch m.MesType {
 	case 11, 30, 34, 40:
 		// The MT30/34/40 fold closes the regression fix rider: previously only MT11's
 		// HS reached st.health, so an HS flip was invisible until the next
 		// MT11 (a seconds-scale window, §6.2.3 — but a free fix while here).
-		st.health, st.haveHealth = m.HS, true
+		if st.order.accept(f, navHealth) {
+			st.health, st.haveHealth = m.HS, true
+		}
 	}
 
 	switch m.MesType {
@@ -2170,8 +2232,10 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 	case 11:
 		st.bc11 = m
 	case 30:
-		st.bcClk = m
-		st.bcClkReceipt = productReceipt{local: recv, feeder: f.Recv}
+		if st.order.accept(f, navClock) {
+			st.bcClk = m
+			st.bcClkReceipt = productReceipt{local: recv, feeder: f.Recv}
+		}
 		// the carried data-set property is the TRACKED signal's (B2a
 		// data component, sigId 8) full group delay, eq. 7-5's TGD_B2ap +
 		// ISC_B2ad (BDS-SIS-B2a-1.0 §7.6.2, Table 7-6) — TGD_B2ap alone is
@@ -2189,8 +2253,10 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 		// freshest-wins so it is served/persisted rather than dropped.
 		st.bdgim, st.haveBDGIM = m.BDGIM, true
 	case 34:
-		st.bcClk = m
-		st.bcClkReceipt = productReceipt{local: recv, feeder: f.Recv}
+		if st.order.accept(f, navClock) {
+			st.bcClk = m
+			st.bcClkReceipt = productReceipt{local: recv, feeder: f.Recv}
+		}
 		// fold the BDT-UTC set at MT34 arrival (freshest-wins, before
 		// the pair-completion gate below — the set is valid whether or not a
 		// 10/11 ephemeris ever assembles). Copied so the stored set does not
@@ -2204,12 +2270,18 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 		if st.accKind == accSISAIRaw {
 			oe = st.accIdx >> 11
 		}
-		st.accKind, st.accIdx = accSISAIRaw, oe<<11|m.SISAIocb<<6|m.SISAIoc1<<3|m.SISAIoc2
+		if st.order.accept(f, navAccuracy) {
+			st.accKind, st.accIdx = accSISAIRaw, oe<<11|m.SISAIocb<<6|m.SISAIoc1<<3|m.SISAIoc2
+		}
 	case 40:
 		// MT40 builds no ephemeris/clock state for the transmitter, but its
 		// SISAI block is the only carrier of SISAIoe; its midi almanac
 		// describes the satellite PRNa.
-		st.accKind, st.accIdx = accSISAIRaw, m.SISAIoe<<11|m.SISAIocb<<6|m.SISAIoc1<<3|m.SISAIoc2
+		oc := st.accIdx & 0x7ff
+		if st.order.accept(f, navAccuracy) {
+			oc = m.SISAIocb<<6 | m.SISAIoc1<<3 | m.SISAIoc2
+		}
+		st.accKind, st.accIdx = accSISAIRaw, m.SISAIoe<<11|oc
 		if m.Almanac != nil {
 			s.applyBeiDouAlmanac(almanacSourceBeiDouBCNAV2, st.key.Sv, m.Almanac, f.Recv)
 		}
@@ -2259,7 +2331,7 @@ func (s *Store) applyBeiDouBCNAV2(f *ingest.RawFrame) (accepted bool) {
 	}
 	// A replayed older set never replaces the live ephemeris, clock or group
 	// delay (staleReplay); the per-message flags above are already folded.
-	if st.haveEph && s.staleReplay(f, st.ephRecvAt) {
+	if !s.acceptSet(st, f, st.ephRecvAt) {
 		return
 	}
 	if !clkOK {
@@ -2381,8 +2453,13 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) (accepted bool) {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
+	if !st.order.accept(f, int(str.Number)) {
+		return
+	}
 
 	// fold the ℓn fast malfunction flag from whichever string carried it
 	// (3/5/7/9/11/13/15 — 7 of 15, so it refreshes about every other string, the
@@ -2393,7 +2470,7 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) (accepted bool) {
 	// Table 5.1 evidence — wait for Bn there (regression fix discipline). Once health is
 	// claimed, every ℓn refresh rebuilds the packed value so a cleared flag
 	// propagates too.
-	if str.LnKnown {
+	if str.LnKnown && st.order.accept(f, navHealth) {
 		st.gloLn = str.Ln
 		if st.haveHealth || str.Ln != 0 {
 			st.health = st.gloBn | st.gloLn<<gloLnShift
@@ -2517,7 +2594,7 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) (accepted bool) {
 	// is a spool replay and must not regress the served set, re-stamp gloTbAt
 	// or gloEphRecvAt, difference a disco with the sides reversed, or complete a
 	// deferred time-disco with a day-old clock whose tb index happens to match.
-	if st.haveGloEph && s.staleReplay(f, st.gloEphRecvAt) {
+	if !s.acceptSet(st, f, st.gloEphRecvAt) {
 		return
 	}
 	// A same-tb reassembly without string 4 (every frame's string 3 arrives

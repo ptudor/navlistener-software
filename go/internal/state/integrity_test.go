@@ -551,3 +551,46 @@ func TestNeighbourInterferenceCorroborates(t *testing.T) {
 		t.Fatalf("near-a neighbours after the rover's fix aged = %v, want near-b", got)
 	}
 }
+
+func TestStatusOrderingBeforeIntegrity(t *testing.T) {
+	s := New(1)
+	for i := 0; i <= 100; i++ {
+		f := solutionFrame(i, true, 3)
+		f.Session = "boot"
+		f.HasSeq = true
+		f.Seq = uint64(i)
+		f.Solution.Status.SinceStart = uint32(i * 1000)
+		s.Apply(f)
+	}
+	id := "board-0001-aa"
+	st := s.integrity[id]
+	prior := st.lastStatus
+	before := s.FeedStationIntegrity(prior)[id]
+	for _, i := range []int{99, 100} {
+		f := solutionFrame(i, true, 1)
+		f.Session = "boot"
+		f.HasSeq = true
+		f.Seq = uint64(i)
+		f.RecvLocal = prior.Add(time.Second)
+		f.Solution = &ingest.ReceiverSolution{Status: &ingest.SolutionStatus{SinceStart: uint32(i * 1000), SpoofState: 1}}
+		s.Apply(f)
+	}
+	after := s.FeedStationIntegrity(prior)[id]
+	if !st.lastStatus.Equal(prior) || st.navStatus.value != "signal_suspect" {
+		t.Fatal("stale status")
+	}
+	for _, check := range []string{integrity.CheckReceiverSpoofing, integrity.CheckClockBiasDrift, integrity.CheckPositionVelocity} {
+		if integrityResult(t, before, check).State != integrityResult(t, after, check).State {
+			t.Fatal(check)
+		}
+	}
+	f := solutionFrame(101, true, 3)
+	f.Session = "boot"
+	f.Seq = 102
+	f.HasSeq = true
+	f.Solution = &ingest.ReceiverSolution{Status: &ingest.SolutionStatus{SinceStart: 101000, SpoofState: 3}}
+	s.Apply(f)
+	if !st.lastStatus.Equal(f.Recv) {
+		t.Fatal("uptime-only report ignored")
+	}
+}

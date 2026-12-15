@@ -210,3 +210,20 @@ func TestStationBackwardTimeStepKeepsAssessing(t *testing.T) {
 		t.Fatalf("every position check unavailable after a backward time step: %+v", a.Checks)
 	}
 }
+
+func TestStatusUptimeWrapAndNewBoot(t *testing.T) {
+	st := mustStation(t, StationProfile{})
+	for i := 0; i < 50; i++ {
+		st.ApplyStatus(ReceiverStatus{Received: t0.Add(time.Duration(i) * time.Second), SinceStartMS: ^uint32(0) - uint32(49500-i*1000), HaveStart: true})
+		st.ApplyClock(clockAt(i))
+	}
+	before := len(st.clock.samples)
+	st.ApplyStatus(ReceiverStatus{Received: t0.Add(50 * time.Second), SinceStartMS: 499, HaveStart: true})
+	if before == 0 || len(st.clock.samples) != before || !st.clock.started {
+		t.Fatal("counter wrap erased history")
+	}
+	st.ApplyStatus(ReceiverStatus{Received: t0.Add(51 * time.Second), SinceStartMS: 600, HaveStart: true, NewSession: true})
+	if len(st.clock.samples) != 0 || st.clock.started || st.pos.started {
+		t.Fatal("new boot kept old anchors")
+	}
+}

@@ -253,6 +253,10 @@ func decodeReceiverSolution(b []byte) (*ReceiverSolution, error) {
 		}
 		s.Status = st
 	}
+	tow := s.tow()
+	if (s.Clock != nil && s.Clock.TOWMS != tow) || (s.Status != nil && s.Status.TOWMS != tow) {
+		return nil, ErrBadTelemetry
+	}
 	return s, nil
 }
 

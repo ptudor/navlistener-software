@@ -132,6 +132,7 @@ func (s *Store) agcProfile() integrity.AGCProfile {
 // rfBand is one RF path's learned state at a station: the latest receiver numbers plus
 // the quiet-time AGC baseline.
 type rfBand struct {
+	order                            sampleOrder
 	block                            int
 	agc, noise, cwSuppress, jamState int
 	antStatus                        int
@@ -154,6 +155,7 @@ func (b *rfBand) departure() (dep float64, ok bool) {
 // rfFrontEnd is one Septentrio front end's learned state at a station: the latest AGC
 // state the receiver reported for it, and its quiet-time gain baseline in dB.
 type rfFrontEnd struct {
+	order    sampleOrder
 	id       uint8 // FrontEndID: front-end code and antenna
 	locked   bool  // the latest report had a gain (the front end's PLL was locked)
 	gainDB   int   // the latest gain; meaningful only while locked
@@ -313,8 +315,9 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 		st = &rfStation{id: f.Source, bands: map[int]*rfBand{}}
 		s.rf[f.Source] = st
 	}
-	st.lastSeen = recv
-	st.observeReceiver(f)
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	updateRFReading(&st.rfStatus, f, f.RF.RFStatus)
 	updateRFReading(&st.security, f, f.RF.SignalSecurity)
 	updateRFReading(&st.securityLog, f, f.RF.SecurityLog)
@@ -332,6 +335,7 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 		}
 	}
 
+	accepted := false
 	bandRules := s.bandRules()
 	for _, b := range f.RF.Bands {
 		band := st.bands[b.Block]
@@ -343,6 +347,10 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 			}
 			st.bands[b.Block] = band
 		}
+		if !band.order.accept(f, false) {
+			continue
+		}
+		accepted = true
 		band.agc, band.noise, band.cwSuppress = b.AGC, b.NoiseLevel, b.CWSuppress
 		band.jamState, band.antStatus = b.JamState, b.AntStatus
 		band.lastSeen = recv
@@ -355,8 +363,21 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 			band.departedSince = time.Time{}
 		}
 	}
+	// Form the receiver indication only from paths accepted for this epoch.
+	// Keep the original frame intact for persistence and other consumers.
+	event, rf := *f, *f.RF
+	rf.Bands = nil
+	if accepted {
+		for _, band := range st.bands {
+			if band.order.at.Equal(f.Recv) && band.order.session == f.Session {
+				rf.Bands = append(rf.Bands, ingest.RFBand{Block: band.block, JamState: band.jamState})
+			}
+		}
+	}
+	event.RF = &rf
+	st.observeReceiver(&event)
 	if f.RF.Status != nil {
-		s.applyFrontEnds(st, f.RF.Status.FrontEnds, recv)
+		accepted = s.applyFrontEnds(st, f, recv) || accepted
 	}
 	// The receiver may replay an earlier list after a newer one. Keep the
 	// antenna check, C/N₀ fit and per-receiver rows on the same observation.
@@ -376,13 +397,16 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 		st.haveCn0 = st.cn0NumSats >= cn0MinSats
 		st.cn0LastSeen = at
 	}
-	s.integrityRF(st, f, recv, newList)
+	if accepted || newList {
+		s.integrityRF(st, f, recv, newList, accepted)
+	}
 }
 
 // applyFrontEnds folds one ReceiverStatus block's AGC state into the station's front
 // ends. An unlocked front end has no gain: it is neither measured nor learned, and its
 // baseline waits for the gain to return. The caller holds rfMu.
-func (s *Store) applyFrontEnds(st *rfStation, reported []ingest.SBFFrontEnd, recv time.Time) {
+func (s *Store) applyFrontEnds(st *rfStation, f *ingest.RawFrame, recv time.Time) (accepted bool) {
+	reported := f.RF.Status.FrontEnds
 	if len(reported) > 0 && st.frontEnds == nil {
 		st.frontEnds = map[uint8]*rfFrontEnd{}
 	}
@@ -397,6 +421,10 @@ func (s *Store) applyFrontEnds(st *rfStation, reported []ingest.SBFFrontEnd, rec
 			}
 			st.frontEnds[r.ID] = end
 		}
+		if !end.order.accept(f, false) {
+			continue
+		}
+		accepted = true
 		end.variance, end.blanked, end.lastSeen = r.SampleVariance, r.BlankedPercent, recv
 		end.locked = r.Locked && r.GainDB != nil
 		if !end.locked {
@@ -413,6 +441,7 @@ func (s *Store) applyFrontEnds(st *rfStation, reported []ingest.SBFFrontEnd, rec
 			end.cutSince = time.Time{}
 		}
 	}
+	return
 }
 
 // cn0ElevationResidualByConstellation keeps the single-constellation transmitter

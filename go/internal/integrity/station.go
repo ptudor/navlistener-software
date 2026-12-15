@@ -152,7 +152,10 @@ func (s *Station) ApplyClock(c ClockSample) {
 // being refused as out of order behind a pre-restart time.
 func (s *Station) ApplyStatus(st ReceiverStatus) {
 	if st.HaveStart {
-		if s.haveStatus && st.SinceStartMS < s.lastStart {
+		// A short forward step across the uint32 boundary is continuous.
+		// A new boot supersedes even a coincident wrap.
+		backward := st.SinceStartMS < s.lastStart && st.SinceStartMS-s.lastStart >= 1<<31
+		if s.haveStatus && (st.NewSession || backward) {
 			s.clock.reset()
 			s.clock.started = false
 			s.pos.resync()

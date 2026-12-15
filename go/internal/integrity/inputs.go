@@ -108,8 +108,8 @@ const (
 type ReceiverStatus struct {
 	Received   time.Time
 	SpoofState int
-	// SinceStartMS is milliseconds since the receiver started; a decrease means
-	// the receiver restarted. Zero when unknown.
+	// SinceStartMS is a wrapping 32-bit receiver millisecond count.
+	NewSession   bool
 	SinceStartMS uint32
 	HaveStart    bool
 }

@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"reflect"
 	"testing"
@@ -308,5 +309,43 @@ func TestScanUBXFlushesPendingSolutionAtEOF(t *testing.T) {
 	}
 	if !frames[0].Recv.Equal(arrived) {
 		t.Fatalf("epoch timestamp = %v, want %v", frames[0].Recv, arrived)
+	}
+}
+
+func TestReceiverSolutionEpochIdentity(t *testing.T) {
+	for _, source := range []uint8{0, StampUnknown} {
+		for _, mask := range []int{3, 5, 6, 7} {
+			for _, tow := range []uint32{0, solutionWeekMS - 1} {
+				s := sampleSolution(tow)
+				s.StampSource = source
+				if mask&1 == 0 {
+					s.PVT = nil
+				}
+				if mask&2 == 0 {
+					s.Clock = nil
+				}
+				if mask&4 == 0 {
+					s.Status = nil
+				}
+				if got, err := decodeReceiverSolution(EncodeReceiverSolution(s)); err != nil || !reflect.DeepEqual(got, s) {
+					t.Fatal(mask, got, err)
+				}
+				if s.Clock != nil {
+					s.Clock.TOWMS = solutionWeekMS - 1 - tow
+				} else {
+					s.Status.TOWMS = solutionWeekMS - 1 - tow
+				}
+				body := EncodeReceiverSolution(s)
+				if got, err := decodeReceiverSolution(body); got != nil || err != ErrBadTelemetry {
+					t.Fatal("mixed solution", mask, source)
+				}
+				if f := recordToFrame(wire.RawRecord{FrameType: TelemReceiverSolution, Raw: body}, "ubx", "rx"); f != nil {
+					t.Fatal("partial live frame")
+				}
+				if f, err := StoredFrame(StoredInput{Origin: "rf", Kind: "solution", Raw: body}); f != nil || !errors.Is(err, ErrBadTelemetry) {
+					t.Fatal("replay", f, err)
+				}
+			}
+		}
 	}
 }

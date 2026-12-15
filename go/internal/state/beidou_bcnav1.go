@@ -66,9 +66,14 @@ func (s *Store) foldBeiDouBCNAV1(f *ingest.RawFrame) bool {
 		st = &svState{key: key}
 		sh.m[key] = st
 	}
-	st.lastSeen = recv
+	if recv.After(st.lastSeen) {
+		st.lastSeen = recv
+	}
 	st.markSeenBy(f.Source, f.ObservationTime()) // observation age survives replay
 
+	if !st.order.accept(f, int(m.Subframe)*256+int(m.PageID)) {
+		return true
+	}
 	switch m.Subframe {
 	case 2:
 		s.foldBCNAV1Ephemeris(st, f, m)
@@ -86,8 +91,10 @@ func (s *Store) foldBeiDouBCNAV1(f *ingest.RawFrame) bool {
 // the accuracy indices are what the satellite is saying now, outside every
 // issue of data, so the newest page wins as it arrives.
 func (s *Store) foldBCNAV1Page(st *svState, f *ingest.RawFrame, m *frame.BeiDouBCNAV1) {
-	st.health, st.haveHealth = m.HS, true
-	st.bdsDIF, st.bdsSIF, st.bdsAIF, st.bdsSISMAI, st.haveBdsFlags = m.DIF, m.SIF, m.AIF, m.SISMAI, true
+	if st.order.accept(f, navHealth) {
+		st.health, st.haveHealth = m.HS, true
+		st.bdsDIF, st.bdsSIF, st.bdsAIF, st.bdsSISMAI, st.haveBdsFlags = m.DIF, m.SIF, m.AIF, m.SISMAI, true
+	}
 	if m.HasSISAIoe || m.HasSISAIoc {
 		// The packed raw index of accSISAIRaw. A page carries SISAIoe, the
 		// SISAIoc block, or both; the part a page lacks keeps its last value.
@@ -95,10 +102,10 @@ func (s *Store) foldBCNAV1Page(st *svState, f *ingest.RawFrame, m *frame.BeiDouB
 		if st.accKind == accSISAIRaw {
 			oe, oc = st.accIdx>>11, st.accIdx&0x7FF
 		}
-		if m.HasSISAIoe {
+		if m.HasSISAIoe && st.order.accept(f, navOrbitAccuracy) {
 			oe = m.SISAIoe
 		}
-		if m.HasSISAIoc {
+		if m.HasSISAIoc && st.order.accept(f, navAccuracy) {
 			oc = m.SISAIocb<<6 | m.SISAIoc1<<3 | m.SISAIoc2
 		}
 		st.accKind, st.accIdx = accSISAIRaw, oe<<11|oc
@@ -131,7 +138,7 @@ func (s *Store) foldBCNAV1Ephemeris(st *svState, f *ingest.RawFrame, m *frame.Be
 	}
 	// A replayed older set never replaces the live one (staleReplay). The week
 	// check above is per broadcast and already made.
-	if st.haveEph && s.staleReplay(f, st.ephRecvAt) {
+	if !s.acceptSet(st, f, st.ephRecvAt) {
 		return
 	}
 	recv := f.LocalRecv()

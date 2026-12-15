@@ -459,6 +459,11 @@ func (st *svState) feedSV(now time.Time, weights map[string]float64) FeedSV {
 			weighted += w
 		} else {
 			delete(st.seenBy, src)
+			for key := range st.order {
+				if key.source == src {
+					delete(st.order, key)
+				}
+			}
 		}
 	}
 	// Hundredths: the weights are tenths and halves, so this removes only the

@@ -58,10 +58,11 @@ const (
 )
 
 type integrityStation struct {
-	eval       *integrity.Station
-	lastInput  time.Time
-	lastStatus time.Time
-	navStatus  receiverTrack
+	eval        *integrity.Station
+	lastInput   time.Time
+	lastStatus  time.Time
+	navStatus   receiverTrack
+	statusOrder sampleOrder
 	// recent holds a paired station's latest accepted solutions, oldest first.
 	recent []integrity.Solution
 	// fix is the latest valid 3D position, for neighbour matching only; it is
@@ -122,8 +123,8 @@ func (s *Store) integrityFor(id string, at time.Time) *integrityStation {
 	return st
 }
 
-// applySolution folds one receiver-solution epoch: position and UTC first, so the
-// clock and status that follow see this epoch's fix state.
+// applySolution handles any restart, then position and UTC before the clock
+// so its evaluation sees the fix state from this epoch.
 func (s *Store) applySolution(f *ingest.RawFrame) {
 	if f.Source == "" {
 		return
@@ -136,6 +137,18 @@ func (s *Store) applySolution(f *ingest.RawFrame) {
 		return
 	}
 	sol := f.Solution
+	// Establish restart and ordering before this epoch's position and clock.
+	if status := sol.Status; status != nil {
+		prior := st.statusOrder.session
+		if st.statusOrder.accept(f, false) {
+			st.navStatus.observeAt(f, "receiver_nav_status", NAVStatusIndication(status), true)
+			st.lastStatus = recv
+			st.eval.ApplyStatus(integrity.ReceiverStatus{
+				Received: recv, SpoofState: int(status.SpoofState), SinceStartMS: status.SinceStart, HaveStart: true,
+				NewSession: prior != "" && f.Session != "" && prior != f.Session,
+			})
+		}
+	}
 	if p := sol.PVT; p != nil {
 		in := integrity.Solution{
 			Received: recv, TOW: p.TOWMS,
@@ -161,13 +174,7 @@ func (s *Store) applySolution(f *ingest.RawFrame) {
 			TAccNs: float64(c.TAccNS), FAccPsPerS: float64(c.FAccPSS),
 		})
 	}
-	if status := sol.Status; status != nil {
-		st.navStatus.observe(f, "receiver_nav_status", NAVStatusIndication(status))
-		st.lastStatus = recv
-		st.eval.ApplyStatus(integrity.ReceiverStatus{
-			Received: recv, SpoofState: int(status.SpoofState), SinceStartMS: status.SinceStart, HaveStart: true,
-		})
-	}
+
 }
 
 // utcReferenceLiveBound is how far behind the collector's receipt clock a frame's
@@ -255,12 +262,12 @@ func (s *Store) integrityBaseline(id string, st *integrityStation, sol integrity
 // integrityRF folds a MON-RF, NAV-SAT or Septentrio ReceiverStatus update into the
 // station's checks after applyRF has refreshed the baselines and fits. The caller
 // holds rfMu.
-func (s *Store) integrityRF(st *rfStation, f *ingest.RawFrame, recv time.Time, newList bool) {
+func (s *Store) integrityRF(st *rfStation, f *ingest.RawFrame, recv time.Time, newList, accepted bool) {
 	is := s.integrityFor(st.id, recv)
 	if is == nil {
 		return
 	}
-	if len(f.RF.Bands) > 0 || f.RF.Status != nil && len(f.RF.Status.FrontEnds) > 0 {
+	if accepted {
 		sample := integrity.RFSample{Received: recv, Cn0Drop: s.cn0DropCorroboration(st, recv)}
 		if st.departed(recv) {
 			// The candidate set built by the latest tick (or by the first departed
