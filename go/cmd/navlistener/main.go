@@ -825,28 +825,34 @@ func (c *scopeController) Apply(revocation *ingest.ScopeRevocation) {
 	if c == nil || revocation == nil || c.registry == nil {
 		return
 	}
-	affected := c.registry.ResetContext(revocation.Previous)
-	if len(affected) == 0 {
-		return
-	}
-	for _, selected := range affected {
-		switch selected.Kind {
-		case identity.AudiencePublic:
-			if c.publicEvents != nil {
-				c.publicEvents.Reset()
-			}
-			if c.publicDetector != nil {
-				c.publicDetector.Reset()
-			}
-		case identity.AudienceOperator:
-			if c.operatorDetector != nil {
-				c.operatorDetector.Reset()
+	var affected []identity.Audience
+	reset := func() []identity.Audience {
+		affected = c.registry.ResetContext(revocation.Previous)
+		for _, selected := range affected {
+			switch selected.Kind {
+			case identity.AudiencePublic:
+				if c.publicEvents != nil {
+					c.publicEvents.Reset()
+				}
+				if c.publicDetector != nil {
+					c.publicDetector.Reset()
+				}
+			case identity.AudienceOperator:
+				if c.operatorDetector != nil {
+					c.operatorDetector.Reset()
+				}
 			}
 		}
+		return affected
 	}
 	var changed []string
 	if c.epochs != nil {
-		changed = c.epochs.Advance(affected, revocation.ChangedAt)
+		changed = c.epochs.ResetViews(revocation.ChangedAt, reset)
+	} else {
+		reset()
+	}
+	if len(affected) == 0 {
+		return
 	}
 	c.mu.RLock()
 	server := c.server
@@ -1584,6 +1590,9 @@ func newEventPipeline(historian eventWriter, publisher eventPublisher, log *slog
 // database call and drops the oldest waiting item; otherwise it drops the oldest item,
 // matching bounded-queue accounting without racing the writer.
 func (p *eventPipeline) enqueue(pe pendingEvent) {
+	if p.epochs != nil && !p.epochs.AdmitEvent(p.audience, pe.policyGeneration, pe.row.Time) {
+		return
+	}
 	if pe.row.Audience == "" {
 		pe.row.Audience = p.audience
 	}
@@ -1801,7 +1810,7 @@ func writeAndPublishRetry(ctx context.Context, row store.EventRow, e detect.Even
 			"audience", row.Audience, "type", e.Type, "sv", e.SV)
 		return true
 	}
-	id, err := writeEventRetry(ctx, historian, row, retry, log)
+	id, err := writeEventRetry(ctx, historian, row, retry, log, authorized)
 	if err != nil {
 		if queued && ctx.Err() != nil {
 			// Shutdown interrupted the write; the database did not fail it. The
@@ -1845,7 +1854,7 @@ func writeAndPublishRetry(ctx context.Context, row store.EventRow, e detect.Even
 // main's ctx is cancel-only (no statement timeout), so a silently-hung DB connection would
 // otherwise block the whole detect loop for minutes on OS TCP timeouts; the per-call
 // deadline bounds it. Returns immediately if ctx is cancelled (shutdown).
-func writeEventRetry(ctx context.Context, historian eventWriter, row store.EventRow, r eventRetry, log *slog.Logger) (int64, error) {
+func writeEventRetry(ctx context.Context, historian eventWriter, row store.EventRow, r eventRetry, log *slog.Logger, authorized func() bool) (int64, error) {
 	var lastErr error
 	for attempt := 0; attempt < r.attempts; attempt++ {
 		if attempt > 0 {
@@ -1854,6 +1863,9 @@ func writeEventRetry(ctx context.Context, historian eventWriter, row store.Event
 			case <-ctx.Done():
 				return 0, ctx.Err()
 			}
+		}
+		if authorized != nil && !authorized() {
+			return 0, nil // The caller rechecks before publication.
 		}
 		callCtx, cancel := context.WithTimeout(ctx, r.perCallTO)
 		id, err := historian.WriteEvent(callCtx, row)

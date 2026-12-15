@@ -68,8 +68,8 @@ func (s *Store) Reset() {
 	s.skyMu.Lock()
 	clear(s.sky)
 	s.skySampled = time.Time{}
-	s.skyMu.Unlock()
 	s.generation.Add(1)
+	s.skyMu.Unlock()
 
 	s.monitoringMu.Unlock()
 	s.capMu.Unlock()

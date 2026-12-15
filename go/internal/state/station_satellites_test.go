@@ -67,3 +67,41 @@ func TestStationSatellitesHeardNowAndDailyPeak(t *testing.T) {
 		t.Fatalf("counts survived a reset: %+v", got)
 	}
 }
+
+func TestStationSatellitesResetAfterScan(t *testing.T) {
+	s := New(4)
+	now := time.Now()
+	for i := 1; i <= 5; i++ {
+		f := navFrame("station", gnss.GPS, 0, now)
+		f.SvID = i
+		s.Apply(f)
+	}
+	scanned, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		s.sampleStationSatellites(now, func(at time.Time) map[string]int {
+			counts := s.stationSatelliteCounts(at)
+			close(scanned)
+			<-resume
+			return counts
+		})
+	}()
+	<-scanned
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		for i := 0; i < 30; i++ {
+			s.StationSatellites(now)
+		}
+	}()
+	s.Reset()
+	later := now.Add(2 * time.Second)
+	s.Apply(navFrame("station", gnss.GPS, 0, later))
+	s.SampleStationSatellites(later)
+	close(resume)
+	<-done
+	<-read
+	if got := s.StationSatellites(later.Add(time.Second))["station"]; got != (StationSatellites{Heard: 1, Peak: 1, PeakWindowS: 1}) {
+		t.Fatalf("stale sky %v", got)
+	}
+}

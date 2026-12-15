@@ -47,7 +47,7 @@ func (s *Store) CurrentConditions(ctx context.Context, audience string, since ti
  ), bounded AS (SELECT * FROM latest ORDER BY audience_seq LIMIT $3)
  SELECT (SELECT COALESCE(max(audience_seq),0) FROM gnss_events WHERE audience=$1 AND time >= $2),
         COALESCE((SELECT jsonb_agg(to_jsonb(bounded)) FROM bounded),'[]'::jsonb)`,
-		audience, since, MaxCurrentConditions+1)
+		audience, visibilityFloor(since), MaxCurrentConditions+1)
 	if err != nil {
 		return out, fmt.Errorf("current conditions: %w", err)
 	}

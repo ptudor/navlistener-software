@@ -15,6 +15,7 @@ import (
 
 	"github.com/ptudor/navlistener/internal/audience"
 	"github.com/ptudor/navlistener/internal/config"
+	"github.com/ptudor/navlistener/internal/detect"
 	"github.com/ptudor/navlistener/internal/identity"
 	"github.com/ptudor/navlistener/internal/ingest"
 	"github.com/ptudor/navlistener/internal/serve"
@@ -181,5 +182,93 @@ func TestIntegrationDisconnectedPolicyWithdrawal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type delayEventStore struct {
+	*store.Store
+	blocked, release chan struct{}
+}
+
+func (w *delayEventStore) WriteEvent(ctx context.Context, row store.EventRow) (int64, error) {
+	if row.SV == "slow" {
+		close(w.blocked)
+		<-w.release
+	}
+	return w.Store.WriteEvent(ctx, row)
+}
+
+func TestIntegrationQueuedPolicyEpoch(t *testing.T) {
+	dsn := os.Getenv("NAVLISTENER_TEST_DSN")
+	if dsn == "" {
+		t.Skip("NAVLISTENER_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db, err := store.New(ctx, config.Store{DSN: dsn, RawRetention: "90 days"}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	w := &delayEventStore{db, make(chan struct{}), make(chan struct{})}
+	pub := &capturePublisher{}
+	old := identity.NewPrivateContext("observer", identity.CredentialToken)
+	old.CollectorInstanceID = fmt.Sprintf("policy-%d", time.Now().UnixNano())
+	a := identity.Audience{Kind: identity.AudienceOperator, ID: old.CollectorInstanceID}
+	reg := audience.NewRegistry(1, nil)
+	reg.Register(a, state.New(1), nil)
+	start := time.Now().Add(-time.Minute)
+	epochs := audience.NewPolicyEpochs(start)
+	controller := scopeController{registry: reg, epochs: epochs}
+	pipeline := newEventPipeline(w, pub, log, a.Key())
+	pipeline.epochs = epochs
+	marker := &ingest.ScopeRevocation{Previous: old, ChangedAt: start.Add(time.Second)}
+	event := func(id string, at time.Time) pendingEvent {
+		pe := prepareEvent(detect.Event{SV: id, Time: at, Type: "jamming_detected", NewValue: "active"}, w, log)
+		pe.row.CollectorInstanceID = a.ID
+		pe.policyGeneration = pipeline.policyGeneration()
+		return *pe
+	}
+	pipeline.enqueue(event("gap", start.Add(2*time.Second)))
+	pipeline.flushFinal()
+	if len(pub.events) != 1 {
+		t.Fatal("gap event did not commit")
+	}
+	pub.events = nil
+	slow := event("slow", time.Now())
+	pipeline.enqueue(slow)
+	pipeline.enqueue(event("buffered", time.Now()))
+	done := make(chan struct{})
+	go func() { defer close(done); pipeline.flushFinal() }()
+	<-w.blocked
+	controller.Apply(marker)
+	close(w.release)
+	<-done
+	pipeline.enqueue(slow)
+	gen, floor := epochs.Current(a.Key())
+	if gen != 1 || !floor.After(slow.row.Time) || len(pub.events) != 0 || pipeline.len() != 0 {
+		t.Fatalf("reset %d %v, SSE %v, pending %d", gen, floor, pub.events, pipeline.len())
+	}
+	check := func(want int, cursor int64) {
+		t.Helper()
+		rows, total, err := db.QueryEvents(ctx, store.EventQuery{Audience: a.Key(), Since: floor, Limit: 10})
+		if err != nil || len(rows) != want || int(total) != want {
+			t.Fatalf("page %v %d %v", rows, total, err)
+		}
+		summary, err := db.SummarizeEventsForAudience(ctx, a.Key(), floor, time.Now().Add(time.Minute))
+		if err != nil || summary.TotalEvents != want {
+			t.Fatalf("summary %v %v", summary, err)
+		}
+		conditions, err := db.CurrentConditions(ctx, a.Key(), floor)
+		if err != nil || len(conditions.Events) != want || conditions.Cursor != cursor {
+			t.Fatalf("conditions %v %v", conditions, err)
+		}
+	}
+	check(0, 0)
+	pipeline.enqueue(event("fresh", time.Now()))
+	pipeline.flushFinal()
+	check(1, 3)
+	if len(pub.events) != 1 || pub.events[0].SV != "fresh" || pub.events[0].ID != 3 {
+		t.Fatalf("new SSE %v", pub.events)
 	}
 }

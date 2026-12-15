@@ -251,6 +251,16 @@ type EventSummary struct {
 	ByConstellation map[string]int
 }
 
+// visibilityFloor rounds an inclusive lower bound up to PostgreSQL precision.
+// Binding a fractional microsecond directly would admit earlier rows.
+func visibilityFloor(at time.Time) time.Time {
+	floor := at.Truncate(time.Microsecond)
+	if floor.Before(at) {
+		return floor.Add(time.Microsecond)
+	}
+	return floor
+}
+
 // QueryEvents returns the events matching q, newest first, plus the total matching the
 // filters before Limit/Offset (for pagination). The filters are parameterized (never
 // interpolated) — untrusted query input cannot reach the SQL. The window is [Since, Until];
@@ -264,7 +274,7 @@ func (s *Store) QueryEvents(ctx context.Context, q EventQuery) ([]StoredEvent, i
 	if audience == "" {
 		audience = defaultEventAudience
 	}
-	since := q.Since
+	since := visibilityFloor(q.Since)
 	if since.IsZero() {
 		since = time.Unix(0, 0)
 	}
@@ -388,7 +398,7 @@ func (s *Store) SummarizeEventsForAudience(ctx context.Context, audience string,
      FROM gnss_events
     WHERE audience = $1 AND time >= $2 AND time <= $3
     GROUP BY event_type, 2, severity`,
-		audience, since, until, summarySignalEventTypes,
+		audience, visibilityFloor(since), until, summarySignalEventTypes,
 		"^"+summarySVName+"@"+summarySignal+"$",
 		"^E"+summarySVNumber+"$", // detector's physical Galileo SV, without @signal
 		"^"+summarySVName+"$",    // detector's physical SV, without @signal

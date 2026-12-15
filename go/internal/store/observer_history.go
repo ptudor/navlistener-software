@@ -124,10 +124,7 @@ func (s *Store) QueryObserverSamples(ctx context.Context, q ObserverSampleQuery)
 	// PostgreSQL stores microseconds. Round the lower bound up so a policy
 	// transition with nanosecond precision cannot reveal an earlier receipt in
 	// the same microsecond when the driver truncates the bound.
-	since := q.Since.Truncate(time.Microsecond)
-	if since.Before(q.Since) {
-		since = since.Add(time.Microsecond)
-	}
+	since := visibilityFloor(q.Since)
 	args := []any{q.CollectorID, q.Observer, q.Kind, since, q.Until.Truncate(time.Microsecond), q.Limit + 1, q.Offset}
 	args = append(args, historyMaxSampleBytes)
 	scope := ""

@@ -223,6 +223,7 @@ const EvidenceMaxLimit = 500
 // EvidenceQuery names one event's evidence for a server-authorized private
 // audience; the scope is never taken from query parameters.
 type EvidenceQuery struct {
+	Since         time.Time
 	Audience      identity.Audience
 	Seq           int64
 	Limit, Offset int
@@ -292,7 +293,7 @@ func (s *Store) QueryEventEvidence(ctx context.Context, q EvidenceQuery) (EventE
 			v.window_start, v.window_end, v.captured_at, v.rf_samples, v.board_samples, v.truncated
 		FROM event_evidence v
 		JOIN gnss_events e ON e.audience = v.audience AND e.audience_seq = v.audience_seq AND e.time = v.event_time
-		WHERE v.audience = $1 AND v.audience_seq = $2`, key, q.Seq).Scan(
+		WHERE v.audience = $1 AND v.audience_seq = $2 AND e.time >= $3`, key, q.Seq, visibilityFloor(q.Since)).Scan(
 		&out.Event.ID, &out.Event.Time, &out.Event.SV, &out.Event.Type, &out.Event.OldValue, &out.Event.NewValue,
 		&out.Event.Severity, &out.Event.Message, &raw,
 		&out.WindowStart, &out.WindowEnd, &out.CapturedAt, &out.RFSamples, &out.BoardSamples, &out.Truncated)

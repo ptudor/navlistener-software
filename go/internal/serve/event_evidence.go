@@ -98,6 +98,7 @@ func (s *Server) serveEventEvidence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	_, q.Since = s.policyEpochs.Current(view.audience.Key())
 	evidence, err := s.eventEvidence.QueryEventEvidence(ctx, q)
 	_, visibleSince := s.policyEpochs.Current(view.audience.Key())
 	switch {

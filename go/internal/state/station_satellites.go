@@ -79,7 +79,12 @@ func (s *Store) stationSatelliteCounts(now time.Time) map[string]int {
 // peak. The state loop calls it on every tick; it samples every
 // stationSkySampleEvery and forgets a station that has heard nothing for a day.
 func (s *Store) SampleStationSatellites(now time.Time) {
+	s.sampleStationSatellites(now, s.stationSatelliteCounts)
+}
+
+func (s *Store) sampleStationSatellites(now time.Time, scan func(time.Time) map[string]int) {
 	s.skyMu.Lock()
+	generation := s.Generation()
 	due := now.Before(s.skySampled) || now.Sub(s.skySampled) >= stationSkySampleEvery
 	if due {
 		s.skySampled = now
@@ -88,10 +93,13 @@ func (s *Store) SampleStationSatellites(now time.Time) {
 	if !due {
 		return
 	}
-	counts := s.stationSatelliteCounts(now)
+	counts := scan(now)
 	number := now.Unix() / int64(stationSkySlot/time.Second)
 	s.skyMu.Lock()
 	defer s.skyMu.Unlock()
+	if generation != s.Generation() {
+		return
+	}
 	for source, count := range counts {
 		sky := s.sky[source]
 		if sky == nil {

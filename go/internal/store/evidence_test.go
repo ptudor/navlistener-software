@@ -274,3 +274,49 @@ func TestIntegrationEventEvidencePageBudget(t *testing.T) {
 		t.Fatal("oversized stored sample served")
 	}
 }
+
+func TestIntegrationVisibilityFloor(t *testing.T) {
+	ctx := context.Background()
+	s, err := New(ctx, config.Store{DSN: testDSN(t)}, integrationLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	base := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Minute)
+	a := identity.Audience{Kind: identity.AudienceOperator, ID: fmt.Sprintf("floor-%d", base.UnixNano())}
+	for i, ts := range []time.Time{base.Add(time.Microsecond), base.Add(100 * time.Nanosecond)} {
+		id, err := s.WriteEvent(ctx, EventRow{Audience: a.Key(), CollectorInstanceID: a.ID, Time: ts, SV: fmt.Sprintf("station%d", i), Type: "jamming_detected", DedupeKey: fmt.Sprintf("%s-%d", a.ID, i)})
+		if err != nil || id != int64(i+1) {
+			t.Fatalf("id %d %v", id, err)
+		}
+	}
+	if n, err := s.CaptureEventEvidence(ctx, a.ID, time.Now(), testEvidencePolicy()); err != nil || n != 2 {
+		t.Fatalf("capture %d %v", n, err)
+	}
+	for _, tc := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 2}, {900 * time.Nanosecond, 1}, {time.Microsecond, 1}, {time.Microsecond + 1, 0}} {
+		since := base.Add(tc.after)
+		for _, offset := range []int{0, 10} {
+			rows, total, err := s.QueryEvents(ctx, EventQuery{Audience: a.Key(), Since: since, Limit: 5, Offset: offset})
+			if err != nil || len(rows) != max(tc.want-offset, 0) || int(total) != tc.want {
+				t.Fatalf("%v offset %d rows %v count %d %v", tc, offset, rows, total, err)
+			}
+		}
+		summary, err := s.SummarizeEventsForAudience(ctx, a.Key(), since, time.Now())
+		if err != nil || summary.TotalEvents != tc.want {
+			t.Fatalf("%v summary %v %v", tc, summary, err)
+		}
+		conditions, err := s.CurrentConditions(ctx, a.Key(), since)
+		if err != nil || len(conditions.Events) != tc.want || conditions.Cursor != int64(tc.want) {
+			t.Fatalf("%v conditions %v %v", tc, conditions, err)
+		}
+		for seq := 1; seq <= 2; seq++ {
+			_, err := s.QueryEventEvidence(ctx, EvidenceQuery{Audience: a, Seq: int64(seq), Limit: 1, Since: since})
+			if (seq <= tc.want && err != nil) || (seq > tc.want && !errors.Is(err, ErrNoEvidence)) {
+				t.Fatalf("%v seq %d evidence %v", tc, seq, err)
+			}
+		}
+	}
+}
