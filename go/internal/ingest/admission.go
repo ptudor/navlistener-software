@@ -34,12 +34,9 @@ type observerPolicy struct {
 	// time since verifiedAt exceeds the documented revocation bound, and the
 	// sweep does not query a policy verified within the authority TTL.
 	verifiedAt time.Time
-	// lastAdmitted is when a session of this observer was last admitted. A
-	// policy with no live session and no admission within the policy
-	// retention window is reclaimed when the table is at its ceiling: nothing
-	// it admitted is still visible to withdraw, and holding it only turned a
-	// churned fleet (replaced boards, bench stations, renamed observers) into
-	// a lockout of the next new identity until restart.
+	// reservations pins a lookup through registration or refusal, under
+	// authorizationMu. Idle retention starts at the final session release.
+	reservations int
 	lastAdmitted time.Time
 	// transition is non-nil while a policy transition's reset marker is still
 	// being enqueued, and is closed once the marker is in the decode channel.
@@ -58,7 +55,7 @@ const maxTrackedObserverPolicies = 1024
 const maxPolicyCredentials = 8
 
 // defaultPolicyRetention is how long a policy with no live session is kept
-// for reconciliation after its last admission when no raw-retention horizon
+// for reconciliation after its final release when no raw-retention horizon
 // is configured (SetPolicyRetention): the historian's default raw retention,
 // past which nothing the observer contributed remains to withdraw.
 const defaultPolicyRetention = 7 * 24 * time.Hour
@@ -134,7 +131,13 @@ func (p *PushServer) admit(ctx context.Context, current identity.ObserverContext
 		// coming instead of discovering it when a valid new observer is refused.
 		metrics.PushObserverPoliciesTracked.Set(float64(len(p.policies)))
 	}
+	policy.reservations++
 	p.authorizationMu.Unlock()
+	defer func() {
+		p.authorizationMu.Lock()
+		policy.reservations--
+		p.authorizationMu.Unlock()
+	}()
 	policy.mu.Lock()
 	defer policy.mu.Unlock()
 	for {
@@ -205,24 +208,37 @@ func (p *PushServer) admit(ctx context.Context, current identity.ObserverContext
 	return a, ""
 }
 
-// reclaimIdlePoliciesLocked forgets every policy with no live session whose
-// last admission is older than the policy retention window, and resets the
-// capacity gauge. A live policy keeps its generation; an observer that
-// returns after reclamation starts a fresh one. Caller holds authorizationMu.
+// Reclaim one slot. A full decode queue defers reclamation without
+// blocking admissions for unrelated observers. The old generation is fenced
+// before a subsequent admission can enqueue any new DATA for the identity.
 func (p *PushServer) reclaimIdlePoliciesLocked(now time.Time) {
 	for observer, policy := range p.policies {
-		policy.mu.Lock()
-		idle := len(policy.sessions) == 0 && now.Sub(policy.lastAdmitted) > p.policyRetention
-		policy.mu.Unlock()
-		if idle {
-			delete(p.policies, observer)
+		if policy.reservations != 0 || !policy.mu.TryLock() {
+			continue
 		}
+		if len(policy.sessions) != 0 || policy.transition != nil || now.Sub(policy.lastAdmitted) <= p.policyRetention {
+			policy.mu.Unlock()
+			continue
+		}
+		if policy.current.ObserverID != "" {
+			marker := &RawFrame{Source: observer, ScopeRevocation: &ScopeRevocation{Previous: policy.current, ChangedAt: now}}
+			select {
+			case p.out <- marker:
+			default:
+				policy.mu.Unlock()
+				return
+			}
+		}
+		policy.generation.Add(1)
+		delete(p.policies, observer)
+		policy.mu.Unlock()
+		metrics.PushObserverPoliciesTracked.Set(float64(len(p.policies)))
+		return
 	}
-	metrics.PushObserverPoliciesTracked.Set(float64(len(p.policies)))
 }
 
 // SetPolicyRetention sets how long a policy with no live session is kept for
-// offline reconciliation after its last admission — the historian's raw
+// offline reconciliation after its final release — the historian's raw
 // retention, past which nothing the observer contributed remains to withdraw.
 func (p *PushServer) SetPolicyRetention(d time.Duration) {
 	if d > 0 {
@@ -249,7 +265,12 @@ func awaitPending(mu *sync.Mutex, pending <-chan struct{}, ctx context.Context) 
 // behind decode backpressure.
 func (a *Admission) release() {
 	a.policy.mu.Lock()
-	delete(a.policy.sessions, a)
+	if _, ok := a.policy.sessions[a]; ok {
+		delete(a.policy.sessions, a)
+		if len(a.policy.sessions) == 0 {
+			a.policy.lastAdmitted = time.Now()
+		}
+	}
 	a.policy.mu.Unlock()
 }
 
@@ -283,6 +304,7 @@ func (p *PushServer) completeTransition(ctx context.Context, policy *observerPol
 	policy.mu.Lock()
 	if policy.transition == pending {
 		policy.transition = nil
+		policy.lastAdmitted = time.Now()
 	}
 	policy.mu.Unlock()
 	close(pending)

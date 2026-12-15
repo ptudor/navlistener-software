@@ -179,3 +179,73 @@ func TestBlockedResetMarkerDoesNotHoldThePolicyLock(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 }
+
+func TestPolicyReservationAndRelease(t *testing.T) {
+	out := make(chan *RawFrame, 1)
+	p := newPushServer("", &tls.Config{}, out, nil, time.Second, 8, slog.Default())
+	ctx := context.Background()
+	old := identity.NewPrivateContext("reserved", identity.CredentialToken)
+	a, _ := p.admit(ctx, old, 0, func() {})
+	a.release()
+	policy := a.policy
+	policy.mu.Lock()
+	policy.lastAdmitted = time.Now().Add(-2 * p.policyRetention)
+	got := make(chan *Admission, 1)
+	var cancelled atomic.Int32
+	go func() { b, _ := p.admit(ctx, old, 1, func() { cancelled.Add(1) }); got <- b }()
+	deadline := time.Now().Add(time.Second)
+	for {
+		p.authorizationMu.Lock()
+		if policy.reservations > 0 {
+			break
+		}
+		p.authorizationMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("lookup did not reserve")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	policy.mu.Unlock()
+	p.reclaimIdlePoliciesLocked(time.Now())
+	p.authorizationMu.Unlock()
+	b := <-got
+	if b == nil || b.policy != p.policies[old.ObserverID] {
+		t.Fatal("orphan admission")
+	}
+	c, _ := p.admit(ctx, old, 1, func() { cancelled.Add(1) })
+	out <- &RawFrame{}
+	next := old
+	next.OrganizationID = "new"
+	go func() { d, _ := p.admit(ctx, next, 1, func() {}); got <- d }()
+	for b.Current() {
+		if time.Now().After(deadline) {
+			t.Fatal("transition did not fence")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	reclaim := func() {
+		p.authorizationMu.Lock()
+		p.reclaimIdlePoliciesLocked(time.Now())
+		p.authorizationMu.Unlock()
+	}
+	reclaim()
+	if p.policies[old.ObserverID] != policy || c.Current() || cancelled.Load() != 2 {
+		t.Fatal("transition split or missed session")
+	}
+	<-out
+	if (<-out).ScopeRevocation.Previous.OrganizationID != old.OrganizationID {
+		t.Fatal("missing ordered reset")
+	}
+	d := <-got
+	policy.lastAdmitted = time.Now().Add(-2 * p.policyRetention)
+	d.release()
+	reclaim()
+	if p.policies[old.ObserverID] != policy {
+		t.Fatal("fresh release evicted")
+	}
+	policy.lastAdmitted = time.Now().Add(-2 * p.policyRetention)
+	reclaim()
+	if p.policies[old.ObserverID] != nil || d.Current() || (<-out).ScopeRevocation.Previous.OrganizationID != "new" {
+		t.Fatal("retired without reset")
+	}
+}
