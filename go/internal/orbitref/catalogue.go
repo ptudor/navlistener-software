@@ -13,6 +13,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/ptudor/gnss"
 )
 
 const Source = "BKG merged broadcast navigation"
@@ -31,6 +33,7 @@ type Satellite struct {
 }
 
 type Snapshot struct {
+	SourceDay  string      `json:"source_day,omitempty"`
 	Source     string      `json:"source"`
 	Status     string      `json:"status"` // unavailable, current, delayed
 	FetchedAt  *time.Time  `json:"fetched_at,omitempty"`
@@ -38,6 +41,7 @@ type Snapshot struct {
 }
 
 type diskCatalogue struct {
+	SourceDay string           `json:"source_day,omitempty"`
 	Orbits    map[string]orbit `json:"orbits"`
 	FetchedAt time.Time        `json:"fetched_at"`
 }
@@ -127,11 +131,21 @@ func (c *Catalogue) fetch(ctx context.Context, day, now time.Time) error {
 	}
 	c.mu.Lock()
 	for name, o := range orbits {
-		if prev, ok := c.data.Orbits[name]; !ok || o.Epoch.After(prev.Epoch) {
-			c.data.Orbits[name] = o
+		series := c.data.Orbits[name]
+		series.add(o.orbitRecord)
+		for _, prior := range o.Previous {
+			if !prior.Epoch.Before(day.UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)) {
+				series.add(prior)
+			}
 		}
+		c.data.Orbits[name] = series
 	}
-	c.data.FetchedAt = now
+	// A roster bootstrap can supply geometry across midnight but cannot
+	// refresh the current daily product or replace its success timestamp.
+	if day.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {
+		c.data.FetchedAt = now
+		c.data.SourceDay = day.UTC().Format(time.DateOnly)
+	}
 	c.mu.Unlock()
 	return c.save()
 }
@@ -139,16 +153,19 @@ func (c *Catalogue) fetch(ctx context.Context, day, now time.Time) error {
 func (c *Catalogue) Snapshot(now time.Time) Snapshot {
 	c.mu.RLock()
 	data := c.data
-	orbits := make([]orbit, 0, len(data.Orbits))
+	orbits := make([]orbitRecord, 0, len(data.Orbits))
 	for _, o := range data.Orbits {
-		orbits = append(orbits, o)
+		orbits = append(orbits, o.candidate(now))
 	}
 	c.mu.RUnlock()
 	s := Snapshot{Source: Source, Status: "unavailable", Satellites: []Satellite{}}
+	if len(orbits) > 0 {
+		s.Status = "delayed"
+	}
 	if !data.FetchedAt.IsZero() {
 		at := data.FetchedAt
 		s.FetchedAt = &at
-		s.Status = "delayed"
+		s.SourceDay = data.SourceDay
 		if referenceCurrent(at, now) {
 			s.Status = "current"
 		}
@@ -184,7 +201,8 @@ func (c *Catalogue) Snapshot(now time.Time) Snapshot {
 func (c *Catalogue) CurrentPosition(name string, now, at time.Time) (Satellite, bool) {
 	c.mu.RLock()
 	fetchedAt := c.data.FetchedAt
-	o, ok := c.data.Orbits[name]
+	series, ok := c.data.Orbits[name]
+	o := series.candidate(at)
 	c.mu.RUnlock()
 	if !ok || at.IsZero() || at.After(now) || !referenceCurrent(fetchedAt, now) {
 		return Satellite{}, false
@@ -201,7 +219,8 @@ func (c *Catalogue) CurrentPosition(name string, now, at time.Time) (Satellite, 
 
 func referenceCurrent(fetchedAt, now time.Time) bool {
 	age := now.Sub(fetchedAt)
-	return !fetchedAt.IsZero() && age >= 0 && age <= 35*time.Minute
+	return !fetchedAt.IsZero() && age >= 0 && age <= 35*time.Minute &&
+		fetchedAt.UTC().Truncate(24*time.Hour).Equal(now.UTC().Truncate(24*time.Hour))
 }
 
 func (c *Catalogue) load() error {
@@ -216,21 +235,47 @@ func (c *Catalogue) load() error {
 		return err
 	}
 	defer f.Close()
-	var data diskCatalogue
-	if err := json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&data); err != nil {
+	const maxCache = 16 << 20 // bounded histories for the full supported roster
+	raw, err := io.ReadAll(io.LimitReader(f, maxCache+1))
+	if err != nil {
 		return err
 	}
-	if len(data.Orbits) > 180 || data.FetchedAt.After(time.Now().Add(time.Minute)) {
+	if len(raw) > maxCache {
+		return fmt.Errorf("orbit cache exceeds size limit")
+	}
+	var data diskCatalogue
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return err
+	}
+	if len(data.Orbits) > rosterLimit() || data.FetchedAt.After(time.Now().Add(time.Minute)) {
 		return fmt.Errorf("invalid orbit cache")
 	}
+	// Before source_day was recorded, the previous day's download could
+	// write fetched_at. Keep the roster but wait for a verified refresh.
+	if data.SourceDay == "" {
+		data.FetchedAt = time.Time{}
+	} else if data.FetchedAt.IsZero() || data.SourceDay != data.FetchedAt.UTC().Format(time.DateOnly) {
+		return fmt.Errorf("invalid orbit cache source day")
+	}
 	for name, o := range data.Orbits {
-		g, known := systems[nameByte(name)]
-		if !known || name != o.Name || len(name) != 3 || o.GNSS != g {
-			return fmt.Errorf("invalid cached satellite")
+		if err := validateCached(name, &o.orbitRecord); err != nil {
+			return err
 		}
-		if _, ok := o.position(o.Epoch); !ok {
-			return fmt.Errorf("invalid cached orbit")
+		if len(o.Previous) >= maxCandidates {
+			return fmt.Errorf("too many cached orbit epochs")
 		}
+		last := o.Epoch
+		for i := range o.Previous {
+			prior := &o.Previous[i]
+			if !prior.Epoch.Before(last) {
+				return fmt.Errorf("invalid cached orbit order")
+			}
+			if err := validateCached(name, prior); err != nil {
+				return err
+			}
+			last = prior.Epoch
+		}
+		data.Orbits[name] = o
 	}
 	if data.Orbits == nil {
 		data.Orbits = map[string]orbit{}
@@ -241,11 +286,26 @@ func (c *Catalogue) load() error {
 	return nil
 }
 
-func nameByte(name string) byte {
-	if len(name) == 0 {
-		return 0
+func validateCached(name string, o *orbitRecord) error {
+	g, n, ok := satelliteID(name)
+	if !ok || name != o.Name || g != o.GNSS {
+		return fmt.Errorf("invalid cached satellite")
 	}
-	return name[0]
+	if g == gnss.GLONASS {
+		// Legacy caches stored the slot only in the outer name.
+		if o.GLO.Slot == 0 {
+			o.GLO.Slot = n
+		}
+		if o.GLO.Slot != n {
+			return fmt.Errorf("invalid cached GLONASS slot")
+		}
+	} else if o.Kepler.ID != g || o.Kepler.SVID != n {
+		return fmt.Errorf("invalid cached Kepler identity")
+	}
+	if _, ok := o.position(o.Epoch); !ok {
+		return fmt.Errorf("invalid cached orbit")
+	}
+	return nil
 }
 
 func (c *Catalogue) save() error {

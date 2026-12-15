@@ -5,9 +5,13 @@ package orbitref
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +25,7 @@ import (
 // RINEX 3 navigation layouts: reference/RINEX-3.05, Appendix A. GPS,
 // Galileo and QZSS week numbers use the GPS origin; BeiDou uses the BDT origin.
 // Epochs are constellation time except GLONASS, whose record epoch is UTC.
-type orbit struct {
+type orbitRecord struct {
 	Name   string
 	GNSS   gnss.GNSSID
 	Epoch  time.Time // absolute UTC toe/tb, not the clock epoch
@@ -29,7 +33,95 @@ type orbit struct {
 	GLO    glonass.Ephemeris
 }
 
+// Keep the newest record in the original cache fields. The descending
+// history spans the two-hour future allowance and the collector's two-minute
+// comparison lookback even with a new broadcast every few minutes.
+const maxCandidates = 64
+
+type orbit struct {
+	orbitRecord
+	Previous []orbitRecord `json:"previous,omitempty"`
+}
+
+// For different records with the same epoch, prefer the smaller canonical
+// encoding so input order and download boundaries cannot change the choice.
+func preferRecord(a, b orbitRecord) bool {
+	if a == b {
+		return false
+	}
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Compare(x, y) < 0
+}
+
+// add runs on the parser's private roster or under the catalogue write lock.
+func (o *orbit) add(next orbitRecord) {
+	if o.Name == "" {
+		o.orbitRecord = next
+		return
+	}
+	if next.Epoch.Equal(o.Epoch) {
+		if preferRecord(next, o.orbitRecord) {
+			o.orbitRecord = next
+		}
+		return
+	}
+	if next.Epoch.After(o.Epoch) {
+		o.orbitRecord, next = next, o.orbitRecord
+	}
+	i := sort.Search(len(o.Previous), func(i int) bool { return !o.Previous[i].Epoch.After(next.Epoch) })
+	if i == maxCandidates-1 {
+		return
+	}
+	if i < len(o.Previous) && next.Epoch.Equal(o.Previous[i].Epoch) {
+		if preferRecord(next, o.Previous[i]) {
+			o.Previous[i] = next
+		}
+		return
+	}
+	o.Previous = slices.Insert(o.Previous, i, next)
+	if len(o.Previous) >= maxCandidates {
+		o.Previous = o.Previous[:maxCandidates-1]
+	}
+}
+
+// Fit limits depend only on constellation. Once a candidate's fit has
+// started, older records cannot extend its end. The caller checks the end
+// and decides whether delayed map-only extrapolation is permitted.
+func (o orbit) candidate(at time.Time) orbitRecord {
+	earliest, _ := o.fitWindow()
+	if at.Sub(o.Epoch) < earliest {
+		for _, prior := range o.Previous {
+			if at.Sub(prior.Epoch) >= earliest {
+				return prior
+			}
+		}
+	}
+	return o.orbitRecord
+}
+
 var systems = map[byte]gnss.GNSSID{'G': gnss.GPS, 'E': gnss.Galileo, 'C': gnss.BeiDou, 'J': gnss.QZSS, 'R': gnss.GLONASS}
+
+var slotLimits = map[gnss.GNSSID]int{gnss.GPS: 32, gnss.Galileo: 36, gnss.BeiDou: 63, gnss.QZSS: 10, gnss.GLONASS: 24}
+
+func rosterLimit() int {
+	total := 0
+	for _, limit := range slotLimits {
+		total += limit
+	}
+	return total
+}
+
+// Satellite identifiers are exactly a system letter and two decimal digits.
+// Report the slot even outside the supported range for commissioning records.
+func satelliteID(name string) (gnss.GNSSID, int, bool) {
+	if len(name) != 3 || name[1] < '0' || name[1] > '9' || name[2] < '0' || name[2] > '9' {
+		return 0, 0, false
+	}
+	g, known := systems[name[0]]
+	n := int(name[1]-'0')*10 + int(name[2]-'0')
+	return g, n, known && n >= 1 && n <= slotLimits[g]
+}
 
 func parseRINEX(r io.Reader, leapSeconds int) (map[string]orbit, error) {
 	sc := bufio.NewScanner(r)
@@ -63,9 +155,9 @@ func parseRINEX(r io.Reader, leapSeconds int) (map[string]orbit, error) {
 			return err
 		}
 		if supported {
-			if prev, ok := out[o.Name]; !ok || o.Epoch.After(prev.Epoch) {
-				out[o.Name] = o
-			}
+			series := out[o.Name]
+			series.add(o)
+			out[o.Name] = series
 		}
 		return nil
 	}
@@ -97,26 +189,25 @@ func parseRINEX(r io.Reader, leapSeconds int) (map[string]orbit, error) {
 	return out, nil
 }
 
-func parseRecord(lines []string, leapSeconds int) (orbit, bool, error) {
-	var o orbit
+func parseRecord(lines []string, leapSeconds int) (orbitRecord, bool, error) {
+	var o orbitRecord
 	first := lines[0]
 	if len(first) < 23 {
 		return o, false, fmt.Errorf("short RINEX epoch")
 	}
-	g, supported := systems[first[0]]
-	if !supported {
+	g, n, valid := satelliteID(first[:3])
+	if _, supported := systems[first[0]]; !supported {
 		// SBAS and NavIC are explicitly outside this map's supported scope.
 		if (first[0] == 'S' && len(lines) == 4) || (first[0] == 'I' && len(lines) == 8) {
 			return o, false, nil
 		}
 		return o, false, fmt.Errorf("unsupported RINEX record %q", first[:3])
 	}
-	n, err := strconv.Atoi(first[1:3])
-	if err != nil || n < 1 || n > map[gnss.GNSSID]int{gnss.GPS: 32, gnss.Galileo: 36, gnss.BeiDou: 63, gnss.QZSS: 10, gnss.GLONASS: 24}[g] {
+	if !valid {
 		// Slots above R24 (R27 and, from 2026-10-08, R30) carry satellites in
 		// test or commissioning slots. The collector cannot decode them, so do
 		// not claim monitoring support, and do not reject the whole file.
-		if g == gnss.GLONASS && n > 24 && n <= 99 {
+		if first[0] == 'R' && n > slotLimits[gnss.GLONASS] && n <= 99 {
 			return o, false, nil
 		}
 		return o, false, fmt.Errorf("invalid RINEX satellite %q", first[:3])
@@ -132,6 +223,7 @@ func parseRecord(lines []string, leapSeconds int) (orbit, bool, error) {
 	if year < 1980 || year > 2200 || int(epoch.Month()) != month || epoch.Day() != day || hour > 23 || minute > 59 || second > 59 || hour < 0 || minute < 0 || second < 0 {
 		return o, false, fmt.Errorf("invalid RINEX calendar")
 	}
+	var err error
 	var f []float64
 	var present []bool
 	for i, line := range lines {
@@ -156,14 +248,14 @@ func parseRecord(lines []string, leapSeconds int) (orbit, bool, error) {
 			f, present = append(f, v), append(present, have)
 		}
 	}
-	o = orbit{Name: first[:3], GNSS: g, Epoch: epoch}
+	o = orbitRecord{Name: first[:3], GNSS: g, Epoch: epoch}
 	if g == gnss.GLONASS {
 		for _, i := range []int{3, 4, 5, 7, 8, 9, 11, 12, 13} {
 			if !present[i] {
 				return o, false, fmt.Errorf("missing GLONASS state field")
 			}
 		}
-		o.GLO = glonass.Ephemeris{X: f[3], Vx: f[4], Ax: f[5], Y: f[7], Vy: f[8], Ay: f[9], Z: f[11], Vz: f[12], Az: f[13], TodKnown: true}
+		o.GLO = glonass.Ephemeris{Slot: n, X: f[3], Vx: f[4], Ax: f[5], Y: f[7], Vy: f[8], Ay: f[9], Z: f[11], Vz: f[12], Az: f[13], TodKnown: true}
 	} else {
 		for _, i := range []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21} {
 			if !present[i] {
@@ -192,7 +284,7 @@ func parseRecord(lines []string, leapSeconds int) (orbit, bool, error) {
 // fitWindow is the conservative interval around the orbit epoch in which a
 // reference orbit counts as current. GLONASS matches the collector's
 // deliberately short fit window.
-func (o orbit) fitWindow() (earliest, latest time.Duration) {
+func (o orbitRecord) fitWindow() (earliest, latest time.Duration) {
 	if o.GNSS == gnss.GLONASS {
 		return -15 * time.Minute, 30 * time.Minute
 	}
@@ -206,7 +298,7 @@ func (o orbit) fitWindow() (earliest, latest time.Duration) {
 // for every system, far inside a 2° map cell. Kepler propagation wraps time of week,
 // so its limit must stay below half a week; GLONASS integration refuses
 // spans beyond two days.
-func (o orbit) coastLimit() time.Duration {
+func (o orbitRecord) coastLimit() time.Duration {
 	if o.GNSS == gnss.GLONASS {
 		return 48 * time.Hour
 	}
@@ -215,6 +307,10 @@ func (o orbit) coastLimit() time.Duration {
 
 // position places the satellite only inside its fit window.
 func (o orbit) position(at time.Time) (gnss.ECEF, bool) {
+	return o.candidate(at).position(at)
+}
+
+func (o orbitRecord) position(at time.Time) (gnss.ECEF, bool) {
 	earliest, latest := o.fitWindow()
 	if age := at.Sub(o.Epoch); age < earliest || age > latest {
 		return gnss.ECEF{}, false
@@ -225,7 +321,7 @@ func (o orbit) position(at time.Time) (gnss.ECEF, bool) {
 // extrapolate places the satellite after its fit window has closed, forward
 // in time only and within coastLimit. It is map geometry for an outage, not
 // a current orbit.
-func (o orbit) extrapolate(at time.Time) (gnss.ECEF, bool) {
+func (o orbitRecord) extrapolate(at time.Time) (gnss.ECEF, bool) {
 	_, latest := o.fitWindow()
 	if age := at.Sub(o.Epoch); age <= latest || age > o.coastLimit() {
 		return gnss.ECEF{}, false
@@ -233,7 +329,7 @@ func (o orbit) extrapolate(at time.Time) (gnss.ECEF, bool) {
 	return o.propagate(at.Sub(o.Epoch))
 }
 
-func (o orbit) propagate(age time.Duration) (gnss.ECEF, bool) {
+func (o orbitRecord) propagate(age time.Duration) (gnss.ECEF, bool) {
 	var p gnss.ECEF
 	var err error
 	if o.GNSS == gnss.GLONASS {
