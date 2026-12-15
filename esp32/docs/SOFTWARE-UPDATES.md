@@ -369,7 +369,9 @@ continue normally. Only the attended local `--discard-backlog` path may override
 that requirement. An automatic install held by a safety gate retries 5 minutes
 after the first attempt and then on the 1 hour, 6 hour and 24 hour ladder for
 the same staged release; while no check is due and the staged release is still
-the channel's verified choice, a retry re-uses the last check's verdict and
+the channel's verified choice, a retry on the same boot may reuse the verdict
+from that installation attempt until the earliest signed role expiry. It checks
+the channel, generation and artifact again and
 re-verifies the partition signature locally instead of refreshing the
 repository again. An operator-requested install always refreshes first.
 
@@ -856,6 +858,13 @@ is stale; the same ID with different arguments is a protocol error; the same ID
 with identical arguments republishes the stored result; and a higher ID is
 applied exactly once. This rule survives reboot and collector retries. Without
 trusted wall time, the device cannot accept the expiry and rejects the command.
+
+A remote APPLY waits for the persisted notice or postponement in every mode.
+The accepted command ID acknowledges durable receipt. A waiting device reports
+`waiting-safe` and retries a closed durability gate. If the due time is at or
+past expiry, `SAFETY_COMMAND_DEADLINE` reports refusal. An elapsed command
+reports `SAFETY_COMMAND_EXPIRED`. Only subsequent boot confirmation establishes
+installation. A remote request cannot use the attended offline or discard paths.
 
 The collector adds optional Boolean `durable_ack` to the GNF1 `WELCOME` JSON.
 Only literal `true` asserts historian-backed durable ACKs. Missing, false, or a

@@ -225,7 +225,8 @@ static int fetch(void *context,const char *path,size_t limit,char **bytes,size_t
 done:
     free(data);nvf_ota_https_close(&connection);return err;
 }
-static const nvf_tuf_io_t io={.fetch=fetch,.sha256=sha256,.public_key=public_key,.verify=verify,.save=save_trust};
+static uint64_t verified_until,safety_retry_until;
+static const nvf_tuf_io_t io={.valid_until=&verified_until,.fetch=fetch,.sha256=sha256,.public_key=public_key,.verify=verify,.save=save_trust};
 static void forget_staged(void) {
     memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;
 }
@@ -251,6 +252,7 @@ static unsigned stage_error(esp_err_t err) {
     return UP_NETWORK;
 }
 static bool check(void) {
+    verified_until=safety_retry_until=0;
     if(!hooks.online || !hooks.online()){failure(UP_NETWORK,true);return false;}
     record.status.state=UP_CHECKING;record.status.error=UP_OK;publish();
     nvf_update_device_t device=hooks.device;device.now=clock_source(&device.now_trusted);device.running_sequence=record.status.running;
@@ -354,13 +356,7 @@ static unsigned verify_stored_release(const esp_partition_t *slot,const nvf_upda
     }
     free(block);return error;
 }
-static bool stage(uint64_t sequence) {
-    unsigned attempt=record.status.retry;
-    if(!check())return false;
-    if(record.status.staged.sequence && (!sequence || record.status.staged.sequence==sequence))return true;
-    nvf_update_release_t *release=&record.status.available;
-    if(!sequence && (!release->sequence || release->sequence<=record.status.running))return true;
-    if(!release->sequence || release->sequence<=record.status.running || (sequence && sequence!=release->sequence)){failure(UP_INELIGIBLE,false);return false;}
+static bool transfer(nvf_update_release_t *release,unsigned attempt) {
     if(!bind_release(release->sequence,false))return false;
     nvf_ota_request_t request = {.expected_length = release->length};
     char hex[65];nvf_ota_hex(release->hash,32,hex);
@@ -406,61 +402,7 @@ static bool confirm_depth(uint64_t id,uint32_t count) {
     }
     return false;
 }
-static bool install(uint64_t sequence,uint64_t discard_id,bool automatic) {
-    bool discard=discard_id!=0;
-    if(discard && !discard_live(discard_id))return false;
-    if(!record.status.staged.sequence || (sequence && sequence!=record.status.staged.sequence)){failure(UP_INELIGIBLE,false);return false;}
-    // A staged release the running application has since caught up with (a newer build
-    // flashed over USB, say) is never installed: that would be a downgrade.
-    if(record.status.staged.sequence<=record.status.running){forget_staged();failure(UP_INELIGIBLE,false);return false;}
-    nvf_update_release_t saved=record.status.staged;
-    if(automatic && notice.release!=saved.sequence &&
-       !save_notice(nvf_update_notice_for(notice,saved.sequence,record.status.channel,clock_now()))){
-        failure(UP_STORAGE,true);return false;
-    }
-    if(automatic && clock_now()<notice.install_after)return false;
-    // An automatic retry held by a safety gate re-uses the persisted verdict while no check is
-    // due and the staged release is still the channel's verified choice; the partition
-    // signature is re-verified locally below either way. Operator installs always refresh.
-    bool fresh=(automatic && nvf_update_staged_current(&record.status,clock_now())) || check();
-    if(!fresh && (automatic || !nvf_update_offline_install_allowed(&record.status,&record.trust)))return false;
-    if(fresh && (!record.status.staged.sequence || record.status.available.sequence!=saved.sequence)){failure(UP_INELIGIBLE,false);return false;}
-    if(is_cancelled())return false;
-    const esp_partition_t *slot=esp_ota_get_next_update_partition(NULL);
-    // The slot no longer holds the verified image (a direct service image was written over
-    // it, or the flash changed): forget the record, so the retry downloads the release again
-    // and does not find it staged and fail here for good.
-    unsigned verify_error=slot && slot->address==record.staged_address ? verify_stored_release(slot,&saved) : UP_STORAGE;
-    if(is_cancelled())return false;
-    if(verify_error!=UP_OK){forget_staged();failure(verify_error,true);return false;}
-    record.status.state=UP_WAITING_SAFE;publish();
-    if(!discard && (!hooks.durable_link || !hooks.durable_link())){failure(UP_DURABILITY,false);record.status.state=UP_WAITING_SAFE;persist();return false;}
-    if(discard && !discard_live(discard_id))return false;
-    if(!nvf_update_pause_for_reboot(&hooks,discard,is_cancelled,report_quiescing)){
-        failure(UP_ACK_TIMEOUT,false);record.status.state=UP_WAITING_SAFE;persist();return false;
-    }
-    if(discard) {
-        size_t depth=0;
-        spool_stats(NULL,NULL,&depth);
-        if(!nvf_update_confirm_discard(&hooks,discard_id,depth,confirm_depth,is_cancelled)){
-            failure(UP_ACK_TIMEOUT,false);
-            return false;
-        }
-        record.status.discarded=depth;
-    }
-    if(!bind_release(saved.sequence,true)){hooks.resume();return false;}
-    record.status.state=UP_REBOOT_PENDING;record.command_pending=false;
-    if(!persist()){hooks.resume();return false;}
-    esp_err_t selected=esp_ota_set_boot_partition(slot);
-    if(selected!=ESP_OK) {
-        hooks.resume();
-        // The image verified a moment ago, so any other refusal is the boot data itself.
-        if(selected!=ESP_ERR_OTA_VALIDATE_FAILED)record.status.mode=UP_MANUAL;
-        failure(selected==ESP_ERR_OTA_VALIDATE_FAILED?UP_ARTIFACT:UP_STORAGE,false);return false;
-    }
-    ESP_LOGW(TAG,"installing release %llu; explicitly discarded records=%lu",(unsigned long long)saved.sequence,(unsigned long)record.status.discarded);
-    vTaskDelay(pdMS_TO_TICKS(250));esp_restart();return true;
-}
+#include "update_install.h"
 #include "update_jobs.h"
 static void worker(void *unused) {
     (void)unused;
@@ -484,7 +426,7 @@ static void worker(void *unused) {
         if(clock_now()>=record.status.next_check && nvf_update_claim()) {
             job automatic={.action=UP_STAGE};
             begin_transaction(&automatic);
-            stage(0);
+            stage(0,NULL);
             end_transaction();
             nvf_update_release();
         }
@@ -493,7 +435,7 @@ static void worker(void *unused) {
             job automatic={.action=UP_APPLY,.release=record.status.staged.sequence};
             begin_transaction(&automatic);
             if(record.status.staged.sequence!=attempted_release){attempted_release=record.status.staged.sequence;install_attempts=0;}
-            install(record.status.staged.sequence,false,true);
+            install(record.status.staged.sequence,false,true,NULL);
             end_transaction();
             next_install=nvf_update_install_retry(clock_now(),install_attempts,esp_random());
             if(install_attempts<8)install_attempts++; // the ladder is flat past the third attempt
@@ -584,10 +526,20 @@ void nvf_update_status(nvf_update_status_t *out) {
     if(!view_lock){memset(out,0,sizeof *out);out->mode=UP_MANUAL;return;}
     xSemaphoreTake(view_lock,portMAX_DELAY);*out=view;xSemaphoreGive(view_lock);
 }
-bool nvf_update_request(unsigned action,uint64_t release,bool discard) {
-    if(!jobs || action<UP_CHECK || action>UP_CANCEL || discard)return false;
+uint64_t nvf_update_operation_status(nvf_update_status_t *status,const char **result) {
+    if(!view_lock){nvf_update_status(status);*result="none";return 0;}
+    xSemaphoreTake(view_lock,portMAX_DELAY);
+    *status=view;*result=operation_result;uint64_t id=latest_operation;
+    xSemaphoreGive(view_lock);
+    return id;
+}
+uint64_t nvf_update_operation(unsigned action,uint64_t release) {
+    if(!jobs || action<UP_CHECK || action>UP_CANCEL)return 0;
     job j={.action=action,.release=release};
-    return enqueue(&j);
+    return enqueue(&j)?j.operation:0;
+}
+bool nvf_update_request(unsigned action,uint64_t release,bool discard) {
+    return !discard && nvf_update_operation(action,release)!=0;
 }
 bool nvf_update_policy(unsigned mode,unsigned channel) {
     if(!jobs || mode<UP_MANUAL || mode>UP_INSTALL || channel>2 || (mode!=UP_MANUAL && !hooks.device.hardware_known))return false;
@@ -654,6 +606,8 @@ void nvf_update_time_reference(uint64_t utc,int64_t uptime_ms){(void)utc;(void)u
 bool nvf_update_boot_ready(void){return true;}
 void nvf_update_confirmed(void){}
 void nvf_update_status(nvf_update_status_t *s){*s=(nvf_update_status_t){.mode=UP_MANUAL};}
+uint64_t nvf_update_operation(unsigned a,uint64_t r){(void)a;(void)r;return 0;}
+uint64_t nvf_update_operation_status(nvf_update_status_t *s,const char **r){nvf_update_status(s);*r="none";return 0;}
 bool nvf_update_request(unsigned a,uint64_t r,bool d){(void)a;(void)r;(void)d;return false;}
 bool nvf_update_policy(unsigned m,unsigned c){(void)m;(void)c;return false;}
 esp_err_t nvf_update_get_mirror(char *h,size_t n){(void)h;(void)n;return ESP_ERR_NOT_SUPPORTED;}

@@ -63,7 +63,7 @@ static bool expiration(const char *text,uint64_t *result) {
     for(unsigned m=1;m<month;m++)days+=lengths[m-1]+(m==2 && leap);
     *result=(days+day-1)*86400+v[3]*3600+v[4]*60+v[5];return true;
 }
-static int header(const metadata *m,unsigned role,uint64_t now,bool check_expiry,uint64_t *version) {
+static int header(const metadata *m,unsigned role,uint64_t now,bool check_expiry,uint64_t *version,uint64_t *limit) {
     const char *type=role>=UP_TARGETS?"targets":role_names[role];
     const char *spec=str(m,m->body,"spec_version");uint64_t expires;
     if(!eq(str(m,m->body,"_type"),type) || !spec || strncmp(spec,"1.0.",4) ||
@@ -71,6 +71,7 @@ static int header(const metadata *m,unsigned role,uint64_t now,bool check_expiry
        !number(m,m->body,"version",version) || !*version ||
        !expiration(str(m,m->body,"expires"),&expires))return UP_META_INVALID;
     if(check_expiry && expires<=now)return UP_META_EXPIRED;
+    if(limit && expires<*limit)*limit=expires;
     const char *const root[]={"_type","spec_version","version","expires","keys","roles","consistent_snapshot","x_navlisten_profile"};
     const char *const meta[]={"_type","spec_version","version","expires","meta"};
     const char *const targets[]={"_type","spec_version","version","expires","targets","delegations"};
@@ -190,7 +191,7 @@ int nvf_tuf_initialize(nvf_tuf_trust_t *trust,const char *bytes,size_t length,un
     if(!bytes || !length || length>NVF_TUF_ROOT_CAP)return UP_TRUST_UNCONFIGURED;
     metadata root={0};char *copy=nvf_update_alloc(length+1);if(!copy)return UP_STORAGE;memcpy(copy,bytes,length);copy[length]=0;
     int err=parse(&root,copy,length);uint64_t version=0;
-    if(!err)err=header(&root,UP_ROOT,0,false,&version);
+    if(!err)err=header(&root,UP_ROOT,0,false,&version,NULL);
     if(!err && !root_profile(&root,profile,io))err=UP_META_INVALID;
     if(!err)err=root_signature(&root,&root,UP_ROOT,io);
     if(!err){memset(trust,0,sizeof *trust);trust->root_length=length;memcpy(trust->root,bytes,length);err=remember(trust,&root,UP_ROOT,version,io);}
@@ -333,6 +334,8 @@ static int release_info(const metadata *channel,const metadata *manifest,const m
     (void)channel;return UP_OK;
 }
 int nvf_tuf_refresh(nvf_tuf_trust_t *trust,unsigned channel_index,const nvf_update_device_t *device,nvf_update_release_t *out,const nvf_tuf_io_t *io) {
+    uint64_t limit=UINT64_MAX;
+    if(io->valid_until)*io->valid_until=0;
     if(channel_index>=3 || !trust->root_length || trust->root_length>NVF_TUF_ROOT_CAP)return UP_TRUST_UNCONFIGURED;
     if(device->now<1704067200)return UP_TIME;
     // The persisted trusted time never moves backwards, and an unauthenticated clock may move
@@ -356,7 +359,7 @@ int nvf_tuf_refresh(nvf_tuf_trust_t *trust,unsigned channel_index,const nvf_upda
         if(err)goto done;
         metadata newer={0};err=parse(&newer,bytes,size);
         if(size>NVF_TUF_ROOT_CAP)err=UP_META_INVALID;
-        if(!err)err=header(&newer,UP_ROOT,now,false,&version);
+        if(!err)err=header(&newer,UP_ROOT,now,false,&version,NULL);
         if(!err && (version!=next || !root_profile(&newer,device->profile,io)))err=UP_META_INVALID;
         if(!err)err=root_signature(&newer,&root,UP_ROOT,io);
         if(!err)err=root_signature(&newer,&newer,UP_ROOT,io);
@@ -384,19 +387,19 @@ int nvf_tuf_refresh(nvf_tuf_trust_t *trust,unsigned channel_index,const nvf_upda
         *trust=*candidate;close_meta(&root);root=newer;
         if(rotation==31){err=UP_ROOT_LIMIT;goto done;}
     }
-    err=header(&root,UP_ROOT,now,true,&version);if(err)goto done;
+    err=header(&root,UP_ROOT,now,true,&version,&limit);if(err)goto done;
     bytes=NULL;size_t size=0;
     err=io->fetch(io->context,"metadata/timestamp.json",4096,&bytes,&size);if(err)goto done;
     err=parse(&timestamp,bytes,size);if(err)goto done;
     if(size>4096){err=UP_META_INVALID;goto done;}
-    err=header(&timestamp,UP_TIMESTAMP,now,true,&version);if(err)goto done;
+    err=header(&timestamp,UP_TIMESTAMP,now,true,&version,&limit);if(err)goto done;
     err=root_signature(&timestamp,&root,UP_TIMESTAMP,io);if(err)goto done;
     err=remember(candidate,&timestamp,UP_TIMESTAMP,version,io);if(err)goto done;
     if(entries(&timestamp,get(&timestamp,timestamp.body,"meta"))!=1){err=UP_META_INVALID;goto done;}
     err=checkpoint(trust,candidate,now,io);if(err)goto done;
     uint64_t expected;
     err=fetch_role(&snapshot,&timestamp,"snapshot",8192,&expected,io);if(err)goto done;
-    err=header(&snapshot,UP_SNAPSHOT,now,true,&version);if(err)goto done;
+    err=header(&snapshot,UP_SNAPSHOT,now,true,&version,&limit);if(err)goto done;
     if(version!=expected){err=UP_META_INVALID;goto done;}
     err=root_signature(&snapshot,&root,UP_SNAPSHOT,io);if(err)goto done;
     err=remember(candidate,&snapshot,UP_SNAPSHOT,version,io);if(err)goto done;
@@ -417,7 +420,7 @@ int nvf_tuf_refresh(nvf_tuf_trust_t *trust,unsigned channel_index,const nvf_upda
     for(unsigned i=0;i<3;i++) {
         unsigned role=indices[i];metadata *m=roles[i];
         err=fetch_role(m,&snapshot,role_names[role],12288,&expected,io);if(err)goto done;
-        err=header(m,role,now,true,&version);if(err)goto done;
+        err=header(m,role,now,true,&version,&limit);if(err)goto done;
         if(version!=expected || !target_role_profile(m,role,&root,io)){err=UP_META_INVALID;goto done;}
         err=i?delegated_signature(m,&targets,role,io,role==UP_RELEASES?out->release_key:NULL):root_signature(m,&root,role,io);
         if(err)goto done;
@@ -469,5 +472,6 @@ int nvf_tuf_refresh(nvf_tuf_trust_t *trust,unsigned channel_index,const nvf_upda
         }
     }
 done:
+    if(!err && io->valid_until)*io->valid_until=limit;
     close_meta(&root);close_meta(&timestamp);close_meta(&snapshot);close_meta(&targets);close_meta(&releases);close_meta(&channel);close_meta(&choice);close_meta(&manifest);free(candidate);return err;
 }

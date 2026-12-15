@@ -5,6 +5,7 @@ static void do_job(job *j) {
     // Keep the dequeued slot locally while busy. Producers may fill all
     // four queue slots without losing this reservation or changing FIFO order.
     while(!atomic_load(&confirmed) || !nvf_update_claim())vTaskDelay(pdMS_TO_TICKS(250));
+    bool success=false;
     begin_transaction(j);
     if(!storage_ready || is_cancelled())goto finished;
     if(j->collector && !j->recovered) {
@@ -32,27 +33,31 @@ static void do_job(job *j) {
         j->action=j->command.action;
         if(j->action!=UP_CANCEL || j->recovered)j->release=j->command.release;
         if(j->command.hint){record.status.next_check=clock_now()+esp_random()%1801;record.command_pending=false;persist();goto finished;}
-        if((j->action==UP_STAGE || j->action==UP_APPLY) && j->command.generation!=record.status.available.generation) {
-            if(!check() || j->command.generation!=record.status.available.generation){record.command_pending=false;failure(UP_INELIGIBLE,false);goto finished;}
-        }
     }
     if(j->mode) {
         record.status.mode=j->mode;record.status.channel=j->channel;record.status.next_check=clock_now()+300+esp_random()%1501;
-        memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;record.status.state=UP_IDLE;persist();
+        memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;record.status.state=UP_IDLE;success=persist();
     } else switch(j->action) {
-    case UP_CHECK:check();break;
-    case UP_STAGE:stage(j->release);break;
-    case UP_APPLY:install(j->release,j->discard_id,j->collector);break;
+    case UP_CHECK:success=check();break;
+    case UP_STAGE:success=stage(j->release,j->collector?&j->command:NULL);break;
+    case UP_APPLY:
+        if(j->collector) {
+            if(!remote_install(&j->command))goto finished;
+        } else success=install(j->release,j->discard_id,false,NULL);
+        break;
     case UP_CANCEL:
+        success=true;
         if((j->recovered && !j->release) || j->release==record.status.staged.sequence) {
             memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;record.status.state=UP_IDLE;persist();
         }
         break;
     default:break;
     }
-    if(j->collector)record.command_pending=false;
-    persist();
+    if(j->collector || (j->action==UP_CANCEL && record.command_pending &&
+        (!j->release || j->release==record.status.command.release)))record.command_pending=false;
+    if(!persist())success=false;
 finished:
+    complete_operation(j,success && !is_cancelled());
     end_transaction();
     if(j->collector) {
         xSemaphoreTake(view_lock,portMAX_DELAY);

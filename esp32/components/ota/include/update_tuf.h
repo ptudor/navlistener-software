@@ -63,6 +63,8 @@ typedef struct {
     bool (*verify)(const char *public_pem,const uint8_t *sig,size_t siglen,const void *message,size_t length);
     // Atomically persist each accepted role before fetching its descendants.
     bool (*save)(void *,const nvf_tuf_trust_t *trust);
+    // Optional output. Earliest signed role expiry of a successful refresh.
+    uint64_t *valid_until;
 } nvf_tuf_io_t;
 int nvf_tuf_initialize(nvf_tuf_trust_t *,const char *root,size_t length,unsigned profile,const nvf_tuf_io_t *);
 const char *nvf_update_profile_name(unsigned profile);

@@ -104,12 +104,6 @@ func TestDurableRequestsReplayScopeAndExpiry(t *testing.T) {
 	if reopened.records[enrolled.key()].Command.ID != second.Command.ID {
 		t.Fatal("old request replaced current command")
 	}
-	// The device accepts the cancel. Its report names the highest command id it
-	// accepted, which must not make the replayed, older request look accepted.
-	s.LastCommand = second.Command.ID
-	if err = reopened.Report(context(), testOwner(reopened, context()), "boot-2", 3, s); err != nil {
-		t.Fatal(err)
-	}
 	statusOf := func(method, body string) string {
 		t.Helper()
 		target := "/gnss/api/v2/updates"
@@ -125,16 +119,29 @@ func TestDurableRequestsReplayScopeAndExpiry(t *testing.T) {
 			t.Fatalf("%s: %d %s", method, w.Code, w.Body.String())
 		}
 		var reply struct {
-			RequestStatus string `json:"request_status"`
+			Current       *wire.UpdateCommand `json:"current_command"`
+			RequestStatus string              `json:"request_status"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
 			t.Fatal(err)
+		}
+		if method == "POST" && (reply.Current == nil || *reply.Current != second.Command) {
+			t.Fatal("missing superseding cancellation")
 		}
 		return reply.RequestStatus
 	}
 	replay := `{"observer_id":"observer-1","request_id":"` + first.RequestID + `","action":"download","generation":"7","release":"31"}`
 	if got := statusOf("POST", replay); got != "superseded" {
 		t.Fatalf("replayed older request reported %q, want superseded", got)
+	}
+	// The device accepts the cancel. Its report names the highest command id it
+	// accepted, which must not make the replayed, older request look accepted.
+	s.LastCommand = second.Command.ID
+	if err = reopened.Report(context(), testOwner(reopened, context()), "boot-2", 3, s); err != nil {
+		t.Fatal(err)
+	}
+	if got := statusOf("POST", replay); got != "superseded" {
+		t.Fatal(got)
 	}
 	if got := statusOf("GET", ""); got != "accepted" {
 		t.Fatalf("current accepted command reported %q, want accepted", got)
@@ -368,5 +375,21 @@ func TestControlConnectionGeneration(t *testing.T) {
 	check(current, false)
 	if m.records[enrolled.key()].Status.LastCommand != command.Command.ID {
 		t.Fatal("current result refused")
+	}
+}
+
+func TestCommandLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		floor, current, now uint64
+		want                string
+	}{
+		{39, 40, 99, "requested"}, {40, 40, 99, "accepted"}, {41, 40, 99, "superseded"},
+		{39, 41, 99, "superseded"}, {40, 41, 99, "superseded"}, {41, 41, 99, "superseded"},
+		{39, 40, 100, "expired"}, {40, 40, 100, "accepted"}, {40, 41, 100, "superseded"},
+	} {
+		r := Record{Command: wire.UpdateCommand{ID: 40, Expires: 100}, Status: &wire.UpdateStatus{LastCommand: tc.floor}}
+		if got := commandState(r, tc.current, tc.now); got != tc.want {
+			t.Errorf("%+v got %s", tc, got)
+		}
 	}
 }

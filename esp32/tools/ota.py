@@ -234,11 +234,14 @@ def api_status(device):
     return device_object(exchange(device, "/ota/v1/status"), "update status")
 
 
-def api_mutation(device, key, command, value):
+def api_mutation(device, key, command, value, *, previous=None):
     path = "/ota/v1/" + command
     method = "PUT" if command in ("policy", "mirror") else "POST"
     body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     status = api_status(device)
+    if previous is not None and (status.get("operation_id") != previous or
+            status.get("operation_result") != "success" or status.get("busy") is not False or status.get("error") != "OK"):
+        raise ValueError("device operation changed before the next request")
     signature = api_authorization(key, status.get("nonce"), method, path, body)
     return device_object(exchange(device, path, body, {
         "Content-Type": "application/json", "X-OTA-Nonce": status["nonce"],
@@ -246,16 +249,26 @@ def api_mutation(device, key, command, value):
     }, method=method, timeout=75 if value.get("discard_backlog") else 10), command)
 
 
-def wait_for(device, predicate, *, timeout=600):
+def wait_for(device, receipt, predicate, *, timeout=600):
+    operation = receipt.get("operation_id")
+    if receipt.get("accepted") is not True or not isinstance(operation, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", operation):
+        raise ValueError("device lacks operation tracking. Inspect status and use standalone update commands")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        time.sleep(1) # Allow the accepted queue entry to become the active job.
+        time.sleep(1)
         status = api_status(device)
-        if predicate(status):
-            return status
-        if status.get("error") not in (None, "OK") and not status.get("busy"):
+        if status.get("operation_id") != operation:
+            raise ValueError("device restarted or another operation superseded this request")
+        result = status.get("operation_result")
+        if result == "pending":
+            continue
+        if result != "success" or status.get("error") != "OK":
             raise ValueError(f"{status.get('state')}: {status.get('error')}. {status.get('next_action', '')}")
-    raise ValueError("update is still pending; inspect status before issuing another request")
+        if status.get("busy") is False and predicate(status):
+            return status
+        if status.get("busy") is not True:
+            raise ValueError("completed operation does not match the requested release or state")
+    raise ValueError("update is still pending. Inspect status before issuing another request")
 
 
 def sequence(value):
@@ -327,18 +340,17 @@ def main(argv=None):
         elif args.command in ("check", "postpone"):
             result = api_mutation(args.device, key, args.command, {})
         elif args.command == "update":
-            started = int(time.time())
-            api_mutation(args.device, key, "check", {})
-            # The worker persists a successful check before availability is used.
-            status = wait_for(args.device, lambda s: int(s.get("last_check", 0)) >= started and
-                not s.get("busy") and s.get("state") in ("idle", "available", "staged"))
+            receipt = api_mutation(args.device, key, "check", {})
+            status = wait_for(args.device, receipt, lambda s: s.get("state") in ("idle", "available", "staged"))
             release = sequence(status.get("available_release", "0"))
             if int(release) <= int(status.get("running_release", "0")):
                 print("The selected channel has no newer eligible release.")
                 return
-            api_mutation(args.device, key, "download", {"release_sequence": release})
-            wait_for(args.device, lambda s: s.get("staged_release") == release and not s.get("busy"))
-            result = api_mutation(args.device, key, "install", {"release_sequence": release, "discard_backlog": False})
+            receipt = api_mutation(args.device, key, "download", {"release_sequence": release},
+                                   previous=status["operation_id"])
+            status = wait_for(args.device, receipt, lambda s: s.get("staged_release") == release and s.get("state") == "staged")
+            result = api_mutation(args.device, key, "install", {"release_sequence": release, "discard_backlog": False},
+                                  previous=status["operation_id"])
         else:
             status = api_status(args.device)
             default = "0" if args.command == "cancel" else status.get("staged_release" if args.command == "install" else "available_release", "0")

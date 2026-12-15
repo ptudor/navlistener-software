@@ -3,6 +3,12 @@ import SwiftUI
 struct UpdateControlsView: View {
     @Environment(AppController.self) private var controller
     let observerID: String
+    private struct Target: Hashable {
+        let session: ReadSession?
+        let observer: String
+    }
+    @State private var loadedTarget: Target?
+    private var target: Target { Target(session: controller.store.activeSession, observer: observerID) }
     @State private var access: UpdateAccess?
     @State private var unavailable: String?
     @State private var busy = false
@@ -32,19 +38,30 @@ struct UpdateControlsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .task(id: controller.store.activeSession) {
+        .task(id: target) {
+            let selected = target
+            operation?.cancel()
+            let identifier = UUID()
+            operationID = identifier
+            loadedTarget = selected
+            busy = false
+            message = nil
             access = nil
             unavailable = nil
-            guard let session = controller.store.activeSession, session.audience.isPrivate else { return }
+            guard let session = selected.session, session.audience.isPrivate else { return }
             do {
-                access = try await controller.feedClient.updateAccess(session: session, observer: observerID)
+                let result = try await controller.feedClient.updateAccess(session: session, observer: selected.observer)
+                guard !Task.isCancelled, operationID == identifier, loadedTarget == selected,
+                      target == selected, result.record.device?.observer == selected.observer else { return }
+                access = result
             } catch is CancellationError {
             } catch let error as URLError where error.code == .cancelled {
             } catch {
+                guard !Task.isCancelled, operationID == identifier, loadedTarget == selected, target == selected else { return }
                 unavailable = Self.loadFailureMessage(error)
             }
         }
-        .onDisappear { operation?.cancel() }
+        .onDisappear { operationID = UUID(); operation?.cancel(); loadedTarget = nil }
     }
 
     /// What stands in for the controls when the access query did not return a
@@ -60,51 +77,33 @@ struct UpdateControlsView: View {
     }
 
     private func run(_ action: String) {
-        guard (!busy || action == "cancel"), let session = controller.store.activeSession else { return }
+        let selected = target
+        guard loadedTarget == selected, (!busy || action == "cancel"), let session = selected.session else { return }
         operation?.cancel()
         let identifier = UUID()
         operationID = identifier
         busy = true
         message = nil
         operation = Task { @MainActor in
-            defer { if operationID == identifier { busy = false } }
+            let valid: @MainActor @Sendable () -> Bool = {
+                operationID == identifier && loadedTarget == selected && target == selected && !Task.isCancelled
+            }
+            defer { if valid() { busy = false } }
             let client = controller.feedClient
             do {
-                let actions = action == "update" ? ["check", "download", "install"] : [action]
-                for step in actions {
-                    try Task.checkCancellation()
-                    guard controller.store.activeSession == session else { throw CancellationError() }
-                    let current = try await client.updateAccess(session: session, observer: observerID)
-                    if step == "download", let choice = current.choice,
-                       current.record.status?.runningRelease == choice.release { access = current; break }
-                    let request = try await client.updateAccess(session: session, observer: observerID, action: step, choice: current.choice)
-                    access = request
+                try await UpdateAccess.perform(action, observer: selected.observer, current: valid, exchange: { step, pin in
+                    try await client.updateAccess(session: session, observer: selected.observer, action: step,
+                                                  choice: pin, current: valid)
+                }, wait: {
+                    try await Task.sleep(for: .seconds(2))
+                }, publish: { result in
+                    access = result
                     message = String(localized: "update.requested")
-                    if step == "install" || step == "cancel" { continue }
-                    var finished = false
-                    for _ in 0..<600 {
-                        try await Task.sleep(for: .seconds(2))
-                        guard controller.store.activeSession == session else { throw CancellationError() }
-                        let result = try await client.updateAccess(session: session, observer: observerID)
-                        access = result
-                        guard let reported = result.record.status,
-                              let accepted = reported.lastCommand.flatMap(UInt64.init),
-                              let requested = UInt64(request.record.command.commandID), accepted >= requested else { continue }
-                        if reported.state == "failed" || reported.state == "rolled-back" {
-                            throw FeedError.server(code: nil, message: reported.error ?? String(localized: "update.failed_release"))
-                        }
-                        if step == "download" ? reported.stagedRelease == current.choice?.release
-                            : ["idle", "available", "staged", "confirmed"].contains(reported.state ?? "") {
-                            finished = true; break
-                        }
-                    }
-                    guard finished else { throw URLError(.timedOut) }
-                }
-                message = String(localized: "update.watch_status")
+                })
+                if valid() { message = String(localized: "update.watch_status") }
             } catch is CancellationError {
-                message = nil
             } catch {
-                message = error.localizedDescription
+                if valid() { message = error.localizedDescription }
             }
         }
     }

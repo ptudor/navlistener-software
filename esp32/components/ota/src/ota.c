@@ -363,9 +363,12 @@ static esp_err_t status_v1(httpd_req_t *req) {
         uint8_t random[32];esp_fill_random(random,sizeof random);nvf_ota_hex(random,sizeof random,nonce);
         nonce_deadline=esp_timer_get_time()+60000000;
     }
-    nvf_update_status_t s;nvf_update_status(&s);
+    nvf_update_status_t s;const char *result;
+    uint64_t operation=nvf_update_operation_status(&s,&result);
     cJSON *json=cJSON_CreateObject();if(!json)return ESP_ERR_NO_MEM;
     cJSON_AddStringToObject(json,"nonce",nonce);
+    json_u64(json,"operation_id",operation);
+    cJSON_AddStringToObject(json,"operation_result",result);
     cJSON_AddStringToObject(json,"mode",s.mode<=UP_INSTALL?update_modes[s.mode]:"invalid");
     cJSON_AddStringToObject(json,"channel",s.channel<3?update_channels[s.channel]:"invalid");
     cJSON_AddStringToObject(json,"state",s.state<=UP_FAILED?update_states[s.state]:"invalid");
@@ -418,14 +421,17 @@ static esp_err_t mutate_v1(httpd_req_t *req) {
         return error_response(req,"403 Forbidden","invalid or expired authorization");
     if(!atomic_load(&confirmed))return error_response(req,"409 Conflict","running firmware is not confirmed");
     bool accepted;
-    uint64_t discard_id=0;
+    uint64_t discard_id=0,operation=0;
     if(request.set_mirror)accepted=nvf_update_set_mirror(request.mirror);
     else if(request.postpone)accepted=nvf_update_postpone();
     else if(request.mode)accepted=nvf_update_policy(request.mode,request.channel);
     else if(request.discard) {
         discard_id=nvf_update_discard_request(request.release);
         accepted=discard_id!=0;
-    } else accepted=nvf_update_request(request.action,request.release,false);
+    } else {
+        operation=nvf_update_operation(request.action,request.release);
+        accepted=operation!=0;
+    }
     if(!accepted)return error_response(req,"409 Conflict","updater unavailable, request ineligible, or queue full; inspect status");
     if(request.discard) {
         uint32_t records;
@@ -435,7 +441,13 @@ static esp_err_t mutate_v1(httpd_req_t *req) {
         esp_err_t err=httpd_resp_sendstr(req,reply);nvf_update_discard_response(discard_id,err==ESP_OK);return err;
     }
     httpd_resp_set_type(req,"application/json");httpd_resp_set_status(req,"202 Accepted");
-    httpd_resp_set_hdr(req,"Cache-Control","no-store");return httpd_resp_sendstr(req,"{\"accepted\":true}");
+    httpd_resp_set_hdr(req,"Cache-Control","no-store");
+    if(operation) {
+        char reply[80];
+        snprintf(reply,sizeof reply,"{\"accepted\":true,\"operation_id\":\"%llu\"}",(unsigned long long)operation);
+        return httpd_resp_sendstr(req,reply);
+    }
+    return httpd_resp_sendstr(req,"{\"accepted\":true}");
 }
 esp_err_t nvf_ota_start(void)
 {

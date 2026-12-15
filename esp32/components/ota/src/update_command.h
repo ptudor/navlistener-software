@@ -32,6 +32,12 @@ static inline command_write command_save(update_record *live, const nvf_update_c
         return COMMAND_INVALID;
     }
     candidate->command_pending = true;
+    // Acknowledging intent must not republish a previous terminal verdict
+    // as though the freshly accepted command had already completed.
+    if (!command->hint && command->action != UP_CANCEL) {
+        candidate->status.state = command->action == UP_APPLY ? UP_WAITING_SAFE : UP_CHECKING;
+        candidate->status.error = UP_OK;
+    }
     command_write result = COMMAND_WRITTEN;
     if (!store->set(candidate) || !store->commit()) {
         // A reported failure can occur after the write. Require a successful
@@ -55,4 +61,4 @@ static inline void command_release(uint64_t *reservation, uint64_t id)
     if (*reservation == id) *reservation = 0;
 }
 
-typedef struct {unsigned action,mode,channel;struct transaction *tx;uint64_t release,discard_id;bool collector,recovered;nvf_update_command_t command;} job;
+typedef struct {unsigned action,mode,channel;struct transaction *tx;uint64_t release,discard_id,operation;bool collector,recovered;nvf_update_command_t command;} job;

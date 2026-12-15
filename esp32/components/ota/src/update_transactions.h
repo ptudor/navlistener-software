@@ -15,7 +15,7 @@ static struct transaction *allocate_transaction(uint64_t release) {
     }
     return NULL;
 }
-static bool enqueue_locked(job *j) {
+static bool admit_locked(job *j) {
     unsigned action=j->collector?j->command.action:j->action;
     uint64_t target=j->collector?j->command.release:j->release;
     if(action==UP_CANCEL) {
@@ -46,6 +46,25 @@ static bool enqueue_locked(job *j) {
     if(j->tx)j->tx->used=false;
     return false;
 }
+// The latest admitted operation owns this volatile status. A boot starts
+// with a fresh random counter. A later request invalidates an earlier wait.
+static uint64_t operation_counter,latest_operation;
+static const char *operation_result="none";
+static bool enqueue_locked(job *j) {
+    if(!operation_counter)operation_counter=((uint64_t)esp_random()<<32)|esp_random();
+    if(operation_counter==UINT64_MAX)return false;
+    j->operation=operation_counter+1;
+    if(!admit_locked(j))return false;
+    operation_counter=j->operation;
+    latest_operation=j->collector?0:j->operation;
+    operation_result=latest_operation?"pending":"none";
+    return true;
+}
+static void complete_operation(const job *j,bool success) {
+    xSemaphoreTake(view_lock,portMAX_DELAY);
+    if(j->operation && latest_operation==j->operation)operation_result=success?"success":"failed";
+    xSemaphoreGive(view_lock);
+}
 static bool enqueue(job *j) {
     xSemaphoreTake(view_lock,portMAX_DELAY);
     bool ok=enqueue_locked(j);
@@ -54,6 +73,9 @@ static bool enqueue(job *j) {
 }
 static void begin_transaction(job *j) {
     xSemaphoreTake(view_lock,portMAX_DELAY);
+    if(!j->operation && latest_operation && strcmp(operation_result,"pending")) {
+        latest_operation=0;operation_result="none";
+    }
     active=j->tx;
     if(!active && !j->mode && (j->collector?j->command.action:j->action)!=UP_CANCEL)
         active=allocate_transaction(j->collector?j->command.release:j->release);

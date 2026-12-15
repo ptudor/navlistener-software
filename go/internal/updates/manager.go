@@ -564,6 +564,23 @@ func (m *Manager) Dispatch(ctx identity.ObserverContext, owner uint64, send func
 	return nil
 }
 
+// An earlier receipt remains in the audit trail when ownership moves on.
+func commandState(r Record, current, now uint64) string {
+	id := r.Command.ID
+	switch {
+	case id == 0:
+		return "none"
+	case id < current || (r.Status != nil && r.Status.LastCommand > id):
+		return "superseded"
+	case r.Status != nil && r.Status.LastCommand == id:
+		return "accepted"
+	case r.Command.Expires <= now:
+		return "expired"
+	default:
+		return "requested"
+	}
+}
+
 func (m *Manager) Pending(context identity.ObserverContext, owner uint64) []byte {
 	if m == nil {
 		return nil
@@ -572,8 +589,7 @@ func (m *Manager) Pending(context identity.ObserverContext, owner uint64) []byte
 	defer m.mu.Unlock()
 	d := device(context)
 	r, ok := m.records[d.key()]
-	if owner == 0 || m.owners[d.key()] != owner || m.fault != nil || !ok || !m.enabled(d) || r.Command.Expires <= uint64(m.now().Unix()) || r.Command.ID == 0 ||
-		(r.Status != nil && r.Status.LastCommand >= r.Command.ID) {
+	if owner == 0 || m.owners[d.key()] != owner || m.fault != nil || !ok || !m.enabled(d) || commandState(r, r.Command.ID, uint64(m.now().Unix())) != "requested" {
 		return nil
 	}
 	bytes, _ := r.Command.Encode()
@@ -678,7 +694,7 @@ func (m *Manager) request(actor string, d Device, id string, command wire.Update
 		m.mu.Unlock()
 		return Record{}, errors.New("wait for authenticated updater telemetry from this enrolled device")
 	}
-	if r.Command.ID != 0 && r.Status.LastCommand < r.Command.ID && r.Command.Expires > uint64(m.now().Unix()) && command.Action != 4 {
+	if commandState(r, r.Command.ID, uint64(m.now().Unix())) == "requested" && command.Action != 4 {
 		m.mu.Unlock()
 		return Record{}, errors.New("a request is still pending; inspect it or cancel")
 	}

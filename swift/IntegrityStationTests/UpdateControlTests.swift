@@ -45,6 +45,70 @@ private let rejectionCases: [(Int, String)] = [
 /// update grant is its own error, never a read-authorization loss.
 @Suite(.serialized)
 struct UpdateControlTests {
+    @Test func pollingRejectsSupersession() throws {
+        for state in ["expired", "superseded", "requested", "accepted"] {
+            let access = UpdateAccess(requestStatus: state, record: .init(command: .init(commandID: "40"), status: nil), choice: nil)
+            #expect(throws: FeedError.self) { try access.requireCurrent("39") }
+            if state == "expired" || state == "superseded" {
+                #expect(throws: FeedError.self) { try access.requireCurrent("40") }
+            } else {
+                try access.requireCurrent("40")
+            }
+        }
+    }
+
+    @MainActor @Test func operationTracksExactCommandAndCatalog() async throws {
+        for scenario in ["normal", "cancel", "newer", "higherFloor", "catalog", "switch", "missingStage", "wrongDevice", "failed"] {
+            var valid = true
+            var posts: [String] = []
+            var reads = 0
+            var published = 0
+            var id = 0
+            var finished = false
+            do {
+                try await UpdateAccess.perform("update", observer: "rx", current: { valid }, exchange: { step, choice in
+                    if let step {
+                        posts.append(step)
+                        id += 1
+                        if step != "check" {
+                            #expect(choice?.release == "31" && choice?.generation == "7")
+                        }
+                    } else { reads += 1 }
+                    if scenario == "switch" && reads == 1 { valid = false }
+                    let moved = scenario == "catalog" && reads == 3
+                    let cancelled = scenario == "cancel" && reads == 3
+                    let later = scenario == "newer" && reads == 5
+                    let floor = scenario == "higherFloor" && reads == 2 ? id + 1 : id
+                    let observer = scenario == "wrongDevice" ? "other" : "rx"
+                    let state = scenario == "failed" && reads == 2 ? "failed" :
+                        (id == 3 ? "waiting-safe" : id == 2 ? "staged" : "available")
+                    let staged = scenario == "missingStage" && reads == 5 ? "0" : "31"
+                    let reply: [String: Any] = [
+                        "request_status": cancelled ? "superseded" : step == nil ? "accepted" : "requested",
+                        "choice": ["generation": moved ? "8" : "7", "release": "31", "advisory": ""],
+                        "record": ["device": ["observer_id": observer],
+                                   "command": ["command_id": String(later ? id + 1 : id)],
+                                   "status": ["state": state, "last_command": String(floor), "running_release": "30",
+                                              "available_release": "31", "staged_release": staged]]
+                    ]
+                    return try JSONDecoder().decode(UpdateAccess.self, from: JSONSerialization.data(withJSONObject: reply))
+                }, wait: {}, publish: { _ in published += 1 })
+                finished = true
+            } catch {
+                if scenario == "normal" { throw error }
+            }
+            #expect(finished == (scenario == "normal"))
+            switch scenario {
+            case "normal": #expect(posts == ["check", "download", "install"])
+            case "switch", "wrongDevice":
+                #expect(posts.isEmpty)
+                #expect(published == 0)
+            case "newer", "missingStage": #expect(posts == ["check", "download"])
+            default: #expect(posts == ["check"])
+            }
+        }
+    }
+
     private func client() -> FeedClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [UpdateStubProtocol.self]

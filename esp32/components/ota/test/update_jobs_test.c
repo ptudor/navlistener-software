@@ -6,7 +6,7 @@
 static update_record record, flash, buffer;
 static nvf_update_status_t view;
 static unsigned applications, queue_depth;
-static bool storage_ready, busy, buffered;
+static bool storage_ready, busy, buffered,storage_fault_published;
 static atomic_bool confirmed;
 
 static uint64_t now, reserved_command;
@@ -27,17 +27,50 @@ static bool read_record(update_record *r){*r=flash;return true;}
 static const command_store command_storage={set_record,commit_record,read_record};
 static uint64_t clock_now(void){return now;}
 static uint64_t command_time(void){return now;}
-static void publish(void){view=record.status;assert(view.last_command<=flash.status.last_command);}
+static void publish(void){view=record.status;storage_fault_published|=view.error==UP_STORAGE;assert(view.last_command<=flash.status.last_command);}
 static bool persist(void){flash=record;publish();return true;}
 static bool nvf_update_claim(void){return !busy;}
 static void nvf_update_release(void){}
 static void nvf_update_discard_response(uint64_t id,bool sent){(void)id;(void)sent;}
 static unsigned esp_random(void){return 1;}
-static bool check(void){applications++;return true;}
-static bool stage(uint64_t release){(void)release;return check();}
-static bool install(uint64_t release,uint64_t discard,bool automatic){
-    (void)release;(void)discard;(void)automatic;return check();
+static uint64_t verified_until,safety_retry_until;
+static unsigned refresh_error,refreshes,downloads,selections;
+static uint64_t refreshed_generation,refreshed_release;
+static bool durable=true;
+static bool check(void) {
+    applications++;refreshes++;safety_retry_until=0;verified_until=now+120;
+    if(refresh_error){record.status.error=refresh_error;return false;}
+    nvf_update_release_t *r=&record.status.available;
+    if(refreshed_generation)r->generation=refreshed_generation;
+    if(refreshed_release)r->sequence=refreshed_release;
+    if(r->sequence==record.status.staged.sequence)record.status.staged=*r;
+    record.status.last_check=now;record.status.next_check=now+604800;
+    record.status.error=UP_OK;
+    return true;
 }
+static bool transfer(nvf_update_release_t *release,unsigned attempt) {
+    (void)attempt;downloads++;record.status.staged=*release;return persist();
+}
+static bool connected(void){return durable;}
+static void resume(void){}
+static struct {bool (*durable_link)(void);void (*resume)(void);} hooks={connected,resume};
+static nvf_update_notice_t notice;
+static bool save_notice(nvf_update_notice_t n){notice=n;return true;}
+static bool discard_live(uint64_t id){return id!=0;}
+static void forget_staged(void){record.status.staged.sequence=0;}
+typedef struct {uint32_t address;} esp_partition_t;
+static esp_partition_t test_slot;
+#define esp_ota_get_next_update_partition(x) (&test_slot)
+#define verify_stored_release(slot,image) UP_OK
+#define nvf_update_pause_for_reboot(h,d,c,q) (!is_cancelled())
+#define nvf_update_confirm_discard(h,id,depth,f,c) true
+#define spool_stats(a,b,c) ((void)0)
+#define ESP_OK 0
+#define ESP_ERR_OTA_VALIDATE_FAILED 1
+#define ESP_LOGW(...) ((void)0)
+typedef int esp_err_t;
+static int esp_ota_set_boot_partition(const esp_partition_t *p){assert(p==&test_slot);selections++;return 0;}
+static void esp_restart(void){}
 static void failure(unsigned error,bool retry){(void)retry;record.status.error=error;persist();}
 #define xSemaphoreTake(a,b) ((void)0)
 #define xSemaphoreGive(a) ((void)0)
@@ -52,14 +85,19 @@ static bool send_job(job *j){
 }
 #define xQueueSend(q,j,t) send_job(j)
 #include "../src/update_transactions.h"
+#include "../src/update_install.h"
 #include "../src/update_jobs.h"
 
 static void restart(void) {
+    retry_command=retry_after=0;
+    verified_until=safety_retry_until=0;
     record=flash;storage_ready=true;confirmed=true;busy=buffered=false;
     reserved_command=0;fault=NORMAL;publish();
 }
 static void reset(void) {
     flash=(update_record){.status.mode=UP_INSTALL};
+    refreshed_generation=refreshed_release=0;refresh_error=refreshes=downloads=selections=0;
+    storage_fault_published=false;durable=true;notice=(nvf_update_notice_t){0};
     applications=queue_depth=0;now=1800000000;restart();
 }
 static job request(void) {
@@ -76,7 +114,7 @@ static void storage_faults(void) {
         reset();
         job j=request();
         fault=failure_case;do_job(&j);
-        assert(view.mode==UP_MANUAL && view.error==UP_STORAGE && !reserved_command);
+        assert(view.mode==UP_MANUAL && storage_fault_published && !reserved_command);
         if(failure_case==COMMITTED_WITH_ERROR) {
             assert_floor(11);assert(applications==1);
         } else {
@@ -127,6 +165,7 @@ static void cancellation(void) {
         reset();
         record.status.available.generation=7;
         record.status.available.sequence=record.status.staged.sequence=42;persist();
+        refreshed_release=43;
         job policy={.mode=UP_MANUAL},other={.action=UP_STAGE,.release=43,.collector=remote,
             .command={.action=UP_STAGE,.release=43,.generation=7,.id=11,.expires=now+60}};
         job matching={.action=UP_STAGE,.release=42};
@@ -150,7 +189,100 @@ static void cancellation(void) {
     assert(bind_release(42,true) && !enqueue(&cancel) && !is_cancelled());
     end_transaction();
 }
+static void generation_pins(void) {
+    for(unsigned action=UP_STAGE;action<=UP_APPLY;action++)for(int reboot=0;reboot<=1;reboot++) {
+        reset();
+        record.status.available=(nvf_update_release_t){.sequence=31,.generation=7,.hash={42}};
+        if(action==UP_APPLY)record.status.staged=record.status.available;
+        notice.release=31;persist();
+        job j=request();j.command.action=action;j.command.release=31;j.command.generation=7;
+        refreshed_generation=8;
+        if(reboot){
+            assert(command_save(&record,&j.command,now,&command_storage)==COMMAND_WRITTEN);
+            restart();resume_pending();
+        } else do_job(&j);
+        assert(!downloads && !selections && flash.status.error==UP_SUPERSEDED && flash.status.last_command==11);
+        j.command.id++;j.command.generation=8;
+        do_job(&j);
+        assert(downloads==(action==UP_STAGE) && selections==(action==UP_APPLY));
+    }
+}
+static void staged(void) {
+    reset();
+    record.status.staged=record.status.available=(nvf_update_release_t){.sequence=31,.generation=7,.hash={42}};
+    record.status.last_check=now-3601;record.status.next_check=now+604800;
+    notice=(nvf_update_notice_t){31,now-1};persist();
+}
+static bool unattended(void) {
+    job j={.action=UP_APPLY,.release=31};begin_transaction(&j);
+    bool ok=install(31,0,true,NULL);end_transaction();return ok;
+}
+static void freshness(void) {
+    unsigned errors[]={UP_INELIGIBLE,UP_META_EXPIRED,UP_ROLLOUT,UP_NETWORK};
+    for(unsigned i=0;i<4;i++) {
+        staged();refresh_error=errors[i];
+        assert(!unattended() && refreshes==1 && !selections);
+        job j=request();j.command.action=UP_APPLY;j.command.release=31;j.command.generation=7;
+        do_job(&j);assert(refreshes==2 && !selections);
+    }
+    for(int change=0;change<6;change++) {
+        staged();durable=false;assert(!unattended() && !selections);durable=true;
+        now++;
+        if(change==1)now+=120;
+        if(change==2)restart();
+        if(change==3)record.status.channel++;
+        if(change==4)record.status.staged.hash[0]++;
+        if(change==5)record.status.staged.generation++;
+        assert(unattended() && selections==1 && refreshes==(change?2:1));
+    }
+    staged();assert(unattended() && refreshes==1 && selections==1);
+}
+static void remote_wait(void) {
+    for(unsigned mode=UP_MANUAL;mode<=UP_INSTALL;mode++)for(int scenario=0;scenario<4;scenario++) {
+        reset();
+        record.status.mode=mode;record.status.channel=2;
+        refreshed_release=31;refreshed_generation=7;
+        job j=request();do_job(&j);
+        j.command.id++;j.command.action=UP_STAGE;j.command.generation=7;j.command.release=31;
+        do_job(&j);assert(downloads==1);
+        notice=(nvf_update_notice_t){31,now+(scenario==1?86400:300)};
+        j.command.id++;j.command.action=UP_APPLY;
+        do_job(&j);assert(!selections && flash.status.last_command==13);
+        if(scenario==1) {
+            assert(!flash.command_pending && flash.status.error==UP_COMMAND_DEADLINE);
+            continue;
+        }
+        assert(flash.command_pending && view.state==UP_WAITING_SAFE);
+        restart();now+=299;resume_pending();assert(!selections && flash.command_pending);
+        if(scenario==2)durable=false;
+        now+=scenario==3?3600:1;resume_pending();
+        if(scenario==2) {
+            assert(!selections && flash.status.error==UP_DURABILITY && flash.command_pending);
+            durable=true;now+=300;resume_pending();
+        }
+        assert(!flash.command_pending && selections==(scenario==3?0:1));
+        if(scenario==3)assert(flash.status.error==UP_COMMAND_EXPIRED);
+        restart();resume_pending();assert(selections<=1);
+    }
+}
+static void operation_ids(void) {
+    reset();
+    job first={.action=UP_CHECK},second={.action=UP_CHECK};
+    assert(enqueue(&first) && enqueue(&second) && first.operation!=second.operation);
+    do_job(&queue[0]);
+    assert(latest_operation==second.operation && !strcmp(operation_result,"pending"));
+    do_job(&queue[1]);
+    assert(!strcmp(operation_result,"success"));
+    job stage_job={.action=UP_STAGE,.release=42};
+    record.status.staged.sequence=42;refresh_error=UP_NETWORK;
+    assert(enqueue(&stage_job));do_job(&queue[2]);
+    assert(latest_operation==stage_job.operation && !strcmp(operation_result,"failed"));
+}
 int main(void) {
+    operation_ids();
+    remote_wait();
+    freshness();
+    generation_pins();
     cancellation();
     pending_cancel();
     storage_faults();

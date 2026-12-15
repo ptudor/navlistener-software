@@ -39,6 +39,10 @@ func UpdateErrorName(domain, reason uint16) string {
 		return "SAFETY_ACK_TIMEOUT"
 	case 393219:
 		return "SAFETY_COMMAND_EXPIRED"
+	case 393220:
+		return "SAFETY_COMMAND_SUPERSEDED"
+	case 393221:
+		return "SAFETY_COMMAND_DEADLINE"
 	case 458753:
 		return "TRIAL_ROLLED_BACK"
 	default:

@@ -12,6 +12,41 @@ import ota
 
 
 class OtaClientTest(unittest.TestCase):
+    def test_update_waits_for_its_own_successful_operations(self):
+        for scenario in ("ahead", "behind", "same", "old", "other", "failed", "current", "mismatch"):
+            with self.subTest(scenario=scenario):
+                actions = []
+                def submit(device, key, command, value, **kwargs):
+                    actions.append((command, value))
+                    if scenario == "old":
+                        return {"accepted": True}
+                    return {"accepted": True, "operation_id": str(len(actions))}
+                def status(device):
+                    download = len(actions) == 2
+                    failed = scenario == "failed" and download
+                    return dict(operation_id="99" if scenario == "other" and download else str(len(actions)),
+                                operation_result="failed" if failed else "success",
+                                error="NETWORK_UNAVAILABLE" if failed else "OK", busy=False,
+                                last_check={"ahead": "1900000000", "behind": "1700000000"}.get(scenario, "1800000000"),
+                                running_release="31" if scenario == "current" else "30",
+                                available_release="31", staged_release="32" if scenario == "mismatch" else "31",
+                                state="staged" if download else "available")
+                with patch.object(ota, "api_mutation", side_effect=submit), patch.object(ota, "api_status", side_effect=status), \
+                     patch.object(ota, "read_key", return_value=bytes(32)), patch.object(ota.time, "sleep") as sleep, \
+                     patch.object(ota.time, "time", side_effect=AssertionError("workstation UTC used")), redirect_stdout(io.StringIO()):
+                    args = ["--device", "d", "update", "--key-file", "key"]
+                    if scenario in ("old", "other", "failed", "mismatch"):
+                        with self.assertRaises(ValueError):
+                            ota.main(args)
+                        self.assertNotIn("install", [a[0] for a in actions])
+                    else:
+                        ota.main(args)
+                        if scenario == "current":
+                            self.assertEqual(actions, [("check", {})])
+                        else:
+                            self.assertEqual(actions[-1], ("install", {"release_sequence": "31", "discard_backlog": False}))
+                    self.assertLessEqual(sleep.call_count, 2)
+
     def test_network_journal_decodes_signed_errors_and_unavailable_signal(self):
         wire=bytes.fromhex((Path(__file__).resolve().parents[2]/"testdata/network_health_v1.hex").read_text())
         summary=wire[:12]+wire[36:104]+wire[104:108]+wire[28:32]+wire[116:136]+wire[18:20]+b"\0\0"

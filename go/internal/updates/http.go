@@ -109,12 +109,12 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// current is the command the record holds now. A replayed request_id is
 	// answered with its own, possibly older, command; comparing the two is what
 	// tells a truthful "superseded" from a current command's "requested".
-	var current uint64
+	var current wire.UpdateCommand
 	if r.Method == http.MethodGet {
 		m.mu.Lock()
 		record = m.records[d.key()]
 		m.mu.Unlock()
-		current = record.Command.ID
+		current = record.Command
 	} else {
 		if len(values) != 5 || len(values["request_id"]) != 32 || strings.Trim(values["request_id"], "0123456789abcdef") != "" {
 			http.Error(w, "request_id must be 32 lowercase hex characters and all five fields are required", 400)
@@ -135,31 +135,23 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.mu.Lock()
-		current = m.records[d.key()].Command.ID
+		current = m.records[d.key()].Command
 		m.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}
-	// The device reports the highest command id it accepted, so only an exact
-	// match says this command was accepted. An older command is superseded by
-	// the one the record holds now, whether or not the device ever ran it.
-	state := "requested"
-	switch {
-	case record.Command.ID == 0:
-		state = "none"
-	case record.Status != nil && record.Status.LastCommand == record.Command.ID:
-		state = "accepted"
-	case record.Command.ID < current:
-		state = "superseded"
-	case record.Command.Expires <= uint64(m.now().Unix()):
-		state = "expired"
+	state := commandState(record, current.ID, uint64(m.now().Unix()))
+	var replacement *wire.UpdateCommand
+	if current.ID > record.Command.ID {
+		replacement = &current
 	}
 	var choice *Choice
 	if record.Status != nil {
 		choice, _ = m.choice(record.Status.Profile, record.Status.Channel)
 	}
 	_ = json.NewEncoder(w).Encode(struct {
-		RequestStatus string  `json:"request_status"`
-		Record        Record  `json:"record"`
-		Choice        *Choice `json:"choice,omitempty"`
-	}{state, record, choice})
+		RequestStatus string              `json:"request_status"`
+		Record        Record              `json:"record"`
+		Choice        *Choice             `json:"choice,omitempty"`
+		Current       *wire.UpdateCommand `json:"current_command,omitempty"`
+	}{state, record, choice, replacement})
 }

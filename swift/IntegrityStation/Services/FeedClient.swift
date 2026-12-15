@@ -171,7 +171,8 @@ struct FeedClient: Sendable, Equatable {
     }
 
     func updateAccess(session: ReadSession, observer: String, action: String? = nil,
-                      choice: UpdateAccess.Choice? = nil, requestID: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()) async throws -> UpdateAccess {
+                      choice: UpdateAccess.Choice? = nil, requestID: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                      current: (@MainActor @Sendable () -> Bool)? = nil) async throws -> UpdateAccess {
         guard session.audience.isPrivate, session.token != nil else { throw FeedError.updateDenied(nil) }
         let endpoint = try CollectorEndpoint.url(baseURL: session.baseURL, path: "gnss/api/v2/updates")
         var request = URLRequest(url: endpoint)
@@ -195,6 +196,8 @@ struct FeedClient: Sendable, Equatable {
             request.url = components?.url
         }
         func once(_ request: URLRequest) async throws -> UpdateAccess {
+            if let current, !(await current()) { throw CancellationError() }
+            try Task.checkCancellation()
             let (bytes, response) = try await self.session.bytes(for: request, delegate: CredentialRedirectGuard(request: request))
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse else { throw FeedError.invalidResponse }

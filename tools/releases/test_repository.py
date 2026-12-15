@@ -77,6 +77,17 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
+    def test_same_release_new_signed_generation(self):
+        self.repo.set_channel("lab", 31, "releases/31.json", generation=7)
+        self.repo.online()
+        self.repo.publish_local()
+        first = shutil.copytree(self.directory, self.directory.parent / "first")
+        self.repo.set_channel("lab", 31, "releases/31.json", generation=8)
+        self.repo.online()
+        output = self.client(first=first, second=(self.directory, 0))
+        self.assertIn("generation=7", output)
+        self.assertIn("generation=8", output)
+
     def test_reference_and_device_accept_same_repository(self):
         self.assertIn("sequence=31", self.client())
         client = self.directory.parent / "reference-client"

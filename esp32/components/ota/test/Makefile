@@ -20,7 +20,7 @@ tuf-client: build/update_tuf_test
 build/update_drain_test: update_drain_test.c ../src/update_drain.c ../src/update_discard.h ../include/update_runtime.h $(wildcard stubs/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Istubs -I../include update_drain_test.c ../src/update_drain.c -o $@
-build/update_jobs_test: update_jobs_test.c ../src/update_jobs.h ../src/update_transactions.h ../src/update_command.h ../src/update_state.c $(wildcard ../include/update_*.h)
+build/update_jobs_test: update_jobs_test.c ../src/update_jobs.h ../src/update_install.h ../src/update_transactions.h ../src/update_command.h ../src/update_state.c $(wildcard ../include/update_*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I../include update_jobs_test.c ../src/update_state.c -o $@
 build/update_state_test: update_state_test.c ../src/update_state.c ../src/update_api.c ../src/update_json.c ../src/ota_policy.c $(wildcard ../include/update_*.h)

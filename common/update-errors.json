@@ -108,6 +108,18 @@
     "name": "SAFETY_COMMAND_EXPIRED"
   },
   {
+    "symbol": "UP_SUPERSEDED",
+    "domain": 6,
+    "reason": 4,
+    "name": "SAFETY_COMMAND_SUPERSEDED"
+  },
+  {
+    "symbol": "UP_COMMAND_DEADLINE",
+    "domain": 6,
+    "reason": 5,
+    "name": "SAFETY_COMMAND_DEADLINE"
+  },
+  {
     "symbol": "UP_TRIAL_FAILED",
     "domain": 7,
     "reason": 1,

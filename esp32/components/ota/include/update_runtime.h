@@ -27,6 +27,8 @@ void nvf_update_time_reference(uint64_t utc,int64_t uptime_ms);
 bool nvf_update_boot_ready(void);
 void nvf_update_confirmed(void);
 void nvf_update_status(nvf_update_status_t *);
+uint64_t nvf_update_operation(unsigned action,uint64_t release);
+uint64_t nvf_update_operation_status(nvf_update_status_t *status,const char **result);
 bool nvf_update_request(unsigned action,uint64_t release,bool discard);
 bool nvf_update_policy(unsigned mode,unsigned channel);
 esp_err_t nvf_update_get_mirror(char *host,size_t capacity);

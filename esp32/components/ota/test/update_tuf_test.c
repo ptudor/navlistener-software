@@ -38,7 +38,7 @@ int main(int argc,char **argv) {
     }
     assert(argc>=3);directory=argv[1];char *bytes=NULL;size_t length=0;
     assert(fetch(NULL,"metadata/1.root.json",8192,&bytes,&length)==UP_OK);
-    nvf_tuf_trust_t trust;nvf_tuf_io_t io={.fetch=fetch,.sha256=sha,.public_key=public_key,.verify=verify,.save=save};
+    uint64_t expires=0;nvf_tuf_trust_t trust;nvf_tuf_io_t io={.valid_until=&expires,.fetch=fetch,.sha256=sha,.public_key=public_key,.verify=verify,.save=save};
     unsigned profile=UP_PROFILE_TEST;
     uint16_t hardware_revision = 1;
     // --family= sets the device's board family; empty is a device whose manifest names none.
@@ -85,7 +85,9 @@ int main(int argc,char **argv) {
     nvf_update_release_t result;
     nvf_tuf_trust_t initial=trust;
     err=nvf_tuf_refresh(&trust,2,&device,&result,&io);
+    assert(err ? expires==0 : expires>now && expires<UINT64_MAX);
     printf("refresh=%d sequence=%llu saves=%u\n",err,(unsigned long long)result.sequence,saves);
+    if(err==UP_OK)printf("generation=%llu\n",(unsigned long long)result.generation);
     if(err==UP_OK && !family_given){
         // A release for one board is never eligible on another. These extra refreshes
         // must not disturb the persisted state the second-refresh case reads.
@@ -102,6 +104,7 @@ int main(int argc,char **argv) {
         device.now_trusted=second_trusted;
         err=nvf_tuf_refresh(&trust,2,&device,&result,&io);
         printf("second=%d trusted_time=%llu\n",err,(unsigned long long)persisted.trusted_time);
+        if(err==UP_OK)printf("generation=%llu\n",(unsigned long long)result.generation);
         if(err!=atoi(argv[4]))return 1;
         if(!third_given)return 0;
         trust=persisted;device.now=1800000000;device.now_trusted=false;
