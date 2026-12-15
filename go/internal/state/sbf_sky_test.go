@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/binary"
 	"testing"
 	"time"
 
@@ -72,5 +73,47 @@ func TestSBFSkyTracksOnlyMeasuredSatellites(t *testing.T) {
 		if read(now) != nil {
 			t.Fatal("unusable measurement reported")
 		}
+	}
+}
+
+func TestSBFTrackingSnapshotAndMeasuredClock(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	for _, tt := range []struct {
+		name            string
+		change          func(*ingest.RawFrame)
+		empty, measured bool
+	}{
+		{"zero groups", func(f *ingest.RawFrame) { f.Bytes = make([]byte, 12) }, true, false},
+		{"no code", func(f *ingest.RawFrame) { f.Bytes[16] = 0 }, true, false},
+		{"unknown SV", func(f *ingest.RawFrame) { f.Bytes[14] = 110 }, true, false},
+		{"truncated secondary", func(f *ingest.RawFrame) { f.Bytes[31] = 1 }, false, false},
+		{"revision", func(f *ingest.RawFrame) { f.SBFHeader[5] = 64 }, false, false},
+		{"week", func(f *ingest.RawFrame) { f.Bytes[4], f.Bytes[5] = 255, 255 }, false, false},
+		{"tow", func(f *ingest.RawFrame) { binary.LittleEndian.PutUint32(f.Bytes, 604800000) }, false, false},
+		{"scrambled", func(f *ingest.RawFrame) { f.Bytes[9] = 128 }, false, false},
+		{"range without strength", func(f *ingest.RawFrame) { f.Bytes[27] = 255 }, true, true},
+		{"valid", func(f *ingest.RawFrame) { f.SBFHeader[5] = 32 }, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := New(1)
+			f := ingest.RawFrame{Recv: now, Source: "roof", MsgType: ingest.SBFMeasEpochBlock, SBFHeader: make([]byte, 8), Bytes: make([]byte, 32)}
+			f.Bytes[6], f.Bytes[7], f.Bytes[8], f.Bytes[14], f.Bytes[16], f.Bytes[27] = 1, 20, 12, 5, 1, 100
+			s.Apply(&f)
+			f.Recv = now.Add(time.Second)
+			tt.change(&f)
+			s.Apply(&f)
+			out := map[string]FeedSV{"G05@0": {}}
+			s.mergeStationReception(out, f.Recv)
+			if (out["G05@0"].Perrecv["roof"] == nil) != tt.empty {
+				t.Fatal("wrong tracking")
+			}
+			want := now
+			if tt.measured {
+				want = f.Recv
+			}
+			if got := s.sbfLastMeasured["roof"]; !got.Equal(want) || f.HasSBFCodeMeasurement() != tt.measured {
+				t.Fatalf("measured at %v, want %v", got, want)
+			}
+		})
 	}
 }

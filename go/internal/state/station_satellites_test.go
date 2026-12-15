@@ -105,3 +105,24 @@ func TestStationSatellitesResetAfterScan(t *testing.T) {
 		t.Fatalf("stale sky %v", got)
 	}
 }
+
+func TestStationSatellitesExactDay(t *testing.T) {
+	start := time.Date(2026, 10, 5, 12, 14, 59, 0, time.UTC)
+	s := New(1)
+	s.sampleStationSatellites(start, func(time.Time) map[string]int { return map[string]int{"a": 15} })
+	for elapsed := stationSkySampleEvery; elapsed <= stationSkyWindow; elapsed += stationSkySampleEvery {
+		now := start.Add(elapsed)
+		s.sampleStationSatellites(now, func(time.Time) map[string]int { return map[string]int{"a": 3} })
+		if elapsed == 23*time.Hour+46*time.Minute || elapsed == stationSkyWindow || elapsed == stationSkySampleEvery {
+			if got := s.StationSatellites(now)["a"]; got.Peak != 15 || got.PeakWindowS != int64(elapsed/time.Second) {
+				t.Fatalf("%v: %+v", elapsed, got)
+			}
+		}
+	}
+	if got := s.StationSatellites(start.Add(stationSkyWindow + time.Nanosecond))["a"]; got.Peak != 3 || got.PeakWindowS != 86400 {
+		t.Fatal(got)
+	}
+	if n := len(s.sky["a"].maxima); n != 2 {
+		t.Fatalf("retained %d candidates", n)
+	}
+}

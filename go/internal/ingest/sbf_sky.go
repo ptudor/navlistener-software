@@ -21,28 +21,48 @@ type SBFDirection struct {
 // SBFSky holds one validated block. Only a measured pseudorange proves tracking.
 // SatVisibility alone also lists predicted satellites with no received signal.
 type SBFSky struct {
-	Epoch     time.Duration
+	Epoch    time.Duration
+	Measured bool // a known primary pseudorange, independent of display strength
+	// A non-nil empty map is a complete snapshot with no displayable tracking.
 	Strength  map[SkySatellite]int
 	Direction map[SkySatellite]SBFDirection
 }
 
+type skyStatus uint8
+
+const (
+	skyMalformed skyStatus = iota
+	skyUnsupported
+	skyInvalidEpoch
+	skyScrambled
+	skyValid
+)
+
 func (f *RawFrame) SBFSky() (SBFSky, bool) {
+	sky, status := f.parseSky()
+	return sky, status == skyValid
+}
+
+func (f *RawFrame) parseSky() (SBFSky, skyStatus) {
 	rev, ok := f.SBFRevision()
 	b := f.Bytes
-	if !ok || len(b) < 8 {
-		return SBFSky{}, false
+	if !ok || (f.MsgType == SBFSatVisibilityBlock && rev != 0) || (f.MsgType == SBFMeasEpochBlock && rev > 1) {
+		return SBFSky{}, skyUnsupported
+	}
+	if len(b) < 8 {
+		return SBFSky{}, skyMalformed
 	}
 	le := binary.LittleEndian
 	week, tow := le.Uint16(b[4:]), le.Uint32(b)
 	if week == 65535 || tow >= 604800000 {
-		return SBFSky{}, false
+		return SBFSky{}, skyInvalidEpoch
 	}
 	sky := SBFSky{Epoch: time.Duration(week)*7*24*time.Hour + time.Duration(tow)*time.Millisecond}
 	switch f.MsgType {
 	case SBFSatVisibilityBlock:
 		n, size := int(b[6]), int(b[7])
-		if rev != 0 || (n > 0 && size < 8) || 8+n*size > len(b) || len(b)-8-n*size >= 4 {
-			return SBFSky{}, false
+		if (n > 0 && size < 8) || 8+n*size > len(b) || len(b)-8-n*size >= 4 {
+			return SBFSky{}, skyMalformed
 		}
 		sky.Direction = make(map[SkySatellite]SBFDirection, n)
 		for i := range n {
@@ -54,17 +74,28 @@ func (f *RawFrame) SBFSky() (SBFSky, bool) {
 			}
 		}
 	case SBFMeasEpochBlock:
-		// HasSBFCodeMeasurement validates the entire variable-length group layout.
-		if rev > 1 || len(b) < 12 || b[9]&128 != 0 || (b[6] != 0 && !f.HasSBFCodeMeasurement()) || (b[6] == 0 && len(b) != 12) {
-			return SBFSky{}, false
+		if len(b) < 12 || (b[6] != 0 && b[7] < 20) || (b[6] == 0 && len(b) != 12) {
+			return SBFSky{}, skyMalformed
 		}
+		if b[9]&128 != 0 {
+			return SBFSky{}, skyScrambled
+		}
+		primary, secondary := int(b[7]), int(b[8])
 		sky.Strength = make(map[SkySatellite]int, int(b[6]))
 		pos := 12
 		for range int(b[6]) {
-			p := b[pos:]
-			pos += int(b[7])
+			if pos+primary > len(b) {
+				return SBFSky{}, skyMalformed
+			}
+			p := b[pos : pos+primary]
+			pos += primary
+			n := int(p[19])
+			if n > 0 && (secondary < 12 || pos+n*secondary > len(b)) {
+				return SBFSky{}, skyMalformed
+			}
 			g, sv, known := sbfSatellite(p[2])
 			code := p[3]&15 != 0 || le.Uint32(p[4:]) != 0
+			sky.Measured = sky.Measured || (known && code)
 			key := SkySatellite{g, sv}
 			// Match the receiver display: strongest usable signal on the main
 			// antenna, rounded to dB-Hz. GPS P(Y) has no 10 dB offset.
@@ -81,16 +112,19 @@ func (f *RawFrame) SBFSky() (SBFSky, bool) {
 				}
 			}
 			add(p[1], p[15])
-			for range int(p[19]) {
+			for range n {
 				q := b[pos:]
-				pos += int(b[8])
+				pos += secondary
 				if q[3]&7 != 4 || le.Uint16(q[6:]) != 0 {
 					add(q[0], q[2])
 				}
 			}
 		}
+		if len(b)-pos >= 4 { // only word padding may follow the last group
+			return SBFSky{}, skyMalformed
+		}
 	default:
-		return SBFSky{}, false
+		return SBFSky{}, skyUnsupported
 	}
-	return sky, true
+	return sky, skyValid
 }

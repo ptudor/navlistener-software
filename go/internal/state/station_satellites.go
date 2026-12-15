@@ -19,21 +19,23 @@ type StationSatellites struct {
 }
 
 const (
-	// A day of quarter-hour slots, each holding the largest sample that fell in it.
-	stationSkySlot  = 15 * time.Minute
-	stationSkySlots = 96
+	stationSkyWindow = 24 * time.Hour
 	// Counting walks every shard, so the state loop's one-second tick is thinned.
 	stationSkySampleEvery = 15 * time.Second
 	// Station identifiers are authenticated, and still bounded like board records.
 	maxStationSkies = 10000
 )
 
+type skyMaximum struct {
+	at    time.Time
+	count int
+}
+
 type stationSky struct {
-	since time.Time // first sample; bounds the window Peak can claim
-	slots [stationSkySlots]struct {
-		number int64 // which quarter hour since the epoch this slot holds
-		peak   int
-	}
+	since time.Time
+	// Increasing times, strictly decreasing counts. At the sampling cadence
+	// the closed 24-hour window holds at most 5,761 samples.
+	maxima []skyMaximum
 }
 
 // stationSatelliteCounts counts, for every source, the distinct satellites it has
@@ -94,10 +96,9 @@ func (s *Store) sampleStationSatellites(now time.Time, scan func(time.Time) map[
 		return
 	}
 	counts := scan(now)
-	number := now.Unix() / int64(stationSkySlot/time.Second)
 	s.skyMu.Lock()
 	defer s.skyMu.Unlock()
-	if generation != s.Generation() {
+	if generation != s.Generation() || !s.skySampled.Equal(now) {
 		return
 	}
 	for source, count := range counts {
@@ -109,46 +110,47 @@ func (s *Store) sampleStationSatellites(now time.Time, scan func(time.Time) map[
 			sky = &stationSky{since: now}
 			s.sky[source] = sky
 		}
-		slot := &sky.slots[number%stationSkySlots]
-		if slot.number != number {
-			slot.number, slot.peak = number, 0
+		for len(sky.maxima) > 0 {
+			last := sky.maxima[len(sky.maxima)-1]
+			if last.at.Before(now) && last.count > count {
+				break
+			}
+			sky.maxima = sky.maxima[:len(sky.maxima)-1]
 		}
-		if count > slot.peak {
-			slot.peak = count
-		}
+		sky.maxima = append(sky.maxima, skyMaximum{now, count})
 	}
 	for source, sky := range s.sky {
-		if counts[source] == 0 && sky.peak(number) == 0 {
+		for len(sky.maxima) > 0 && now.Sub(sky.maxima[0].at) > stationSkyWindow {
+			sky.maxima = sky.maxima[1:]
+		}
+		if len(sky.maxima) == 0 {
 			delete(s.sky, source)
 		}
 	}
 }
 
-// peak is the largest sample in the day ending at slot number.
-func (sky *stationSky) peak(number int64) int {
-	most := 0
-	for i := range sky.slots {
-		slot := &sky.slots[i]
-		if age := number - slot.number; age >= 0 && age < stationSkySlots && slot.peak > most {
-			most = slot.peak
+// Include the exact cutoff. A render can fall between sampling ticks.
+func (sky *stationSky) peak(now time.Time) int {
+	for _, sample := range sky.maxima {
+		if age := now.Sub(sample.at); age >= 0 && age <= stationSkyWindow {
+			return sample.count
 		}
 	}
-	return most
+	return 0
 }
 
 // StationSatellites reports every station that hears a satellite now or has in
 // the past day. Heard is counted at now; Peak never reads below it.
 func (s *Store) StationSatellites(now time.Time) map[string]StationSatellites {
 	counts := s.stationSatelliteCounts(now)
-	number := now.Unix() / int64(stationSkySlot/time.Second)
 	out := make(map[string]StationSatellites, len(counts))
 	s.skyMu.Lock()
 	defer s.skyMu.Unlock()
 	for source, sky := range s.sky {
-		window := min(max(now.Sub(sky.since), 0), stationSkySlot*stationSkySlots)
+		window := min(max(now.Sub(sky.since), 0), stationSkyWindow)
 		out[source] = StationSatellites{
 			Heard:       counts[source],
-			Peak:        max(sky.peak(number), counts[source]),
+			Peak:        max(sky.peak(now), counts[source]),
 			PeakWindowS: int64(window / time.Second),
 		}
 	}

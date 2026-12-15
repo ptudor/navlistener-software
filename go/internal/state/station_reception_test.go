@@ -138,3 +138,59 @@ func TestPublicReceptionIsAttributedAndSignalScoped(t *testing.T) {
 		t.Fatal("anonymous receipt acquired perrecv identity")
 	}
 }
+
+func TestStationMeasurementSelection(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	for _, tc := range []struct {
+		raw, sbf, nav time.Duration
+		want          int
+		age           int
+	}{
+		{time.Second, 2 * time.Second, 4 * time.Minute, 41, 1},
+		{4 * time.Minute, 2 * time.Second, time.Second, 43, 1},
+		{4 * time.Minute, time.Second, 2 * time.Second, 42, 1},
+		{100 * time.Millisecond, 300 * time.Millisecond, 500 * time.Millisecond, 41, 0},
+		{300 * time.Millisecond, 100 * time.Millisecond, 500 * time.Millisecond, 42, 0},
+		{time.Second, time.Second, time.Second, 43, 1},
+		{time.Second, time.Second, rfStaleAfter + time.Second, 42, 1},
+		{time.Second, rfStaleAfter + time.Second, -1, 41, 1},
+	} {
+		for _, reverse := range []bool{false, true} {
+			s := New(1)
+			key := Key{G: gnss.GPS, Sv: 5}
+			raw := func() {
+				s.shardFor(key).m[key] = &svState{key: key, lastSeen: now, ionoBySource: map[string]*ionoTrack{
+					"roof": {pri: obsSample{recvAt: now.Add(-tc.raw), cn0: 41}},
+				}}
+			}
+			sbf := func() {
+				f := ingest.RawFrame{Recv: now.Add(-tc.sbf), Source: "roof"}
+				sat := ingest.SkySatellite{System: gnss.GPS, Number: 5}
+				s.recordSBFSky(&f, ingest.SBFSky{Strength: map[ingest.SkySatellite]int{sat: 42}})
+				s.recordSBFSky(&f, ingest.SBFSky{Direction: map[ingest.SkySatellite]ingest.SBFDirection{sat: {Azimuth: 12, Elevation: 8}}})
+			}
+			nav := func() {
+				sats := []ingest.SatCN0{{SvID: 5, Cn0: 43, ElevDeg: 24, Extended: true, Quality: 6, AziDeg: -1, Used: true}}
+				if tc.nav < 0 {
+					sats = nil
+				}
+				s.recordStationReceptionLocked("roof", now.Add(-max(0, tc.nav)), sats)
+			}
+			if reverse {
+				nav()
+				sbf()
+				raw()
+			} else {
+				raw()
+				sbf()
+				nav()
+			}
+			got := s.FeedSVs(now)["G05@0"].Perrecv["roof"]
+			if got == nil || *got.Cn0DBHz != tc.want || *got.LastSeenS != tc.age || (got.Used != nil) != (tc.want == 43) ||
+				(got.QI != nil) != (tc.want == 43) || (got.PrResM != nil) != (tc.want == 43) ||
+				(got.AziDeg != nil) != (tc.want == 42) || (got.ElevDeg != nil) != (tc.want != 41) {
+				t.Fatalf("%+v reverse=%t, got %+v", tc, reverse, got)
+			}
+		}
+	}
+}

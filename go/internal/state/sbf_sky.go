@@ -17,9 +17,8 @@ type sbfPair struct{ measurement, visibility sbfSample }
 
 // Keep one immutable pair per receiver in each admitted audience. A visibility
 // block must never create a satellite, a tracking claim, or a fix of its own.
-func (s *Store) recordSBFSky(f *ingest.RawFrame) {
-	sky, ok := f.SBFSky()
-	if !ok || f.Source == "" || f.ObservationTime().IsZero() {
+func (s *Store) recordSBFSky(f *ingest.RawFrame, sky ingest.SBFSky) {
+	if f.Source == "" || f.ObservationTime().IsZero() {
 		return
 	}
 	s.rfMu.Lock()
@@ -27,7 +26,10 @@ func (s *Store) recordSBFSky(f *ingest.RawFrame) {
 	if s.publicStations.sbf == nil {
 		s.publicStations.sbf = make(map[string]sbfPair)
 	}
-	pair := s.publicStations.sbf[f.Source]
+	pair, exists := s.publicStations.sbf[f.Source]
+	if !exists && len(s.publicStations.sbf) >= maxStationSkies {
+		return
+	}
 	dst := &pair.measurement
 	if sky.Direction != nil {
 		dst = &pair.visibility
@@ -54,19 +56,10 @@ func (pair sbfPair) merge(out map[string]FeedSV, id string, now time.Time) {
 		if !ok {
 			continue
 		}
-		if row.Perrecv == nil {
-			row.Perrecv = make(map[string]*FeedPerRecv)
-		}
-		per := row.Perrecv[id]
-		seen := int(age.Seconds())
+		per := row.selectMeasurement(id, m.at, now, strength)
 		if per == nil {
-			per = &FeedPerRecv{}
-			row.Perrecv[id] = per
-		}
-		if per.LastSeenS != nil && *per.LastSeenS < seen {
 			continue
 		}
-		per.LastSeenS, per.Cn0DBHz = &seen, &strength
 		if d, found := v.Direction[sat]; aligned && found {
 			per.AziDeg, per.ElevDeg = &d.Azimuth, &d.Elevation
 		}

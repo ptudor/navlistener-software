@@ -1,6 +1,7 @@
 package state
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -81,5 +82,59 @@ func TestStationEvictOutlastsDetect(t *testing.T) {
 		t.Fatalf("stationEvictAfter = %v must exceed max(silence threshold)+debounce = %v; "+
 			"eviction would delete the rf/sbas entry before sbas_lost/station_offline can confirm",
 			stationEvictAfter, need)
+	}
+}
+
+func TestTransientSkyChurnAndExpiry(t *testing.T) {
+	s := New(1)
+	now := time.Unix(1700000000, 0)
+	measure := func(id string, at time.Time) {
+		f := ingest.RawFrame{Source: id, Recv: at, MsgType: ingest.SBFMeasEpochBlock, SBFHeader: make([]byte, 8), Bytes: make([]byte, 32)}
+		f.Bytes[6], f.Bytes[7], f.Bytes[14], f.Bytes[16], f.Bytes[27] = 1, 20, 5, 1, 100
+		s.Apply(&f)
+	}
+	alloc := func() float64 {
+		return testing.AllocsPerRun(10, func() { s.mergeStationReception(map[string]FeedSV{}, now) })
+	}
+	baseline := alloc()
+	for round := 0; round < 2; round++ {
+		for i := 0; i < maxStationSkies+100; i++ {
+			id := strconv.Itoa(round*(maxStationSkies+100) + i)
+			s.recordStationReceptionLocked("nav"+id, now, []ingest.SatCN0{{SvID: 5, Cn0: 23}})
+			measure("sbf"+id, now)
+		}
+		if len(s.publicStations.receptions) != maxStationSkies || len(s.publicStations.sbf) != maxStationSkies || len(s.sbfLastMeasured) != maxStationSkies {
+			t.Fatal("transient capacity")
+		}
+		s.ExpireStations(now.Add(rfStaleAfter + time.Second))
+		if len(s.publicStations.receptions)+len(s.publicStations.sbf) != 0 || len(s.sbfLastMeasured) != maxStationSkies {
+			t.Fatal("sky and liveness require different lifetimes")
+		}
+		now = now.Add(stationEvictAfter + time.Second)
+		s.ExpireStations(now)
+		if len(s.sbfLastMeasured) != 0 {
+			t.Fatal("stale SBF liveness")
+		}
+		start := time.Now()
+		if got := alloc(); got > baseline+1 {
+			t.Fatalf("allocations %v vs %v", got, baseline)
+		}
+		t.Logf("ten renders after expiry: %v", time.Since(start))
+	}
+	for _, visibility := range []bool{false, true} {
+		measure("live", now.Add(-stationEvictAfter-time.Minute))
+		done := make(chan struct{})
+		go func() { defer close(done); s.ExpireStations(now) }()
+		if visibility {
+			s.recordSBFSky(&ingest.RawFrame{Source: "live", Recv: now}, ingest.SBFSky{Direction: map[ingest.SkySatellite]ingest.SBFDirection{}})
+		} else {
+			measure("live", now)
+		}
+		<-done
+		pair := s.publicStations.sbf["live"]
+		if visibility && !pair.visibility.at.Equal(now) || !visibility && (!pair.measurement.at.Equal(now) || !s.sbfLastMeasured["live"].Equal(now)) {
+			t.Fatal("fresh SBF lost")
+		}
+		now = now.Add(2 * stationEvictAfter)
 	}
 }

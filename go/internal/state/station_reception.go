@@ -1,7 +1,6 @@
 package state
 
 import (
-	"maps"
 	"math"
 	"time"
 
@@ -72,7 +71,7 @@ func (s *Store) recordStationReceptionLocked(id string, at time.Time, sats []ing
 	if s.publicStations.receptions == nil {
 		s.publicStations.receptions = make(map[string]stationReception)
 	}
-	if previous, ok := s.publicStations.receptions[id]; ok && at.Before(previous.at) {
+	if previous, ok := s.publicStations.receptions[id]; (ok && at.Before(previous.at)) || (!ok && len(s.publicStations.receptions) >= maxStationSkies) {
 		return
 	}
 	s.publicStations.receptions[id] = stationReception{at: at, sats: append([]ingest.SatCN0(nil), sats...)}
@@ -82,6 +81,22 @@ type receptionFeedStation struct {
 	id   string
 	at   time.Time
 	sats []ingest.SatCN0
+}
+
+// Exact ties favor the later merge stage (NAV-SAT, then SBF, then RAWX
+// in priority order). Replace the whole measurement so optional fields cannot
+// leak from an older epoch. Surveyed geometry is applied after selection.
+func (row *FeedSV) selectMeasurement(id string, at, now time.Time, strength int) *FeedPerRecv {
+	if row.Perrecv == nil {
+		row.Perrecv = make(map[string]*FeedPerRecv)
+	}
+	if previous := row.Perrecv[id]; previous != nil && at.Before(previous.observedAt) {
+		return nil
+	}
+	seen := int(now.Sub(at).Seconds())
+	per := &FeedPerRecv{observedAt: at, LastSeenS: &seen, Cn0DBHz: &strength}
+	row.Perrecv[id] = per
+	return per
 }
 
 // mergeStationReception adds fresh receiver observations to already-established
@@ -106,14 +121,18 @@ func (s *Store) mergeStationReception(out map[string]FeedSV, now time.Time) {
 		station := receptionFeedStation{id: id, at: snapshot.at, sats: append([]ingest.SatCN0(nil), snapshot.sats...)}
 		stations = append(stations, station)
 	}
-	pairs := maps.Clone(s.publicStations.sbf)
+	pairs := make(map[string]sbfPair)
+	for id, pair := range s.publicStations.sbf {
+		if age := now.Sub(pair.measurement.at); age >= 0 && age <= rfStaleAfter {
+			pairs[id] = pair
+		}
+	}
 	s.rfMu.Unlock()
 	for id, pair := range pairs {
 		pair.merge(out, id, now)
 	}
 
 	for _, station := range stations {
-		lastSeenS := int(now.Sub(station.at).Seconds())
 		for _, sat := range station.sats {
 			g := gnss.GNSSID(sat.GnssID)
 			if !g.Valid() || g == gnss.SBAS || !svIDInRange(g, sat.SvID) || sat.Cn0 <= 0 {
@@ -124,16 +143,12 @@ func (s *Store) mergeStationReception(out map[string]FeedSV, now time.Time) {
 			if !ok {
 				continue
 			}
-			if row.Perrecv == nil {
-				row.Perrecv = make(map[string]*FeedPerRecv)
-			}
-			per := row.Perrecv[station.id]
+			per := row.selectMeasurement(station.id, station.at, now, sat.Cn0)
 			if per == nil {
-				per = &FeedPerRecv{}
-				row.Perrecv[station.id] = per
+				continue
 			}
-			cn0, used, seen := sat.Cn0, sat.Used, lastSeenS
-			per.Cn0DBHz, per.Used, per.LastSeenS = &cn0, &used, &seen
+			used := sat.Used
+			per.Used = &used
 			if sat.ElevDeg >= -90 && sat.ElevDeg <= 90 {
 				elevation := float64(sat.ElevDeg)
 				per.ElevDeg = &elevation

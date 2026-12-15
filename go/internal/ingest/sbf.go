@@ -96,41 +96,13 @@ func scanSBF(r io.Reader, source string, now func() time.Time, emit func(*RawFra
 	}
 }
 
-// HasSBFCodeMeasurement reports whether a validated MeasEpoch contains a satellite
-// pseudorange. Every secondary range is relative to its group's primary range.
-// Walk all groups before accepting any evidence, including extended sub-blocks.
+// HasSBFCodeMeasurement requires a supported, complete epoch and a known range.
 func (f *RawFrame) HasSBFCodeMeasurement() bool {
-	body := f.Bytes
-	if f.MsgType != SBFMeasEpochBlock || len(f.SBFHeader) != 8 || len(body) < 12 {
+	if f.MsgType != SBFMeasEpochBlock {
 		return false
 	}
-	groups, primarySize, secondarySize := int(body[6]), int(body[7]), int(body[8])
-	if groups == 0 || primarySize < 20 || body[9]&0x80 != 0 { // empty or scrambled epoch
-		return false
-	}
-	remaining := body[12:]
-	var measured bool
-	for range groups {
-		if len(remaining) < primarySize {
-			return false
-		}
-		primary := remaining[:primarySize]
-		secondaries := int(primary[19])
-		if secondaries > 0 && secondarySize < 12 {
-			return false
-		}
-		size := primarySize + secondaries*secondarySize
-		if size > len(remaining) {
-			return false
-		}
-		_, _, knownSV := sbfSatellite(primary[2])
-		// Both CodeMSB and CodeLSB are zero when the code is unavailable.
-		if knownSV && (primary[3]&0x0f != 0 || binary.LittleEndian.Uint32(primary[4:8]) != 0) {
-			measured = true
-		}
-		remaining = remaining[size:]
-	}
-	return measured && len(remaining) < 4 // the wire length includes word padding
+	sky, ok := f.SBFSky()
+	return ok && sky.Measured
 }
 
 // crc16ccitt is the CRC-16-CCITT (poly 0x1021, init 0, unreflected) Septentrio

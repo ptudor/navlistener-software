@@ -873,15 +873,17 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 			return
 		}
 		if f.MsgType == ingest.SBFMeasEpochBlock || f.MsgType == ingest.SBFSatVisibilityBlock {
-			s.recordSBFSky(f)
-		}
-		if f.Source != "" && f.HasSBFCodeMeasurement() {
-			at := f.ObservationTime()
-			s.capMu.Lock()
-			if at.After(s.sbfLastMeasured[f.Source]) {
-				s.sbfLastMeasured[f.Source] = at
+			if sky, ok := f.SBFSky(); ok {
+				s.recordSBFSky(f, sky)
+				if f.Source != "" && sky.Measured {
+					at := f.ObservationTime()
+					s.capMu.Lock()
+					if last, exists := s.sbfLastMeasured[f.Source]; (exists || len(s.sbfLastMeasured) < maxStationSkies) && at.After(last) {
+						s.sbfLastMeasured[f.Source] = at
+					}
+					s.capMu.Unlock()
+				}
 			}
-			s.capMu.Unlock()
 		}
 		if !s.projection {
 			metrics.CapturedOnlyTotal.WithLabelValues(f.Source, "byte_frame").Inc()
@@ -3203,7 +3205,34 @@ func (s *Store) ExpireStations(now time.Time) {
 			delete(s.boards, id)
 		}
 	}
+	// A reception-only station need never enter the RF roster. The two
+	// independently updated SBF blocks may arrive in either order.
+	for id, r := range s.publicStations.receptions {
+		if now.Sub(r.at) > rfStaleAfter {
+			delete(s.publicStations.receptions, id)
+		}
+	}
+	for id, pair := range s.publicStations.sbf {
+		if now.Sub(pair.measurement.at) > rfStaleAfter && now.Sub(pair.visibility.at) > rfStaleAfter {
+			delete(s.publicStations.sbf, id)
+		}
+	}
+	if len(s.publicStations.receptions) == 0 {
+		s.publicStations.receptions = nil
+	}
+	if len(s.publicStations.sbf) == 0 {
+		s.publicStations.sbf = nil
+	}
 	s.rfMu.Unlock()
+
+	// Retain measured liveness through offline detection and debounce.
+	s.capMu.Lock()
+	for id, at := range s.sbfLastMeasured {
+		if now.Sub(at) > stationEvictAfter {
+			delete(s.sbfLastMeasured, id)
+		}
+	}
+	s.capMu.Unlock()
 
 	s.gloAlmMu.Lock()
 	for slot, a := range s.gloAlmanac {
