@@ -33,7 +33,11 @@ the generated website.
 ## Administrative entry point
 
 Remove the previous privilege grant for the checkout wrapper before enabling
-deployments. From an administrator-controlled copy of the reviewed release,
+deployments. Audit the build account's effective grants, group membership and
+ACLs first. Do not enable deployment while it can gain administrator privileges
+or write the helper, its ancestors or the service commands. The helper also
+refuses a build account with permission to launch a root shell.
+From an administrator-controlled copy of the reviewed release,
 install the helper in a root-owned directory with no build-account write access.
 Never install it from the build account's working tree.
 

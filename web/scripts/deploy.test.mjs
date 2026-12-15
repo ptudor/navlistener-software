@@ -146,11 +146,16 @@ test('only an installed entry invokes service validation and the checkout runs u
     for (const command of ['drop', 'service']) {
       await writeFile(join(root, command), '#!/bin/sh\necho "' + command + ' $*" >> "' + log + '"\n', { mode: 0o755 })
     }
-    await writeFile(fixture, entry.replace('/usr/local/bin/sudo', join(root, 'drop'))
+    const audit = join(root, 'audit')
+    await writeFile(audit, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    await writeFile(fixture, entry.replace('/usr/local/bin/sudo', audit).replace('/usr/local/bin/sudo', join(root, 'drop'))
       .replace('/usr/sbin/service', join(root, 'service')), { mode: 0o555 })
     if (process.getuid() !== 0) await assert.rejects(writeFile(fixture, 'replace'), /EACCES|EPERM/)
     const id = 'a'.repeat(40)
     const env = { PATH: root, HOME: root }
+    await assert.rejects(execute('/bin/sh', [fixture, id], { env }), /administrative shell/)
+    await assert.rejects(readFile(log), /ENOENT/)
+    await writeFile(audit, '#!/bin/sh\nexit 1\n')
     await execute('/bin/sh', [fixture, '--check', id], { env })
     assert.doesNotMatch(await readFile(log, 'utf8'), /service/)
     await execute('/bin/sh', [fixture, id], { env })

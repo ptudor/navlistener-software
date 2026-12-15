@@ -11,6 +11,11 @@ esac
 [ "${#revision}" -eq 40 ] || exit 64
 case "$revision" in *[!0-9a-f]*) exit 64 ;; esac
 
+# A build user that can start a root shell could replace this entry.
+if /usr/local/bin/sudo -n -l -U daybreak2026 /bin/sh >/dev/null 2>&1; then
+    echo "Refusing a build account with administrative shell access" >&2
+    exit 77
+fi
 /usr/local/bin/sudo -n -u daybreak2026 /usr/bin/env -i \
     HOME=/home/daybreak2026 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin \
     /bin/sh /home/daybreak2026/Git/apps/navlistener-software/web/deploy/freebsd/deploy-from-git "$@"
