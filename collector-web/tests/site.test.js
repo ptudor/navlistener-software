@@ -30,7 +30,8 @@ test('branding and legal destinations stay in the Vue template', async () => {
 test('the coverage map is rendered by Vue without inline styles', async () => {
   const map = await readFile(path.join(root, 'src/components/CoverageMap.vue'), 'utf8')
   assert.match(map, /id="monitoring-map"/)
-  assert.match(map, /\/gnss\/api\/v2\//)
+  assert.match(map, /useCoverageAccess/)
+  assert.match(await readFile(path.join(root, 'src/map/access.js'), 'utf8'), /\/gnss\/api\/v2\//)
   assert.match(map, /mapPagePath/)
   assert.doesNotMatch(map, /\s:style=/)
   // A hatched swatch must match hatching on the canvas. Only unassessed sky is

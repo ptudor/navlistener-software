@@ -1,9 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { observerAreas } from '../map/observers.js'
+import { useCoverageAccess } from '../map/access.js'
 import { mapPagePath } from '../siteRoutes.js'
-import { SYSTEMS, assess, elevation, modelFromFeed, serverOffset, site, subpoint, sunDirection, worldGrid } from '../map/geometry.js'
+import { SYSTEMS, assess, elevation, modelFromFeed, site, subpoint, sunDirection, worldGrid } from '../map/geometry.js'
 
 const props = defineProps({
   full: { type: Boolean, default: false },
@@ -19,33 +19,18 @@ const stationTarget = ref(1)
 const showNight = ref(true)
 const showGaps = ref(true)
 const showMarkers = ref(true)
-const envelope = ref(null)
 const model = ref(null)
-const areas = ref([])
 const grid = ref(null)
-const failure = ref('')
-const loading = ref(true)
 const selectedSatelliteName = ref('')
 const groundLocation = ref(null)
-const latitude = ref('0')
-const longitude = ref('0')
-const tokenInput = ref('')
-const token = ref('')
-const audience = ref('')
-const audiences = ref([])
-const accessStatus = ref('')
+const {
+  tokenInput, audience, audiences, accessStatus, failure, areas, envelope,
+  latitude, longitude, now, setArea, connect, clearAccess, changeAccess, refresh, clearPrivateData, dispose,
+} = useCoverageAccess(props.full, t, resetMap, recalculate)
 const earthReady = ref(false)
 let earth
-let refreshTimer
 let ageTimer
-let request
-let revision = 0
 let hitTargets = []
-// The collector's clock relative to the browser's, from the latest response.
-// Snapshot times are collector times, so a snapshot's age is judged on it.
-let clockOffset = 0
-const now = () => Date.now() + clockOffset
-
 const fullMapHref = computed(() => mapPagePath(props.locale))
 const selectedSet = computed(() => new Set(selectedSystems.value))
 const satellites = computed(() => model.value?.satellites || [])
@@ -166,33 +151,7 @@ function toggleSystem(id) {
   selectedSystems.value = SYSTEMS.filter((system) => next.has(system.id)).map((system) => system.id)
 }
 
-function headers() {
-  const result = { Accept: 'application/json' }
-  if (token.value) result.Authorization = `Bearer ${token.value}`
-  if (audience.value) result['X-GNSS-Audience'] = audience.value
-  return result
-}
-
-async function read(path, signal) {
-  const response = await fetch(`/gnss/api/v2/${path}`, {
-    headers: headers(),
-    signal,
-    cache: 'no-store',
-    credentials: 'same-origin',
-  })
-  if (!response.ok) {
-    throw new Error(response.status === 401 || response.status === 403
-      ? t('map.access_unavailable')
-      : t('map.request_failed', { status: response.status }))
-  }
-  const offset = serverOffset(response.headers.get('Date'))
-  if (offset !== null) clockOffset = offset
-  return response.json()
-}
-
-function clearPrivateData() {
-  areas.value = []
-  envelope.value = null
+function resetMap() {
   model.value = null
   grid.value = null
   selectedSatelliteName.value = ''
@@ -230,79 +189,6 @@ function recalculate() {
   }
 }
 
-async function refresh() {
-  clearTimeout(refreshTimer)
-  request?.abort()
-  request = new AbortController()
-  const mine = ++revision
-  const timeout = setTimeout(() => request?.abort(), 15000)
-  try {
-    const [next, stations] = await Promise.all([
-      read('coverage', request.signal),
-      read('observers', request.signal).catch(() => null),
-    ])
-    if (mine !== revision) return
-    modelFromFeed(next, selectedSet.value, now())
-    areas.value = observerAreas(stations?.data?.observers)
-    envelope.value = next
-    failure.value = ''
-    loading.value = false
-    recalculate()
-  } catch (error) {
-    if (mine !== revision) return
-    clearPrivateData()
-    loading.value = false
-    failure.value = error.name === 'AbortError' ? t('map.timeout') : error.message
-  } finally {
-    clearTimeout(timeout)
-    if (mine === revision) refreshTimer = setTimeout(refresh, document.hidden ? 60000 : 30000)
-  }
-}
-
-async function discoverAudiences() {
-  if (!props.full) return
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 15000)
-  try {
-    const result = await read('audiences', controller.signal)
-    audiences.value = Array.isArray(result.data?.audiences) ? result.data.audiences : []
-    accessStatus.value = result.data?.principal ? t('map.authenticated') : t('map.public_view')
-  } catch (error) {
-    accessStatus.value = error.message
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
-function changeAccess() {
-  revision += 1
-  request?.abort()
-  clearPrivateData()
-  failure.value = ''
-  loading.value = true
-  refresh()
-  discoverAudiences()
-}
-
-function connect() {
-  token.value = tokenInput.value.trim()
-  tokenInput.value = ''
-  audience.value = ''
-  changeAccess()
-}
-
-function clearAccess() {
-  token.value = ''
-  tokenInput.value = ''
-  audience.value = ''
-  audiences.value = []
-  changeAccess()
-}
-
-function selectAudience() {
-  changeAccess()
-}
-
 function inspectCoordinates() {
   const lat = Number(latitude.value)
   const lon = Number(longitude.value)
@@ -313,8 +199,7 @@ function inspectCoordinates() {
 }
 
 function inspectArea(area) {
-  latitude.value = String(area.lat)
-  longitude.value = String(area.lon)
+  setArea(area)
   inspectCoordinates()
 }
 
@@ -564,7 +449,6 @@ function handleVisibility() {
 
 watch([selectedSystems, elevationLimit, stationTarget], recalculate, { deep: true })
 watch([showNight, showGaps, showMarkers, selectedSatelliteName, groundLocation], draw, { deep: true })
-watch(audience, selectAudience)
 
 onMounted(() => {
   earth = new Image()
@@ -580,18 +464,13 @@ onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibility)
   draw()
   refresh()
-  discoverAudiences()
   ageTimer = setInterval(recalculate, 10000)
 })
 
 onBeforeUnmount(() => {
-  revision += 1
-  request?.abort()
-  clearTimeout(refreshTimer)
+  dispose()
   clearInterval(ageTimer)
   document.removeEventListener('visibilitychange', handleVisibility)
-  token.value = ''
-  clearPrivateData()
 })
 </script>
 
@@ -723,7 +602,7 @@ onBeforeUnmount(() => {
               <label>{{ t('map.read_token') }} <input v-model="tokenInput" type="password" autocomplete="off" :placeholder="t('map.optional')"></label>
               <div><button type="submit" class="map-action">{{ t('map.connect') }}</button><button type="button" class="map-secondary" @click="clearAccess">{{ t('map.clear') }}</button></div>
             </form>
-            <label class="audience-select">{{ t('map.audience') }} <select v-model="audience"><option value="">{{ t('map.collector_default') }}</option><option v-for="item in audiences" :key="item" :value="item">{{ item }}</option></select></label>
+            <label class="audience-select">{{ t('map.audience') }} <select v-model="audience" @change="changeAccess"><option value="">{{ t('map.collector_default') }}</option><option v-for="item in audiences" :key="item" :value="item">{{ item }}</option></select></label>
             <p class="access-status" role="status">{{ accessStatus }}</p>
           </details>
         </aside>
