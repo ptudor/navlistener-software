@@ -6,12 +6,13 @@
 #define select test_select
 #include "../src/pusher.c"
 #undef select
+#include "update_runtime.h"
 
 static int64_t clock_us, start_us, restore_us, next_slow_us;
 static uint64_t produced, durable, lost, slow_limit;
 static bool persisted[10000], finish_allowed, finished;
 static int phase, connections, hellos, pings;
-static enum { STALL, IDLE, SLOW, FLOOD } mode;
+static enum { STALL, IDLE, SLOW, FLOOD, FORWARD } mode;
 static uint8_t inbound[65536];
 static size_t head, tail;
 static esp_tls_t transport;
@@ -32,8 +33,13 @@ ssize_t esp_tls_conn_write(esp_tls_t *tls,const void *buf,size_t n){
         const uint8_t welcome[]="{\"ok\":true}";queue(GNF1_F_WELCOME,welcome,sizeof welcome-1);return (ssize_t)n;}
     if(b[0]==GNF1_F_DATA){
         uint64_t seq=gnf1_rd_be64(b+5);assert(seq<=produced);
+        if(mode==FORWARD && seq==100){
+            while(produced<110)produce();
+            durable=100;ack();ack();
+            uint8_t ext[9]={0};gnf1_be64(ext,110);queue(GNF1_F_ACK,ext,sizeof ext);
+        }
         if(mode==STALL && (seq!=lost||clock_us>=restore_us))persisted[seq]=true;
-        if(mode==STALL){while(persisted[durable+1])durable++;ack();queue(GNF1_F_PONG,NULL,0);}
+        if(mode==STALL){while(durable<seq && persisted[durable+1])durable++;ack();queue(GNF1_F_PONG,NULL,0);}
     }else {assert(b[0]==GNF1_F_PING);pings++;queue(GNF1_F_PONG,NULL,0);}
     return (ssize_t)n; // the connection and every write remain healthy
 }
@@ -75,9 +81,23 @@ void vTaskDelay(int ticks){clock_us+=(int64_t)ticks*1000;}
 uint32_t esp_random(void){return 0;}
 int xTaskCreate(void (*f)(void*),const char *n,int sz,void *a,int pri,void *h){(void)f;(void)n;(void)sz;(void)a;(void)pri;(void)h;return pdPASS;}
 
+static bool linked(void){return true;}
+static bool never_cancel(void){return false;}
+static void unexpected_pause(void){assert(false);}
+
 int main(void){
     assert(spool_init(1024));
     s_cfg=(pusher_cfg_t){.host="collector",.port=443,.token="token",.station="station",.feed="ubx",.session="same-boot"};
+    mode=FORWARD;
+    while(produced<100)produce();
+    assert(serve(s_cfg.host,NULL,false)<0);
+    assert(spool_acked()==100 && produced==110);
+    nvf_update_hooks_t hooks={.durable_link=linked};
+    assert(!nvf_update_pause_for_reboot(&hooks,false,never_cancel,unexpected_pause));
+    assert(clock_us>=5000000 && spool_acked()==100);
+    mode=STALL;finish_allowed=true;
+    assert(serve(s_cfg.host,NULL,false)<=0);
+    assert(spool_acked()==110 && persisted[101] && persisted[110]);
     for(int outage=0;outage<3;outage++){
         mode=STALL;finish_allowed=false;start_us=clock_us;restore_us=clock_us+15000000;lost=produced+1;produce();
         int before=connections;assert(serve(s_cfg.host, NULL, false)==0);

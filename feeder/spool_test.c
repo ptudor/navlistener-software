@@ -335,12 +335,42 @@ static void authority_matrix(void) {
     assert(!numeric_host("192.0.2.10.example"));
 }
 
+static void ack_ceiling(void) {
+    assert(spool_init(&g_spool, 128, NULL, 0) == 0);
+    unsigned char data[RECORD_HDR] = {0};
+    for (unsigned n = 1; n <= 110; n++) assert(spool_append(&g_spool, data, sizeof data) == n);
+    struct tls_io io = {.mu = PTHREAD_MUTEX_INITIALIZER};
+    struct conn c = {.io = &io, .spool = &g_spool, .sent = 99, .writing = 100};
+    assert(accept_ack(&c, 100) && !spool_acked(&g_spool));
+    finish_data(&c, 0);
+    assert(accept_ack(&c, 99) && accept_ack(&c, 100));
+    assert(!accept_ack(&c, 110) && spool_acked(&g_spool) == 100 && g_spool.count == 10);
+    c.writing = 101;
+    assert(accept_ack(&c, 101));
+    finish_data(&c, -1);
+    struct conn next = {.io = &io, .spool = &g_spool, .sent = spool_acked(&g_spool)};
+    assert(!accept_ack(&next, 101) && next.sent == 100);
+    struct frame frames[10];
+    uint64_t disk;
+    assert(spool_collect(&g_spool, next.sent, frames, 10, &disk) == 10);
+    for (unsigned i = 0; i < 10; i++) {
+        assert(frames[i].seq == i+101);
+        next.writing = frames[i].seq;
+        finish_data(&next, 0);
+        free(frames[i].data);
+    }
+    assert(accept_ack(&next, 110) && !g_spool.count);
+    pthread_mutex_destroy(&io.mu);
+    spool_free_stack(&g_spool);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "feeder")) return navfeeder_main(argc-1, argv+1);
     assert(argc == 2);
     char path[PATH_MAX]; snprintf(path, sizeof path, "%s/spool", argv[1]);
     strcpy(g_session, "fresh"); fault_path = path;
     authority_matrix();
+    ack_ceiling();
     fixture(path, 0);
     fail_open = 1; check_preserved(path, -1); fail_open = 0;
     int points[] = {1, 3, 4, 5};

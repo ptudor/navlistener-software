@@ -291,7 +291,7 @@ static bool renewal_reply(esp_tls_t *tls, size_t length)
 }
 
 // drain_acks applies every pending ACK (pruning the spool). Returns false on disconnect.
-static bool drain_acks(esp_tls_t *tls, int fd)
+static bool drain_acks(esp_tls_t *tls, int fd, uint64_t sent_upto)
 {
     // Bound each drain so a stream of unchanged ACKs/PONGs cannot starve the
     // durability watchdog in the outer loop.
@@ -302,6 +302,7 @@ static bool drain_acks(esp_tls_t *tls, int fd)
         if (type == GNF1_F_ACK) {
             uint64_t seq;
             if (gnf1_decode_ack(s_control_frame, len, &seq)) {
+                if (seq > sent_upto) return false;
                 uint64_t previous=spool_acked();spool_ack(seq);
                 if(spool_acked()>previous){uint64_t now=diag_now();
                     network_health_ack(now,s_outstanding?diag_duration(s_outstanding_ms,now):0);
@@ -602,7 +603,7 @@ static int serve(const char *host, const char *verify, bool via_tunnel)
             // A poll over a newly authenticated leaf is the installation receipt.
             if (s_cfg.renewal_confirm() && !send_renewal(tls, (const uint8_t *)"P", 1)) break;
         }
-        if (!drain_acks(tls, fd)) break;
+        if (!drain_acks(tls, fd, sent_upto)) break;
         if(spool_acked()>=sent_upto)s_outstanding=false;
         // healthy writes/PONGs are not historian progress. The C6's
         // default RAM ring holds about 100 s of traffic, so recover stalled

@@ -186,6 +186,9 @@ struct tls_io {
  * and read separately. One conn lives per connection in the consumer thread. */
 struct conn {
 	struct tls_io *io;
+	struct spool *spool;
+	/* Protected by io->mu, including across the disk-to-ring handoff. */
+	uint64_t sent, writing, deferred_ack;
 	ZSTD_CCtx *cctx;     /* NULL = plaintext */
 	unsigned char *obuf; /* compression output staging */
 	size_t obuf_cap;
@@ -817,13 +820,9 @@ static uint64_t spool_append(struct spool *s, const unsigned char *data, uint32_
 	return seq;
 }
 
-/* spool_ack drops every frame with seq <= n. */
+/* Drop only a prefix already checked against this connection's DATA writes. */
 static void spool_ack(struct spool *s, uint64_t n) {
 	pthread_mutex_lock(&s->mu);
-	/* clamp the ack to the highest assigned sequence — a collector acking beyond what
-	 * was sent would otherwise push acked past every future append seq, muting the feeder
-	 * until reboot (serve() seeds sent_upto = spool_acked() and collect filters seq <= after). */
-	if (n > s->seq) n = s->seq;
 	while (s->count > 0 && s->ring[s->head].seq <= n) {
 		free(s->ring[s->head].data);
 		s->head = (s->head + 1) % s->cap;
@@ -1134,6 +1133,27 @@ static int conn_write(struct conn *c, const unsigned char *buf, size_t len) {
 	return 0;
 }
 
+/* The peer may reply before the writer returns from TLS. Hold that ACK
+ * until the whole write succeeds. A higher one cannot be for this session. */
+static int accept_ack(struct conn *c, uint64_t n) {
+	pthread_mutex_lock(&c->io->mu);
+	int valid = n <= c->sent || n <= c->writing;
+	if (n <= c->sent) spool_ack(c->spool, n);
+	else if (valid && n > c->deferred_ack) c->deferred_ack = n;
+	pthread_mutex_unlock(&c->io->mu);
+	return valid;
+}
+
+static void finish_data(struct conn *c, int result) {
+	pthread_mutex_lock(&c->io->mu);
+	if (result == 0) {
+		c->sent = c->writing;
+		if (c->deferred_ack) spool_ack(c->spool, c->deferred_ack);
+	}
+	c->writing = c->deferred_ack = 0;
+	pthread_mutex_unlock(&c->io->mu);
+}
+
 /* send_data sends one DATA frame: [F_DATA][4B len][8B seq][record]. The whole frame goes
  * through conn_write, so when compression is on the framing is compressed too and the
  * collector's decoder yields exactly the bytes wire.ReadFrame expects. */
@@ -1144,7 +1164,12 @@ static int send_data(struct conn *c, uint64_t seq, const unsigned char *data, ui
 	be32(frame + 1, 8 + len);
 	be64(frame + 5, seq);
 	memcpy(frame + 13, data, len);
-	return conn_write(c, frame, 13 + (size_t)len);
+	pthread_mutex_lock(&c->io->mu);
+	c->writing = seq;
+	pthread_mutex_unlock(&c->io->mu);
+	int result = conn_write(c, frame, 13 + (size_t)len);
+	finish_data(c, result);
+	return result;
 }
 
 /* send_ping keeps an idle connection alive — a stalled receiver can go minutes with nothing
@@ -1195,10 +1220,9 @@ static int read_frame(struct tls_io *io, uint8_t *type, unsigned char *buf, uint
  * consumer side on its own write failure), and returns promptly instead of stalling teardown
  * while the spool fills. A timeout alone is not a disconnect signal; only a real read error
  * or clean EOF ends the loop. */
-struct reader_args { struct tls_io *io; struct spool *spool; };
 static void *reader_thread(void *arg) {
-	struct reader_args *args = arg;
-	struct tls_io *io = args->io;
+	struct conn *c = arg;
+	struct tls_io *io = c->io;
 	unsigned char buf[256];
 	uint8_t type; uint32_t len;
 	for (;;) {
@@ -1209,7 +1233,7 @@ static void *reader_thread(void *arg) {
 		}
 		if (rc == -3) continue; /* a frame too large for buf, of a type this feeder does not consume: skipped intact */
 		if (rc != 0) break;
-		if (type == F_ACK && len >= 8) spool_ack(args->spool, rd_be64(buf));
+		if (type == F_ACK && len >= 8 && !accept_ack(c, rd_be64(buf))) break;
 	}
 	g_disconnected = 1;
 	return NULL;
@@ -2200,7 +2224,7 @@ static int serve_collector(SSL_CTX *ctx, const struct opts *o, struct spool *s) 
 		SSL_free(ssl); close(tls_fd); return -1;
 	}
 
-	struct conn c = { &io, NULL, NULL, 0, 0, 0 };
+	struct conn c = { .io = &io, .spool = s, .sent = spool_acked(s) };
 	/* regression fix (completing regression fix): the compressor is allocated BEFORE
 	 * handshake() can advertise "zstd":true, which is the restructuring the old
 	 * comment here said was the real fix and deferred.
@@ -2257,8 +2281,7 @@ static int serve_collector(SSL_CTX *ctx, const struct opts *o, struct spool *s) 
 
 	g_disconnected = 0;
 	pthread_t rt;
-	struct reader_args reader = { &io, s };
-	if (pthread_create(&rt, NULL, reader_thread, &reader) != 0) {
+	if (pthread_create(&rt, NULL, reader_thread, &c) != 0) {
 		/* a failed thread create left `rt` indeterminate, and the unconditional
 		 * pthread_join(rt, NULL) at the end of this function is UB on it; treat this
 		 * exactly like a failed connect (log + tear down + let the outer loop retry). */

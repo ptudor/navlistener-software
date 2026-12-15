@@ -197,11 +197,11 @@ int main(void)
     for(unsigned i=0;i<3;i++) {
         head=0;tail=GNF1_FRAME_HDR+lengths[i];
         memset(inbound,0,tail);gnf1_frame_header(inbound,kinds[i],(uint32_t)lengths[i]);
-        assert(drain_acks(&transport,3));
+        assert(drain_acks(&transport,3,0));
         assert(reception_calls==i+1 && reception_type==kinds[i] && reception_length==lengths[i]);
     }
     head=0;tail=GNF1_FRAME_HDR;gnf1_frame_header(inbound,0x0d,2089);
-    assert(!drain_acks(&transport,3) && reception_calls==3);
+    assert(!drain_acks(&transport,3,0) && reception_calls==3);
     puts("GNF1 evidence is announced, sent after HELLO before any read, and its verdict reported");
     return 0;
 }
