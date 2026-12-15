@@ -98,7 +98,7 @@ func TestInitialHTTPAuthorizationDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		if res.StatusCode != 401 {
+		if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") == "" {
 			t.Fatalf("%s returned %d", path, res.StatusCode)
 		}
 	}

@@ -717,7 +717,7 @@ func (s *Server) serveFeed(feed string) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		delivery := s.beginDelivery(r, view.audience)
+		delivery := s.beginDelivery(r, view)
 		defer delivery.finish()
 		// The fixed/default view and the public view (shared-safe by
 		// construction, even when it is not this listener's default) use the
@@ -734,9 +734,7 @@ func (s *Server) serveFeed(feed string) http.HandlerFunc {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			s.setAudienceCacheHeaders(w, view.audience)
-			if r.Method != http.MethodHead {
-				delivery.write(w, body)
-			}
+			delivery.write(w, body)
 			return
 		}
 		key := cacheKey{audience: view.audience.Key(), feed: feed}
@@ -761,9 +759,7 @@ func (s *Server) serveFeed(feed string) http.HandlerFunc {
 			writeError(w, http.StatusServiceUnavailable, "feed not ready")
 			return
 		}
-		if r.Method != http.MethodHead {
-			delivery.write(w, body)
-		}
+		delivery.write(w, body)
 	}
 }
 
@@ -1042,7 +1038,7 @@ func (s *Server) serveEventStream(w http.ResponseWriter, r *http.Request) {
 		broker.serveEvents(w, r)
 		return
 	}
-	delivery := s.beginDelivery(r, view.audience)
+	delivery := s.beginDelivery(r, view)
 	defer delivery.finish()
 	if view.principal.ID == "" {
 		broker.serveEvents(w, r)
@@ -1112,7 +1108,11 @@ func (s *Server) resolveRequestView(w http.ResponseWriter, r *http.Request) (req
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return requestView{}, false
 	}
-	principal, ok := s.readAuth.AuthorizeRead(r.Context(), token)
+	principal, ok, verifyErr := s.verifyRead(r.Context(), token)
+	if verifyErr != nil {
+		readUnavailable(w)
+		return requestView{}, false
+	}
 	if !ok {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="navlistener"`)
 		writeError(w, http.StatusUnauthorized, "invalid read credential")
@@ -1157,6 +1157,7 @@ func (s *Server) serveAudiences(w http.ResponseWriter, r *http.Request) {
 	audiences := []string{"public"}
 	principalID := ""
 	principalRevision := ""
+	var discovery requestView
 	if len(r.Header.Values("Authorization")) > 0 {
 		if s.readAuth == nil {
 			writeError(w, http.StatusUnauthorized, "read authorization is not configured")
@@ -1168,12 +1169,17 @@ func (s *Server) serveAudiences(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, err.Error())
 			return
 		}
-		principal, ok := s.readAuth.AuthorizeRead(r.Context(), token)
+		principal, ok, verifyErr := s.verifyRead(r.Context(), token)
+		if verifyErr != nil {
+			readUnavailable(w)
+			return
+		}
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="navlistener"`)
 			writeError(w, http.StatusUnauthorized, "invalid read credential")
 			return
 		}
+		discovery = requestView{token: token, principal: principal}
 		principalID = principal.ID
 		principalRevision = principal.Revision
 		for _, grant := range principal.AudienceGrants {
@@ -1200,6 +1206,9 @@ func (s *Server) serveAudiences(w http.ResponseWriter, r *http.Request) {
 	body, err := json.Marshal(envelope{OK: true, Time: now.UTC().Format(time.RFC3339), Data: data})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "encode failed")
+		return
+	}
+	if !s.revalidateRead(w, r.Context(), discovery) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1240,9 +1249,9 @@ func (s *Server) watchReadAuthorization(ctx context.Context, cancel context.Canc
 			return
 		case <-ticker.C:
 			checkCtx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
-			principal, ok := s.readAuth.AuthorizeRead(checkCtx, view.token)
+			principal, ok, err := s.verifyRead(checkCtx, view.token)
 			checkCancel()
-			if !ok || !view.principal.AuthorizationEqual(principal) || !principal.Allows(view.audience) {
+			if err != nil || !ok || !view.principal.AuthorizationEqual(principal) || !principal.Allows(view.audience) {
 				cancel()
 				return
 			}

@@ -24,7 +24,7 @@ func (s *Server) serveCurrentConditions(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "current conditions unavailable")
 		return
 	}
-	delivery := s.beginDelivery(r, view.audience)
+	delivery := s.beginDelivery(r, view)
 	defer delivery.finish()
 	// The snapshot starts at the audience's current policy boundary, which is
 	// the process start for an audience that has had no policy transition: a

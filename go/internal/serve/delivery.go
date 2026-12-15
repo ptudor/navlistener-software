@@ -17,6 +17,9 @@ type connectionContextKey struct{}
 // be retracted. An incomplete response is retried in the new epoch by clients.
 type responseDelivery struct {
 	server     *Server
+	ctx        context.Context
+	head       bool
+	view       requestView
 	audience   string
 	generation uint64
 	connection net.Conn
@@ -27,12 +30,13 @@ func connectionContext(ctx context.Context, connection net.Conn) context.Context
 	return context.WithValue(ctx, connectionContextKey{}, connection)
 }
 
-func (s *Server) beginDelivery(r *http.Request, selected identity.Audience) *responseDelivery {
+func (s *Server) beginDelivery(r *http.Request, view requestView) *responseDelivery {
+	selected := view.audience
 	s.deliveryMu.Lock()
 	defer s.deliveryMu.Unlock()
 	generation, _ := s.policyEpochs.Current(selected.Key())
 	connection, _ := r.Context().Value(connectionContextKey{}).(net.Conn)
-	d := &responseDelivery{server: s, audience: selected.Key(), generation: generation, connection: connection}
+	d := &responseDelivery{server: s, ctx: r.Context(), head: r.Method == http.MethodHead, view: view, audience: selected.Key(), generation: generation, connection: connection}
 	if s.deliveries == nil {
 		s.deliveries = make(map[*responseDelivery]struct{})
 	}
@@ -66,6 +70,9 @@ func (s *Server) invalidateDeliveries(selected identity.Audience) {
 }
 
 func (d *responseDelivery) write(w http.ResponseWriter, body []byte) {
+	if !d.server.revalidateRead(w, d.ctx, d.view) {
+		return
+	}
 	if !d.current() {
 		// The caller set the success body's cache headers before deciding;
 		// writeError replaces them so the transient 503 is never stored.
@@ -73,9 +80,47 @@ func (d *responseDelivery) write(w http.ResponseWriter, body []byte) {
 		writeError(w, http.StatusServiceUnavailable, "audience policy changed; retry request")
 		return
 	}
+	if d.head {
+		return
+	}
 	if _, err := w.Write(body); err == nil {
 		// Flush while the transport is still registered for revocation. net/http
 		// otherwise flushes small buffered bodies after the handler has returned.
 		_ = http.NewResponseController(w).Flush()
 	}
+}
+
+// verifyRead accepts both legacy authorizers and providers that distinguish
+// service failures from authoritative denials.
+func (s *Server) verifyRead(ctx context.Context, token string) (identity.ReadPrincipal, bool, error) {
+	if provider, ok := s.readAuth.(interface {
+		VerifyRead(context.Context, string) (identity.ReadPrincipal, bool, error)
+	}); ok {
+		return provider.VerifyRead(ctx, token)
+	}
+	p, ok := s.readAuth.AuthorizeRead(ctx, token)
+	return p, ok, ctx.Err()
+}
+
+func readUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeError(w, http.StatusServiceUnavailable, "read authorization unavailable")
+}
+
+// Recheck the exact principal after query and encoding, before committing
+// headers. Anonymous public and explicitly embedded views have no bearer.
+func (s *Server) revalidateRead(w http.ResponseWriter, ctx context.Context, view requestView) bool {
+	if view.token == "" {
+		return true
+	}
+	p, ok, err := s.verifyRead(ctx, view.token)
+	if err != nil || ctx.Err() != nil {
+		readUnavailable(w)
+		return false
+	}
+	if !ok || !p.AuthorizationEqual(view.principal) || (view.audience.Kind != "" && !p.Allows(view.audience)) {
+		writeError(w, http.StatusForbidden, "read authorization changed; retry with current credentials")
+		return false
+	}
+	return true
 }

@@ -84,7 +84,7 @@ func (s *Server) serveEventEvidence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "event evidence unavailable (historian disabled)")
 		return
 	}
-	delivery := s.beginDelivery(r, view.audience)
+	delivery := s.beginDelivery(r, view)
 	defer delivery.finish()
 	q, err := eventEvidenceParams(r, view)
 	if err != nil {
@@ -132,23 +132,9 @@ func (s *Server) serveEventEvidence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "encode failed")
 		return
 	}
-	// Recheck after the database read and encoding: grants can be revoked while
-	// either operation is in flight.
-	principal, authorized := s.readAuth.AuthorizeRead(ctx, view.token)
-	if ctx.Err() != nil {
-		writeError(w, http.StatusGatewayTimeout, "event evidence query timed out")
-		return
-	}
-	if !authorized || !principal.AuthorizationEqual(view.principal) || !principal.Allows(view.audience) {
-		writeError(w, http.StatusForbidden, "read authorization changed; retry with current credentials")
-		return
-	}
 	w.Header().Set("Content-Type", "application/json")
 	controller := http.NewResponseController(w)
 	_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
-	if r.Method == http.MethodHead {
-		body = nil
-	}
 	delivery.write(w, body)
 }

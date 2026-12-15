@@ -23,7 +23,7 @@ func (s *Server) serveGPSYUMA(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	delivery := s.beginDelivery(r, view.audience)
+	delivery := s.beginDelivery(r, view)
 	defer delivery.finish()
 
 	now := s.now()
@@ -36,9 +36,7 @@ func (s *Server) serveGPSYUMA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="current.alm"`)
 	s.setAudienceCacheHeaders(w, view.audience)
-	if r.Method != http.MethodHead {
-		delivery.write(w, body)
-	}
+	delivery.write(w, body)
 }
 
 func buildGPSYUMAStable(st *state.Store, now time.Time) ([]byte, bool) {

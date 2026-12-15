@@ -129,6 +129,72 @@ struct AudienceNetworkingTests {
 
     @MainActor
     @Test
+    func unavailableReadAuthorizationRecoversOnNextPoll() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "integrity-station-outage-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let baseURL = try #require(URL(string: "https://collector.invalid"))
+        let audience = try #require(ReadAudience("organization:customer-a"))
+        let session = try #require(
+            ReadSession(
+                baseURL: baseURL,
+                principalID: "viewer-a",
+                audience: audience,
+                authorizationRevision: "grant-v1",
+                token: "temporary-token"
+            )
+        )
+        let payload = try JSONDecoder().decode(
+            ObserversPayload.self,
+            from: Data(#"{"schema":"2.0","audience":"organization:customer-a","observers":[{"id":"private-station"}]}"#.utf8)
+        )
+        let cache = SnapshotCache(directory: directory)
+        try await cache.saveObservers(
+            ObserversSnapshot(receivedAt: Date(), scope: session.cacheKey, serverTime: nil, payload: payload),
+            for: session.cacheKey
+        )
+        try await cache.saveCursor("private-cursor", for: session.cacheKey)
+
+
+        final class Availability: @unchecked Sendable {
+            private let lock = NSLock()
+            private var ready = false
+            func recover() { lock.withLock { ready = true } }
+            var available: Bool { lock.withLock { ready } }
+        }
+        let service = Availability()
+        URLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if service.available && path.hasSuffix("/audiences") {
+                let data = Data(#"{"ok":true,"data":{"schema":"2.0","principal":"viewer-a","revision":"grant-v1","audiences":["public","organization:customer-a"]}}"#.utf8)
+                return (Self.response(for: request, status: 200), data)
+            }
+            if service.available && path.hasSuffix("/observers") {
+                let data = Data(#"{"ok":true,"data":{"schema":"2.0","audience":"organization:customer-a","observers":[{"id":"restored"}]}}"#.utf8)
+                return (Self.response(for: request, status: 200), data)
+            }
+            return (Self.response(for: request, status: 503), Data())
+        }
+        defer { URLProtocolStub.handler = nil }
+        let network = Self.stubbedSession()
+        let store = StationStore(feedClient: FeedClient(session: network), eventStream: EventStream(session: network), cache: cache)
+        store.start(session: session, stationIDs: ["private-station", "restored"])
+        #expect(await eventually { store.errorMessage != nil })
+        #expect(!store.authorizationLost)
+        #expect(try await cache.loadCursor(for: session.cacheKey) == "private-cursor")
+        #expect(try await cache.loadObservers(for: session.cacheKey) != nil)
+        service.recover()
+        for _ in 0..<400 where store.observers.first?.id != "restored" {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(store.observers.first?.id == "restored")
+        #expect(store.activeSession?.cacheKey == session.cacheKey)
+        await store.disconnect(clearCachedScope: false)
+    }
+
+    @MainActor
+    @Test
     func revokedAudienceErasesItsPrivateSnapshotAndCursor() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "integrity-station-revocation-\(UUID().uuidString)", directoryHint: .isDirectory)

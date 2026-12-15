@@ -135,3 +135,32 @@ func TestReadAuthorizationIsDigestCachedAndExplicit(t *testing.T) {
 		t.Fatalf("read invalidation did not force lookup, calls=%d", calls)
 	}
 }
+
+func TestReadOutageAndInvalidationRetry(t *testing.T) {
+	p := newProvider(time.Minute, slog.Default(), nil)
+	calls := 0
+	p.lookupRead = func(ctx context.Context, digest string) (identity.ReadPrincipal, bool, error) {
+		calls++
+		switch calls {
+		case 1:
+			return identity.ReadPrincipal{}, false, context.DeadlineExceeded
+		case 2:
+			p.InvalidateAll()
+		case 4:
+			return identity.ReadPrincipal{}, false, nil
+		}
+		return identity.ReadPrincipal{ID: "reader", Revision: "1", AudienceGrants: []identity.Audience{{Kind: identity.AudienceOperator, ID: "local"}}}, true, nil
+	}
+	for i := 0; i < 2; i++ {
+		if _, ok, err := p.VerifyRead(context.Background(), "read"); ok || !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("attempt %d %v %v", i, ok, err)
+		}
+	}
+	if got, ok, err := p.VerifyRead(context.Background(), "read"); !ok || err != nil || got.ID != "reader" {
+		t.Fatalf("recovery %v %v %v", got, ok, err)
+	}
+	p.InvalidateAll()
+	if _, ok, err := p.VerifyRead(context.Background(), "read"); ok || err != nil {
+		t.Fatalf("revocation %v %v", ok, err)
+	}
+}

@@ -240,8 +240,14 @@ func newProvider(ttl time.Duration, log *slog.Logger, lookup observerLookup) *Pr
 // AuthorizeRead resolves a bearer token to one principal and its explicit
 // private audience grants. The cache key is only the token digest.
 func (p *Provider) AuthorizeRead(ctx context.Context, token string) (identity.ReadPrincipal, bool) {
+	principal, allowed, _ := p.VerifyRead(ctx, token)
+	return principal, allowed
+}
+
+// VerifyRead reports an error when a denial is not authoritative.
+func (p *Provider) VerifyRead(ctx context.Context, token string) (identity.ReadPrincipal, bool, error) {
 	if p.lookupRead == nil {
-		return identity.ReadPrincipal{}, false
+		return identity.ReadPrincipal{}, false, ErrUnavailable
 	}
 	sum := sha256.Sum256([]byte(token))
 	digest := hex.EncodeToString(sum[:])
@@ -251,14 +257,14 @@ func (p *Provider) AuthorizeRead(ctx context.Context, token string) (identity.Re
 	if entry, ok := p.readers[digest]; ok {
 		if now.Before(entry.expires) {
 			p.mu.Unlock()
-			return cloneReadPrincipal(entry.principal), entry.allowed
+			return cloneReadPrincipal(entry.principal), entry.allowed, nil
 		}
 		delete(p.readers, digest)
 	}
 	if until, ok := p.deniedReaders[digest]; ok {
 		if now.Before(until) {
 			p.mu.Unlock()
-			return identity.ReadPrincipal{}, false
+			return identity.ReadPrincipal{}, false, nil
 		}
 		delete(p.deniedReaders, digest)
 	}
@@ -268,12 +274,15 @@ func (p *Provider) AuthorizeRead(ctx context.Context, token string) (identity.Re
 		case <-inflight.done:
 		case <-ctx.Done():
 			// This caller gave up; the leader still finishes and caches for the rest.
-			return identity.ReadPrincipal{}, false
+			return identity.ReadPrincipal{}, false, fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
 		}
-		if inflight.err != nil || !inflight.trusted {
-			return identity.ReadPrincipal{}, false
+		if inflight.err != nil {
+			return identity.ReadPrincipal{}, false, fmt.Errorf("%w: %w", ErrUnavailable, inflight.err)
 		}
-		return cloneReadPrincipal(inflight.read), inflight.allowed
+		if !inflight.trusted {
+			return identity.ReadPrincipal{}, false, fmt.Errorf("%w: lookup raced a cache invalidation", ErrUnavailable)
+		}
+		return cloneReadPrincipal(inflight.read), inflight.allowed, nil
 	}
 	flight := &lookupFlight{done: make(chan struct{}), generation: p.generation}
 	p.flightReaders[digest] = flight
@@ -308,10 +317,13 @@ func (p *Provider) AuthorizeRead(ctx context.Context, token string) (identity.Re
 	p.mu.Unlock()
 	close(flight.done)
 
-	if err != nil || !trusted {
-		return identity.ReadPrincipal{}, false
+	if err != nil {
+		return identity.ReadPrincipal{}, false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	return cloneReadPrincipal(principal), allowed
+	if !trusted {
+		return identity.ReadPrincipal{}, false, fmt.Errorf("%w: lookup raced a cache invalidation", ErrUnavailable)
+	}
+	return cloneReadPrincipal(principal), allowed, nil
 }
 
 // ErrUnavailable reports that a credential could not be verified right now — a

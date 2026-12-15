@@ -223,7 +223,7 @@ func TestInvalidationInterruptsWriteWithoutWaitingForConsumer(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 	req := httptest.NewRequest("GET", "/", nil).WithContext(connectionContext(context.Background(), server))
-	delivery := s.beginDelivery(req, s.audience)
+	delivery := s.beginDelivery(req, requestView{audience: s.audience})
 	defer delivery.finish()
 	w := &transportWriter{server, make(chan struct{}), make(http.Header)}
 	done := make(chan struct{})
@@ -245,5 +245,91 @@ func TestInvalidationInterruptsWriteWithoutWaitingForConsumer(t *testing.T) {
 	n, _ := client.Read(body)
 	if n != 0 {
 		t.Fatal("withdrawn body escaped after reset")
+	}
+}
+
+type gatedRead struct {
+	first          bool
+	principal      identity.ReadPrincipal
+	ready, release chan struct{}
+}
+
+func (g *gatedRead) AuthorizeRead(_ context.Context, token string) (identity.ReadPrincipal, bool) {
+	if token == "independent" {
+		return g.principal, true
+	}
+	if !g.first {
+		g.first = true
+		return g.principal, true
+	}
+	close(g.ready)
+	<-g.release
+	return identity.ReadPrincipal{}, false
+}
+
+func TestFinalReadAuthorization(t *testing.T) {
+	for _, path := range []string{"/gnss/api/v2/observers", "/gnss/api/events", "/gnss/api/events/summary", "/gnss/api/events/conditions", "/gnss/api/v2/audiences"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			t.Run(method+path, func(t *testing.T) {
+				s := newTestServer(nil, &fakeConditions{})
+				a := &gatedRead{principal: identity.ReadPrincipal{ID: "reader", Revision: "1", AudienceGrants: []identity.Audience{s.audience}}, ready: make(chan struct{}), release: make(chan struct{})}
+				s.readAuth = a
+				request := func(token string) *httptest.ResponseRecorder {
+					w := httptest.NewRecorder()
+					r := httptest.NewRequest(method, path, nil)
+					r.Header.Set("Authorization", "Bearer "+token)
+					s.http.Handler.ServeHTTP(w, r)
+					return w
+				}
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() { done <- request("withdrawing") }()
+				select {
+				case <-a.ready:
+				case w := <-done:
+					t.Fatalf("missed final check %d %s", w.Code, w.Body)
+				case <-time.After(time.Second):
+					t.Fatal("blocked")
+				}
+				if w := request("independent"); w.Code != 200 {
+					t.Errorf("other reader %d %s", w.Code, w.Body)
+				}
+				close(a.release)
+				w := <-done
+				if w.Code != 403 || strings.Contains(w.Body.String(), "data") || strings.Contains(w.Header().Get("Cache-Control"), "public") {
+					t.Fatalf("leaked %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}
+
+type retryRead struct {
+	fixedReadAuthorizer
+	unavailableAt int
+}
+
+func (a *retryRead) VerifyRead(ctx context.Context, token string) (identity.ReadPrincipal, bool, error) {
+	a.unavailableAt--
+	if a.unavailableAt == 0 {
+		return identity.ReadPrincipal{}, false, context.DeadlineExceeded
+	}
+	p, ok := a.AuthorizeRead(ctx, token)
+	return p, ok, nil
+}
+func TestReadUnavailableFailsClosedThenRetries(t *testing.T) {
+	for _, path := range []string{"/gnss/api/v2/audiences", "/gnss/api/events", "/gnss/api/v2/observers"} {
+		for _, at := range []int{1, 2} {
+			s := newTestServer(nil, &fakeConditions{})
+			s.readAuth = &retryRead{fixedReadAuthorizer{"reader": {ID: "viewer", Revision: "1", AudienceGrants: []identity.Audience{s.audience}}}, at}
+			for _, status := range []int{503, 200} {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest("GET", path, nil)
+				r.Header.Set("Authorization", "Bearer reader")
+				s.http.Handler.ServeHTTP(w, r)
+				if w.Code != status || status == 503 && (w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "data")) {
+					t.Fatalf("%s check %d %d %s", path, at, w.Code, w.Body)
+				}
+			}
+		}
 	}
 }

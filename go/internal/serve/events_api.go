@@ -69,7 +69,7 @@ func (s *Server) serveEventsQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "events history unavailable (historian disabled)")
 		return
 	}
-	delivery := s.beginDelivery(r, view.audience)
+	delivery := s.beginDelivery(r, view)
 	defer delivery.finish()
 	q := r.URL.Query()
 	now := s.now()
@@ -227,7 +227,7 @@ func (s *Server) serveEventsSummary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "events history unavailable (historian disabled)")
 		return
 	}
-	delivery := s.beginDelivery(r, view.audience)
+	delivery := s.beginDelivery(r, view)
 	defer delivery.finish()
 	hoursRaw, err := atoiParam(r.URL.Query().Get("hours"), summaryDefaultHours)
 	if err != nil {
