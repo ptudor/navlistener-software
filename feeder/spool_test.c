@@ -11,6 +11,14 @@
 #include <sys/wait.h>
 #include <pthread.h>
 #include <zstd.h>
+#include <openssl/ssl.h>
+static int fail_seek, deny_unlink;
+static int test_seek(FILE *f, off_t off, int whence) {
+    if (fail_seek) { errno = EIO; return -1; }
+    return fseeko(f, off, whence);
+}
+#define fseeko test_seek
+#define SSL_write(ssl,buf,len) ((ssl) ? SSL_write(ssl,buf,len) : (len))
 static FILE *fault_file;
 static int fail_open, fail_read, reads, read_error;
 static const char *fault_path;
@@ -57,6 +65,8 @@ static _Noreturn void test_exit(int);
 #define ZSTD_CStreamOutSize test_ZSTD_CStreamOutSize
 #define main navfeeder_main
 #include "navfeeder.c"
+#undef fseeko
+#undef SSL_write
 #undef main
 #undef link
 #undef fopen
@@ -157,6 +167,7 @@ static int test_ferror(FILE *f) {
     return (f == fault_file && read_error) || ferror(f);
 }
 static int test_unlink(const char *path) {
+    if (deny_unlink) { errno = EACCES; return -1; }
     const char *keep = getenv("NAVFEEDER_TEST_KEEP_ACKED");
     if (keep && g_spool.disk_max_seq && !strcmp(keep, path)) { errno = EACCES; return -1; }
     return unlink(path);
@@ -336,6 +347,89 @@ static void authority_matrix(void) {
     assert(!numeric_host("192.0.2.10.example"));
 }
 
+static void replay_budget(const char *path) {
+    for (unsigned mode = 0; mode < 4; mode++) {
+        fixture(path,0);
+        struct spool live, old;
+        assert(!spool_init(&live,1,NULL,1000) && !spool_init(&old,1,path,0));
+        assert(spool_recover(&old)==1);
+        if (mode == 1) assert(!unlink(path));
+        if (mode == 3) {
+            struct disk_cursor cur = {.off=SPOOL_HDR_LEN};
+            assert(!disk_stalled(&old,EIO,0,&cur));
+            old.disk_stall_since -= REPLAY_RETIRE_STUCK_S;
+            assert(disk_stalled(&old,EIO,0,&cur));
+        } else {
+            old.acked = old.seq;
+            deny_unlink = mode == 2;
+            disk_maybe_delete(&old);
+            if (deny_unlink) {
+                replay_retire_stuck(&old);
+                old.retire_stuck_since -= REPLAY_RETIRE_STUCK_S;
+                disk_maybe_delete(&old);
+                replay_retire_stuck(&old);
+                deny_unlink = 0;
+            }
+        }
+        assert(!old.disk_max_seq && old.removed == (mode < 2));
+        for (unsigned retained = 500; retained <= 1500; retained += 500) {
+            live.retained_bytes = retained;
+            release_reservation(&live,&old);
+            uint64_t remaining = retained - (old.removed ? old.retained_bytes : 0);
+            assert(live.retained_bytes == remaining);
+            assert(disk_allowance(&live) == (remaining < 1000 ? 1000-remaining : 0));
+        }
+        if (!old.removed) assert(!unlink(path));
+        spool_free_stack(&old);
+        spool_free_stack(&live);
+    }
+}
+
+static void stalled_scan(const char *path) {
+    for (int mode = 0; mode < 4; mode++) {
+        fixture(path, 0);
+        assert(!spool_init(&g_spool, 2, path, 4096));
+        assert(spool_recover(&g_spool) == 1);
+        g_spool.disk_append_disabled = 0;
+        struct tls_io io = {.mu = PTHREAD_MUTEX_INITIALIZER};
+        struct conn c = {.io = &io, .spool = &g_spool};
+        struct disk_cursor cursor = {0};
+        uint64_t sent = 0;
+        fail_read = 3;
+        assert(disk_drain(&g_spool, &c, &sent, &cursor) == 1);
+        assert(sent == 1 && accept_ack(&c, 1));
+        fail_read = mode == 1 ? 2 : 0;
+        fail_seek = mode == 2;
+        if (mode == 3) assert(!truncate(path, SPOOL_HDR_LEN+12+RECORD_HDR+15));
+        if (!mode) {
+            assert(disk_drain(&g_spool, &c, &sent, &cursor) == 2);
+            assert(sent == 3 && !g_spool.disk_stall_since);
+        } else {
+            assert(!disk_drain(&g_spool, &c, &sent, &cursor));
+            assert(g_spool.disk_max_seq == 3 && g_spool.disk_stall_since);
+            g_spool.disk_stall_since -= REPLAY_RETIRE_STUCK_S;
+            assert(!disk_drain(&g_spool, &c, &sent, &cursor));
+            fail_read = fail_seek = 0;
+            assert(!g_spool.disk_max_seq && g_spool.disk_append_disabled);
+            unsigned char data[RECORD_HDR] = {0};
+            assert(spool_append(&g_spool,data,sizeof data) == 4);
+            assert(!send_data(&c,4,data,sizeof data) && accept_ack(&c,4));
+            disk_maybe_delete(&g_spool);
+            unsigned char before[1024],after[1024];
+            size_t n = bytes(path,before);
+            assert(n && spool_recover(&g_spool) == (mode == 3 ? -1 : 1));
+            assert(bytes(path,after) == n && !memcmp(before,after,n));
+            if (mode == 3) {
+                char marker[PATH_MAX];
+                assert(repair_marker(path,marker) && !unlink(marker));
+            }
+        }
+        assert(!unlink(path));
+        pthread_mutex_destroy(&io.mu);
+        spool_free_stack(&g_spool);
+    }
+}
+
 static void exclusive_owner(const char *path) {
     char alias[PATH_MAX], other[PATH_MAX], archive[PATH_MAX];
     snprintf(alias, sizeof alias, "%s.alias", path);
@@ -425,6 +519,8 @@ int main(int argc, char **argv) {
     strcpy(g_session, "fresh"); fault_path = path;
     authority_matrix();
     exclusive_owner(path);
+    stalled_scan(path);
+    replay_budget(path);
     ack_ceiling();
     fixture(path, 0);
     fail_open = 1; check_preserved(path, -1); fail_open = 0;

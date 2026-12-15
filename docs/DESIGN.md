@@ -364,6 +364,13 @@ debounced alert state machine; the compact live-feed contract
 
 ### C spool recovery and migration
 
+The feeder holds an exclusive sibling lock for the lifetime of the process.
+An open, seek or read failure that stalls the same record for 30 seconds releases
+the delivery loop while preserving the file. A damaged record or a short file
+within a previously complete extent leaves a hidden `.filename.repair` marker
+beside the spool. Remove the marker only after repairing the file, then restart
+the feeder to retry recovery.
+
 The NAVSPO01 bytes are unchanged. At startup, a valid prior-run `--spool-file F` is moved to `F.replay.<session>` with a hard link and directory fsync before the old name is removed. Existing replay files are discovered on every restart. They are immutable and sent on separate GNF1 connections under their original session; after durable ACK and removal, the consumer advances to the next file and finally the current capture session. New captures always start a fresh random session, including while old files wait for the collector. Missing entropy delays startup instead of deriving a repeatable identity from an RTC-less clock. Older builds must not be used to drain this new multi-file layout.
 
 Retained files share the configured disk byte budget with the current file, and at most 256 replay files are admitted at startup (at that cap the current file is preserved but not archived, disk overflow is disabled for the run, and live delivery waits behind the admitted files). A fully acknowledged replay file that cannot be removed (permissions, an immutable flag) is retired from the replay list anyway after 30 seconds of failed removal, with one log line: its records are durably acknowledged, so the re-delivery after the next restart is dedup-safe, and the live session is never blocked behind it. Failures to read, validate, archive, or enumerate evidence disable new disk overflow for that run while fresh RAM capture continues. Original uncertain files remain for filesystem repair and a restart; they are never overwritten. Only a clean EOF permits discarding a torn final record; corrupt lengths, nonincreasing sequences, short session headers, and read errors preserve the file. Recognizable pre-session headerless records remain unsupported and are discarded with a diagnostic.

@@ -208,6 +208,7 @@ struct spool {
 	char session[65]; /* immutable: recovered spools are replay-only */
 	struct spool *next;
 	uint64_t retained_bytes; /* reservation against the shared disk budget */
+	int removed; /* replay reservation released only on confirmed absence */
 	struct frame *ring;
 	size_t cap, head, count;
 	uint64_t seq;     /* last assigned sequence */
@@ -234,11 +235,9 @@ struct spool {
 	/* replay spools only: monotonic second the file was first found fully acked
 	 * yet not removable (see replay_retire_stuck); 0 = not stuck */
 	time_t retire_stuck_since;
-	/* monotonic second disk_drain first failed to open this file with a retryable error
-	 * (EACCES, EMFILE, ...) in the current run of consecutive failures; 0 = opening works.
-	 * Bounds how long an unreadable spool may stall delivery (see disk_open_failed).
-	 * Mutated under mu. */
-	time_t disk_open_fail_since;
+	/* Last stalled generation and record boundary, across reconnects. */
+	time_t disk_stall_since;
+	uint64_t stall_gen, stall_off;
 	pthread_mutex_t mu;
 	/* set only after pthread_mutex_init succeeded. spool_free must
 	 * never pthread_mutex_destroy an object that was never initialized, and no
@@ -391,11 +390,26 @@ static int session_charset_ok(const char *s, size_t n) {
 	return 1;
 }
 
+/* A file known to have lost previously complete bytes must never be
+ * mistaken for a torn final append at restart. Keep the marker out of the
+ * replay namespace. An operator can remove it after repairing the file. */
+static int repair_marker(const char *path, char name[PATH_MAX]) {
+	const char *base = strrchr(path, '/');
+	base = base ? base + 1 : path;
+	return snprintf(name, PATH_MAX, "%.*s.%s.repair", (int)(base-path), path, base) < PATH_MAX;
+}
+
 /* Recovery returns 1 for a validated replay-only prefix, 0 for absent/empty/
  * explicitly unsupported legacy files, and -1 for uncertainty. Only clean EOF can
  * authorize torn-tail repair. Read errors and corruption preserve every original
  * byte and disable this file's recovery, with an operator-visible diagnostic. */
 static int spool_recover(struct spool *s) {
+	char marker[PATH_MAX];
+	struct stat st;
+	if (!repair_marker(s->path, marker) || !lstat(marker, &st) || errno != ENOENT) {
+		log_msg("disk spool %s requires repair before recovery", s->path);
+		return -1;
+	}
 	FILE *r = fopen(s->path, "rb");
 	if (!r) {
 		if (errno == ENOENT) return 0;
@@ -629,7 +643,6 @@ static void spool_recover_all(struct spool *current) {
 	DIR *d = opendir(dir);
 	if (!d) goto failed;
 	unsigned files = 0;
-	uint64_t retained = 0;
 	int failed = 0;
 	struct dirent *e;
 	for (;;) {
@@ -653,7 +666,7 @@ static void spool_recover_all(struct spool *current) {
 			break;
 		}
 		int rc = spool_recover(old);
-		if (rc == 1) { old->next = g_replays; g_replays = old; retained += old->retained_bytes; }
+		if (rc == 1) { old->next = g_replays; g_replays = old; }
 		else { if (rc < 0) failed = 1; spool_free(old); }
 	}
 	closedir(d);
@@ -673,9 +686,12 @@ static void spool_recover_all(struct spool *current) {
 		for (struct spool *p = g_replays; p; p = p->next)
 			if (!strcmp(p->session, old->session)) duplicate = 1;
 		if (duplicate) spool_free(old);
-		else { old->next = g_replays; g_replays = old; retained += old->retained_bytes; }
+		else { old->next = g_replays; g_replays = old; }
 	} else { if (rc != 0) failed = 1; spool_free(old); }
-	current->disk_max_bytes = retained < current->disk_max_bytes ? current->disk_max_bytes - retained : 0;
+	for (struct spool *p = g_replays; p; p = p->next) {
+		if (UINT64_MAX - current->retained_bytes < p->retained_bytes) goto failed;
+		current->retained_bytes += p->retained_bytes;
+	}
 	/* A random collision must never extend a recovered identity. */
 	for (;;) {
 		int collision = 0;
@@ -736,6 +752,21 @@ static void disk_rollback(struct spool *s) {
 	}
 }
 
+static uint64_t disk_allowance(const struct spool *s) {
+	return s->retained_bytes >= s->disk_max_bytes ? 0 : s->disk_max_bytes - s->retained_bytes;
+}
+
+/* The replay reader has joined. Only the live producer can race this update. */
+static void release_reservation(struct spool *live, const struct spool *replay) {
+	if (!replay->removed) return;
+	pthread_mutex_lock(&live->mu);
+	if (replay->retained_bytes <= live->retained_bytes)
+		live->retained_bytes -= replay->retained_bytes;
+	else
+		live->disk_append_disabled = 1;
+	pthread_mutex_unlock(&live->mu);
+}
+
 static void disk_put(struct spool *s, uint64_t seq, const unsigned char *data, uint32_t len) {
 	/* regression fix/regression fix verification correction: disk_w == NULL normally means "reopen lazily",
 	 * so it cannot also represent a failed repair. Once the on-disk tail/boundary is
@@ -765,7 +796,8 @@ static void disk_put(struct spool *s, uint64_t seq, const unsigned char *data, u
 	}
 	uint64_t rec = 12 + (uint64_t)len;
 	uint64_t hdr_need = (s->disk_bytes == 0) ? SPOOL_HDR_LEN : 0;
-	if (s->disk_bytes + hdr_need + rec > s->disk_max_bytes) {
+	uint64_t allowance = disk_allowance(s);
+	if (s->disk_bytes > allowance || hdr_need + rec > allowance - s->disk_bytes) {
 		s->disk_dropped++;
 		/* The file is freed only once EVERY record in it is acked, so an ack stream that
 		 * flows but lags behind the ring's span keeps appending behind a growing acked
@@ -2022,7 +2054,7 @@ static int handshake(struct tls_io *io, const struct opts *o, const char *sessio
  * on (observer, session, seq)), lands here again after the same bound, and says
  * so — bounded churn, logged, instead of a feeder that only ever sends PINGs
  * (astra-6 verification of regression fix). The same bound limits how long an
- * unreadable spool file may stall delivery (disk_open_failed). Overridable at compile
+ * unreadable spool file may stall delivery (disk_stalled). Overridable at compile
  * time (-DREPLAY_RETIRE_STUCK_S=1) so a host test can drive both bounds in seconds. */
 #ifndef REPLAY_RETIRE_STUCK_S
 #define REPLAY_RETIRE_STUCK_S 30
@@ -2053,6 +2085,7 @@ static void disk_maybe_delete(struct spool *s) {
 	if (s->path && s->disk_max_seq != 0 && s->acked >= s->disk_max_seq) {
 		if (s->disk_w) { fclose(s->disk_w); s->disk_w = NULL; }
 		if (unlink(s->path) == 0 || errno == ENOENT) {
+			if (s != &g_spool) s->removed = 1;
 			cleared_bytes = s->disk_bytes;
 			s->disk_max_seq = s->disk_bytes = s->disk_min_seq = 0;
 			s->disk_append_disabled = 0;
@@ -2085,7 +2118,7 @@ static void disk_maybe_delete(struct spool *s) {
  * serve_collector, initialized {0,0} for every new connection. */
 struct disk_cursor { uint64_t off, gen; };
 
-/* disk_open_failed handles disk_drain's fopen failure on a file that still has frames
+/* disk_stalled handles a stalled open, seek or record read on a file that still has frames
  * pending past sent_upto. Returns 1 when the spool's disk accounting was reset (nothing is
  * left to drain from that file), 0 when the caller should keep retrying. Without it an
  * unopenable file stalled ALL delivery forever: a replay spool stuck at the head of the
@@ -2108,20 +2141,36 @@ struct disk_cursor { uint64_t off, gen; };
  *     ring flows again, and the file is preserved for the next start, where its unacked
  *     records replay. Nothing is counted as dropped in that case; the records still exist.
  * Logs once per event; disk_drain's throttled line covers the retry window. */
-static int disk_open_failed(struct spool *s, int open_err, uint64_t sent_upto) {
+static int disk_stalled(struct spool *s, int open_err, uint64_t sent_upto, struct disk_cursor *cur) {
 	time_t now = monotonic_s();
 	int replay = s != &g_spool;
 	int gone = open_err == ENOENT;
 	pthread_mutex_lock(&s->mu);
+	if (cur->gen != s->disk_gen) { pthread_mutex_unlock(&s->mu); return 0; }
 	if (!gone) {
-		if (s->disk_open_fail_since == 0) s->disk_open_fail_since = now ? now : 1; /* 0 means "never" */
-		if (now - s->disk_open_fail_since < REPLAY_RETIRE_STUCK_S) { pthread_mutex_unlock(&s->mu); return 0; }
+		if (!s->disk_stall_since || cur->gen != s->stall_gen || cur->off > s->stall_off) {
+			s->stall_gen = cur->gen;
+			s->stall_off = cur->off;
+			s->disk_stall_since = now ? now : 1;
+		}
+		if (now - s->disk_stall_since < REPLAY_RETIRE_STUCK_S) { pthread_mutex_unlock(&s->mu); return 0; }
 	}
 	uint64_t pending = s->disk_max_seq > sent_upto ? s->disk_max_seq - sent_upto : 0;
 	const char *path = s->path;
 	if (s->disk_w) { fclose(s->disk_w); s->disk_w = NULL; }
+	if (!gone) {
+		struct stat st;
+		if (open_err == EILSEQ || (!stat(path, &st) && (uint64_t)st.st_size < s->disk_bytes)) {
+			char marker[PATH_MAX];
+			int fd = repair_marker(path, marker)
+				? open(marker, O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW, 0600) : -1;
+			if (fd >= 0) { close(fd); sync_parent_dir(marker); }
+			else log_msg("could not mark damaged spool %s for repair", path);
+		}
+	}
 	s->disk_max_seq = 0;
-	s->disk_open_fail_since = 0;
+	s->disk_stall_since = 0;
+	if (replay && gone) s->removed = 1;
 	if (!replay) {
 		s->disk_bytes = s->disk_min_seq = 0;
 		s->disk_gen++; /* cursors must not resume into a file that no longer matches the accounting */
@@ -2170,18 +2219,18 @@ static int disk_open_failed(struct spool *s, int open_err, uint64_t sent_upto) {
 static int disk_drain(struct spool *s, struct conn *c, uint64_t *sent_upto, struct disk_cursor *cur) {
 	pthread_mutex_lock(&s->mu);
 	const char *path = s->path;
-	uint64_t dmax = s->disk_max_seq;
+	uint64_t dmax = s->disk_max_seq, end = s->disk_bytes;
 	uint64_t gen = s->disk_gen;
 	pthread_mutex_unlock(&s->mu);
-	if (cur->gen != gen) { cur->off = 0; cur->gen = gen; }
+	if (cur->gen != gen || !cur->off) { cur->off = SPOOL_HDR_LEN; cur->gen = gen; }
 	if (!path || dmax <= *sent_upto) return 0;
 
 	FILE *r = fopen(path, "rb");
 	if (!r) {
 		int open_err = errno;
 		/* A vanished file, or one unreadable past the retry bound, is resolved for good
-		 * (retired or reset) by disk_open_failed; nothing is left to drain from it. */
-		if (disk_open_failed(s, open_err, *sent_upto)) return 0;
+		 * (retired or reset) by disk_stalled; nothing is left to drain from it. */
+		if (disk_stalled(s, open_err, *sent_upto, cur)) return 0;
 		/* regression fix follow-up: an unopenable spool file (fd exhaustion, external
 		 * unlink) is otherwise indistinguishable from "nothing to drain" while
 		 * disk_max_seq stays ahead of sent_upto — the caller paces its retry
@@ -2198,28 +2247,27 @@ static int disk_drain(struct spool *s, struct conn *c, uint64_t *sent_upto, stru
 		}
 		return 0;
 	}
-	/* Opening works: any run of consecutive open failures is over. */
-	pthread_mutex_lock(&s->mu);
-	s->disk_open_fail_since = 0;
-	pthread_mutex_unlock(&s->mu);
-	if (cur->off < SPOOL_HDR_LEN)
-		cur->off = SPOOL_HDR_LEN; /* records start after the regression fix session header */
-	if (fseeko(r, (off_t)cur->off, SEEK_SET) != 0) {
-		cur->off = SPOOL_HDR_LEN; /* seek failure: fall back to the always-safe full rescan */
-		if (fseeko(r, (off_t)cur->off, SEEK_SET) != 0) {
-			fclose(r);
-			return 0; /* even the header skip failed; retry next round */
+	/* Read only the committed extent from the same snapshot as dmax.
+	 * Concurrent appends belong to the next pass. */
+	int sent = 0, fault = 0;
+	if (fseeko(r, (off_t)cur->off, SEEK_SET)) fault = EIO;
+	while (!fault && cur->off < end) {
+		unsigned char hdr[12], data[GNF_RECORD];
+		if (fread(hdr, 1, sizeof hdr, r) != sizeof hdr || ferror(r)) {
+			fault = ferror(r) ? EIO : EILSEQ;
+			break;
 		}
-	}
-	int sent = 0;
-	for (;;) {
-		unsigned char hdr[12];
-		if (fread(hdr, 1, 12, r) != 12) break;
 		uint64_t seq = rd_be64(hdr);
 		uint32_t len = rd_be32(hdr + 8);
-		if (len > GNF_RECORD) break; /* truncated/corrupt tail record */
-		unsigned char data[GNF_RECORD];
-		if (len && fread(data, 1, len, r) != len) break;
+		if (!seq || seq > dmax || len < RECORD_HDR || len > GNF_RECORD ||
+		    sizeof hdr + len > end - cur->off || (seq == dmax) != (sizeof hdr + len == end - cur->off)) {
+			fault = EILSEQ;
+			break;
+		}
+		if (fread(data, 1, len, r) != len || ferror(r)) {
+			fault = ferror(r) ? EIO : EILSEQ;
+			break;
+		}
 		if (seq > *sent_upto) {
 			/* Cursor deliberately NOT advanced past this record on failure: the
 			 * connection is dead and the next one starts a fresh cursor anyway. */
@@ -2230,20 +2278,12 @@ static int disk_drain(struct spool *s, struct conn *c, uint64_t *sent_upto, stru
 		cur->off += 12 + (uint64_t)len; /* complete record handled (sent or skipped) */
 	}
 	fclose(r);
-	/* the scan ended before reaching disk_max_seq on an openable file — a
-	 * torn/short record (which the disk_put rollback fix now prevents from persisting,
-	 * but a spool written by an older build or an external corruption could still show).
-	 * Log it rate-limited (mirroring the fopen-failure path) so the otherwise-silent
-	 * ping-only stall is diagnosable rather than invisible. */
-	if (*sent_upto < dmax) {
-		/* Monotonic + first-warn guard: regression fix (see disk_rollback's throttle comment). */
-		static time_t last_warn;
-		time_t nowt = monotonic_s();
-		if (last_warn == 0 || nowt - last_warn >= 60) {
-			last_warn = nowt;
-			log_msg("disk spool drain reached seq %llu but disk_max_seq is %llu (torn record?)",
-				(unsigned long long)*sent_upto, (unsigned long long)dmax);
-		}
+	if (fault || *sent_upto < dmax) {
+		disk_stalled(s, fault ? fault : EILSEQ, *sent_upto, cur);
+	} else {
+		pthread_mutex_lock(&s->mu);
+		if (s->disk_gen == gen) s->disk_stall_since = 0;
+		pthread_mutex_unlock(&s->mu);
 	}
 	return sent;
 }
@@ -2825,10 +2865,7 @@ int main(int argc, char **argv) {
 		int rc = serve_collector(ctx, &connection, sending);
 		if (rc == 1) {
 			g_replays = sending->next;
-			pthread_mutex_lock(&g_spool.mu);
-			uint64_t room = o.disk_max_bytes - g_spool.disk_max_bytes;
-			g_spool.disk_max_bytes += sending->retained_bytes < room ? sending->retained_bytes : room;
-			pthread_mutex_unlock(&g_spool.mu);
+			release_reservation(&g_spool, sending);
 			spool_free(sending);
 			backoff = 1;
 			continue;
