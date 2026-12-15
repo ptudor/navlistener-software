@@ -72,9 +72,12 @@ func TestReplayedReceptionReportDoesNotReachLiveCoordinator(t *testing.T) {
 
 type recordingUpdateCoordinator struct{ reports int }
 
-func (*recordingUpdateCoordinator) BeginSession(identity.ObserverContext, string) {}
-func (*recordingUpdateCoordinator) Pending(identity.ObserverContext) []byte       { return nil }
-func (c *recordingUpdateCoordinator) Report(identity.ObserverContext, string, uint64, wire.UpdateStatus) error {
+func (*recordingUpdateCoordinator) BeginSession(identity.ObserverContext, string) uint64 { return 1 }
+func (*recordingUpdateCoordinator) EndSession(identity.ObserverContext, uint64)          {}
+func (*recordingUpdateCoordinator) Dispatch(identity.ObserverContext, uint64, func([]byte) error) error {
+	return nil
+}
+func (c *recordingUpdateCoordinator) Report(identity.ObserverContext, uint64, string, uint64, wire.UpdateStatus) error {
 	c.reports++
 	return nil
 }

@@ -47,7 +47,7 @@ func TestReportRecordsVerifiedHardwareTrustBesideTheDeviceTrack(t *testing.T) {
 		t.Fatalf("session evidence changed the device key: %+v", device(trusted))
 	}
 	m.BeginSession(trusted, "boot-2")
-	if err := m.Report(trusted, "boot-2", 1, status); err != nil {
+	if err := m.Report(trusted, testOwner(m, trusted), "boot-2", 1, status); err != nil {
 		t.Fatal(err)
 	}
 	record := m.records[enrolled.key()]
@@ -65,7 +65,7 @@ func TestReportRecordsVerifiedHardwareTrustBesideTheDeviceTrack(t *testing.T) {
 	// The same device report over a session that proved nothing is a recorded
 	// transition and a drift finding, although the device's account is unchanged.
 	m.BeginSession(context(), "boot-3")
-	if err := m.Report(context(), "boot-3", 1, status); err != nil {
+	if err := m.Report(context(), testOwner(m, context()), "boot-3", 1, status); err != nil {
 		t.Fatal(err)
 	}
 	record = m.records[enrolled.key()]

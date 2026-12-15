@@ -170,8 +170,10 @@ func TestWaitForDurableTimeoutAndCancellationLeaveReceiptReplayable(t *testing.T
 
 type panickingUpdateReport struct{ UpdateCoordinator }
 
-func (panickingUpdateReport) Pending(identity.ObserverContext) []byte { return nil }
-func (panickingUpdateReport) Report(identity.ObserverContext, string, uint64, wire.UpdateStatus) error {
+func (panickingUpdateReport) Dispatch(identity.ObserverContext, uint64, func([]byte) error) error {
+	return nil
+}
+func (panickingUpdateReport) Report(identity.ObserverContext, uint64, string, uint64, wire.UpdateStatus) error {
 	panic("update report failure")
 }
 

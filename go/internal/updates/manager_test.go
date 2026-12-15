@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"github.com/ptudor/navlistener/internal/identity"
 	"github.com/ptudor/navlistener/internal/wire"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func setup(t *testing.T) (*Manager, Config) {
 	t.Cleanup(func() { m.Close() })
 	m.now = func() time.Time { return time.Unix(1800000000, 0) }
 	m.BeginSession(context(), "boot-1")
-	if err = m.Report(context(), "boot-1", 1, wire.UpdateStatus{Mode: "manual", Channel: "lab", State: "idle"}); err != nil {
+	if err = m.Report(context(), testOwner(m, context()), "boot-1", 1, wire.UpdateStatus{Mode: "manual", Channel: "lab", State: "idle"}); err != nil {
 		t.Fatal(err)
 	}
 	return m, c
@@ -48,13 +49,13 @@ func TestDurableRequestsReplayScopeAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := m.Pending(context())
+	data := m.Pending(context(), testOwner(m, context()))
 	if len(data) != 36 {
 		t.Fatal("request was not queued")
 	}
 	wrong := context()
 	wrong.EnrollmentID = "replacement"
-	if m.Pending(wrong) != nil {
+	if m.Pending(wrong, testOwner(m, wrong)) != nil {
 		t.Fatal("cross-enrollment command")
 	}
 	duplicate, err := m.request("operator-1", enrolled, first.RequestID, command)
@@ -73,19 +74,20 @@ func TestDurableRequestsReplayScopeAndExpiry(t *testing.T) {
 	}
 	defer reopened.Close()
 	reopened.now = m.now
-	if string(reopened.Pending(context())) != string(data) {
+	reopened.BeginSession(context(), "boot-1")
+	if string(reopened.Pending(context(), testOwner(reopened, context()))) != string(data) {
 		t.Fatal("pending bytes changed after restart")
 	}
 	reopened.BeginSession(context(), "boot-2")
 	s := wire.UpdateStatus{LastCommand: first.Command.ID, State: "staged", Channel: "lab", Mode: "manual"}
-	if err = reopened.Report(context(), "boot-2", 2, s); err != nil {
+	if err = reopened.Report(context(), testOwner(reopened, context()), "boot-2", 2, s); err != nil {
 		t.Fatal(err)
 	}
-	if reopened.Pending(context()) != nil {
+	if reopened.Pending(context(), testOwner(reopened, context())) != nil {
 		t.Fatal("accepted command replayed")
 	}
 	s.State = "confirmed"
-	if err = reopened.Report(context(), "boot-1", 999, s); err != nil {
+	if err = reopened.Report(context(), testOwner(reopened, context()), "boot-1", 999, s); err != nil {
 		t.Fatal(err)
 	}
 	if reopened.records[enrolled.key()].Status.State != "staged" {
@@ -105,7 +107,7 @@ func TestDurableRequestsReplayScopeAndExpiry(t *testing.T) {
 	// The device accepts the cancel. Its report names the highest command id it
 	// accepted, which must not make the replayed, older request look accepted.
 	s.LastCommand = second.Command.ID
-	if err = reopened.Report(context(), "boot-2", 3, s); err != nil {
+	if err = reopened.Report(context(), testOwner(reopened, context()), "boot-2", 3, s); err != nil {
 		t.Fatal(err)
 	}
 	statusOf := func(method, body string) string {
@@ -138,7 +140,7 @@ func TestDurableRequestsReplayScopeAndExpiry(t *testing.T) {
 		t.Fatalf("current accepted command reported %q, want accepted", got)
 	}
 	reopened.now = func() time.Time { return time.Unix(int64(second.Command.Expires), 0) }
-	if reopened.Pending(context()) != nil {
+	if reopened.Pending(context(), testOwner(reopened, context())) != nil {
 		t.Fatal("expired command sent")
 	}
 	info, _ := os.Stat(c.StateFile)
@@ -198,7 +200,7 @@ func TestStorageFailureCannotQueueSideEffect(t *testing.T) {
 	if _, err := m.request("operator-1", enrolled, strings.Repeat("a", 32), wire.UpdateCommand{Action: 1}); err == nil {
 		t.Fatal("failed durable commit accepted")
 	}
-	if m.Pending(context()) != nil {
+	if m.Pending(context(), testOwner(m, context())) != nil {
 		t.Fatal("uncommitted command escaped")
 	}
 }
@@ -212,7 +214,7 @@ func TestTransitionsFollowKeyIdsAndRawErrorCodes(t *testing.T) {
 	report := func(s wire.UpdateStatus) int {
 		t.Helper()
 		sequence++
-		if err := m.Report(context(), "boot-1", sequence, s); err != nil {
+		if err := m.Report(context(), testOwner(m, context()), "boot-1", sequence, s); err != nil {
 			t.Fatal(err)
 		}
 		return len(m.records[enrolled.key()].Transitions)
@@ -261,5 +263,110 @@ func TestTransitionsFollowKeyIdsAndRawErrorCodes(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(failures.WithLabelValues("UPDATE_UNKNOWN_ERROR")); got != failed+2 {
 		t.Fatalf("unknown failures = %v, want %v", got, failed+2)
+	}
+}
+
+func TestCredentialDigestIdentity(t *testing.T) {
+	m, c := setup(t)
+	m.Close()
+	p := c.Principals[0]
+	p.ID = "other"
+	p.TokenSHA256 = strings.ToUpper(p.TokenSHA256)
+	c.Principals = append(c.Principals, p)
+	for _, devices := range [][]Device{{enrolled}, devicesNumbered(10, 11)} {
+		c.Principals[1].Devices = devices
+		if _, err := Open(c); err == nil {
+			t.Fatal("duplicate digest accepted")
+		}
+	}
+	other := token + "2"
+	digest := sha256.Sum256([]byte(other))
+	c.Principals[1].Devices = []Device{enrolled, devicesNumbered(10, 11)[0]}
+	text := hex.EncodeToString(digest[:])
+	c.Principals[1].TokenSHA256 = strings.ToUpper(text[:32]) + text[32:]
+	m, err := Open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for credential, want := range map[string]string{token: "operator-1", other: "other"} {
+		if actor, d, ok := m.authorized(credential, enrolled.Observer); !ok || d != enrolled || actor != want {
+			t.Fatal("incorrect actor attribution")
+		}
+	}
+}
+
+func testOwner(m *Manager, ctx identity.ObserverContext) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.owners[device(ctx).key()]
+}
+
+func TestControlConnectionGeneration(t *testing.T) {
+	m, _ := setup(t)
+	ctx := context()
+	type connection struct{ sender, receiver net.Conn }
+	connections := map[uint64]connection{}
+	open := func(owner uint64) uint64 {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		connections[owner] = connection{a, b}
+		return owner
+	}
+	old := open(testOwner(m, ctx))
+	command, err := m.request("operator-1", enrolled, strings.Repeat("c", 32), wire.UpdateCommand{Action: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(owner uint64, want bool) {
+		t.Helper()
+		delivered := false
+		err := m.Dispatch(ctx, owner, func(data []byte) error {
+			c := connections[owner]
+			done := make(chan error, 1)
+			go func() { done <- wire.WriteFrame(c.sender, wire.UpdateControl, data) }()
+			ft, payload, err := wire.ReadFrame(c.receiver)
+			if err != nil || ft != wire.UpdateControl {
+				t.Fatalf("frame %v %v", ft, err)
+			}
+			if err = <-done; err != nil {
+				return err
+			}
+			cmd, err := wire.DecodeUpdateCommand(payload)
+			delivered = cmd == command.Command
+			return err
+		})
+		if err != nil || delivered != want {
+			t.Fatalf("owner %d delivery %v %v", owner, delivered, err)
+		}
+	}
+	check(old, true)
+	newer := open(m.BeginSession(ctx, "boot-1"))
+	check(old, false)
+	check(newer, true)
+	status := *command.Status
+	status.State = "checking"
+	if err := m.Report(ctx, old, "boot-1", 8, status); err != nil {
+		t.Fatal(err)
+	}
+	if m.records[enrolled.key()].Status.State != "idle" {
+		t.Fatal("obsolete connection changed result")
+	}
+	connections[newer].receiver.Close()
+	m.EndSession(ctx, newer)
+	check(old, false)
+	check(newer, false)
+	current := open(m.BeginSession(ctx, "boot-1"))
+	connections[old].receiver.Close()
+	m.EndSession(ctx, old)
+	m.EndSession(ctx, newer)
+	check(current, true)
+	status.LastCommand = command.Command.ID
+	if err := m.Report(ctx, current, "boot-1", 9, status); err != nil {
+		t.Fatal(err)
+	}
+	check(current, false)
+	if m.records[enrolled.key()].Status.LastCommand != command.Command.ID {
+		t.Fatal("current result refused")
 	}
 }

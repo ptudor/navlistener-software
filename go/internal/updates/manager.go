@@ -3,16 +3,20 @@
 package updates
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -42,9 +46,10 @@ type Principal struct {
 
 // A single published repository supplies rollout decisions for all field devices.
 type Config struct {
-	StateFile  string      `toml:"state_file"`
-	Repository string      `toml:"repository_path"`
-	Principals []Principal `toml:"principal"`
+	ArchiveRetired bool        `toml:"archive_retired"`
+	StateFile      string      `toml:"state_file"`
+	Repository     string      `toml:"repository_path"`
+	Principals     []Principal `toml:"principal"`
 }
 type Transition struct {
 	At     time.Time         `json:"at"`
@@ -85,9 +90,15 @@ type Record struct {
 // distinct devices than the state can hold, so the session and record caps
 // are never reached by a validated deployment.
 const (
-	maxDevices    = 1024     // distinct enrolled devices: records and active sessions
-	maxHistory    = 32       // transitions and request audits retained per device
-	maxStateBytes = 16 << 20 // serialised state file
+	maxDevices = 1024 // distinct enrolled devices: records and active sessions
+	maxHistory = 32   // transitions and request audits retained per device
+	// Reserve independently for the escaped device key and current state
+	// (including a cancel), wire statuses, and requests with a 253-byte
+	// principal. The opaque observer can expand sixfold in each identity.
+	currentBudget    = 12 << 10
+	transitionBudget = maxHistory * 1024
+	requestBudget    = maxHistory * 768
+	maxStateBytes    = 2 + maxDevices*(currentBudget+transitionBudget+requestBudget)
 )
 
 type Manager struct {
@@ -99,14 +110,17 @@ type Manager struct {
 	// commitMu serialises writers (Report's transition path and request): each
 	// one snapshots the state the previous one published, writes it durably,
 	// then publishes under mu.
-	commitMu sync.Mutex
-	config   Config
-	records  map[string]Record
-	active   map[string]string
-	lock     *os.File
-	fault    error
-	now      func() time.Time
-	log      *slog.Logger
+	commitMu      sync.Mutex
+	config        Config
+	records       map[string]Record
+	active        map[string]string
+	owners        map[string]uint64
+	nextOwner     uint64
+	dispatchLocks sync.Map // one mutex per granted device, never held for disk I/O
+	lock          *os.File
+	fault         error
+	now           func() time.Time
+	log           *slog.Logger
 	// verifiesHardware is set when the push endpoint pins manufacturer keys, so
 	// an unverified session is a finding rather than the only possible result.
 	verifiesHardware bool
@@ -142,7 +156,7 @@ func (m *Manager) SetHardwareVerification(enabled bool) {
 
 func (c Config) Validate() error {
 	if c.StateFile == "" {
-		if len(c.Principals) > 0 || c.Repository != "" {
+		if len(c.Principals) > 0 || c.Repository != "" || c.ArchiveRetired {
 			return errors.New("update controls require an explicit durable state_file")
 		}
 		return nil
@@ -150,15 +164,15 @@ func (c Config) Validate() error {
 	if !filepath.IsAbs(c.StateFile) || !filepath.IsAbs(c.Repository) || len(c.Principals) == 0 || len(c.Principals) > 128 {
 		return errors.New("update controls require absolute state/repository paths and bounded explicit principals")
 	}
-	ids, tokens := map[string]bool{}, map[string]bool{}
+	ids, tokens := map[string]bool{}, map[[sha256.Size]byte]bool{}
 	devices := map[string]bool{}
 	for _, p := range c.Principals {
 		token, err := hex.DecodeString(p.TokenSHA256)
-		if !identity.ValidScopeID(p.ID) || ids[p.ID] || tokens[p.TokenSHA256] || err != nil || len(token) != 32 || len(p.Devices) == 0 || len(p.Devices) > 128 {
+		if !identity.ValidScopeID(p.ID) || ids[p.ID] || err != nil || len(token) != sha256.Size || tokens[[sha256.Size]byte(token)] || len(p.Devices) == 0 || len(p.Devices) > 128 {
 			return errors.New("invalid update principal")
 		}
 		ids[p.ID] = true
-		tokens[p.TokenSHA256] = true
+		tokens[[sha256.Size]byte(token)] = true
 		seen := map[string]bool{}
 		for _, d := range p.Devices {
 			if !identity.ValidOpaqueObserverID(d.Observer) || len(d.Observer) > 256 || !identity.ValidScopeID(d.Enrollment) || !identity.ValidScopeID(d.Organization) || !identity.ValidScopeID(d.Collector) || seen[d.Observer] {
@@ -195,8 +209,8 @@ func Open(c Config) (*Manager, error) {
 		lock.Close()
 		return nil, err
 	}
-	m := &Manager{config: c, records: map[string]Record{}, active: map[string]string{}, lock: lock, now: time.Now, log: slog.Default()}
-	records, err := loadRecords(c.StateFile)
+	m := &Manager{config: c, records: map[string]Record{}, active: map[string]string{}, owners: map[string]uint64{}, lock: lock, now: time.Now, log: slog.Default()}
+	records, err := c.enrollments(true)
 	if err != nil {
 		m.Close()
 		return nil, err
@@ -214,7 +228,7 @@ func (c Config) Preflight() error {
 	if c.StateFile == "" {
 		return nil
 	}
-	_, err := loadRecords(c.StateFile)
+	_, err := c.enrollments(false)
 	return err
 }
 
@@ -243,16 +257,70 @@ func loadRecords(path string) (map[string]Record, error) {
 	if err = json.Unmarshal(data, &records); err != nil {
 		return nil, err
 	}
+	if records == nil {
+		return nil, errors.New("invalid update state: expected an object, found null")
+	}
 	if len(records) > maxDevices {
 		return nil, errors.New("update state device limit exceeded")
 	}
 	for key, r := range records {
-		if key != r.Device.key() || len(r.Transitions) > maxHistory || len(r.Requests) > maxHistory || (r.Command.ID != 0 && !r.Command.Valid()) {
+		if key != r.Device.key() || !r.validStored() {
 			return nil, errors.New("invalid persisted update record")
 		}
 	}
 	return records, nil
 }
+
+func validAudit(a RequestAudit) bool {
+	return len(a.ID) == 32 && strings.Trim(a.ID, "0123456789abcdef") == "" && identity.ValidScopeID(a.Actor) &&
+		!a.Created.IsZero() && a.Command.Valid() && a.Created.Unix() < int64(a.Command.Expires)
+}
+
+func validTrust(value string) bool {
+	switch identity.HardwareTrust(value) {
+	case "", identity.HardwareTrustNone, identity.HardwareTrustOpen, identity.HardwareTrustTest, identity.HardwareTrustTrusted:
+		return true
+	}
+	return false
+}
+
+func (r Record) validStored() bool {
+	d := r.Device
+	if !identity.ValidOpaqueObserverID(d.Observer) || len(d.Observer) > 256 || !identity.ValidScopeID(d.Organization) || !identity.ValidScopeID(d.Enrollment) || !identity.ValidScopeID(d.Collector) ||
+		len(r.Transitions) > maxHistory || len(r.Requests) > maxHistory || !validTrust(r.HardwareTrust) {
+		return false
+	}
+	if r.Status != nil {
+		if !r.Status.ValidStored() || !wire.ValidSession(r.Session) || r.Received.IsZero() {
+			return false
+		}
+	} else if r.Session != "" || r.Sequence != 0 || !r.Received.IsZero() || len(r.Transitions) != 0 || r.HardwareTrust != "" || r.Command.ID != 0 {
+		return false
+	}
+	for _, tr := range r.Transitions {
+		if tr.At.IsZero() || !tr.Status.ValidStored() || !validTrust(tr.HardwareTrust) {
+			return false
+		}
+	}
+	current := RequestAudit{r.RequestID, r.Actor, r.Created, r.Command}
+	if r.Command.ID == 0 {
+		return current == (RequestAudit{}) && len(r.Requests) == 0
+	}
+	if !validAudit(current) {
+		return false
+	}
+	seen := make(map[string]bool, len(r.Requests))
+	var last uint64
+	for _, a := range r.Requests {
+		if !validAudit(a) || seen[a.ID] || a.Command.ID <= last || a.Command.ID > r.Command.ID {
+			return false
+		}
+		seen[a.ID] = true
+		last = a.Command.ID
+	}
+	return len(r.Requests) == 0 || r.Requests[len(r.Requests)-1] == current
+}
+
 func (m *Manager) Close() error {
 	if m == nil || m.lock == nil {
 		return nil
@@ -281,47 +349,78 @@ func (m *Manager) snapshotLocked(key string, record Record) (map[string]Record, 
 	return candidate, nil
 }
 
+var errStateCapacity = errors.New("update state exceeds its reserved device or audit capacity")
+
+// writeRecords retains the JSON schema and streams one compact record at a
+// time. History cannot borrow from a different device or the current command.
+func writeRecords(w io.Writer, records map[string]Record) error {
+	if len(records) > maxDevices {
+		return errStateCapacity
+	}
+	keys := make([]string, 0, len(records))
+	for key := range records {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := bufio.NewWriter(w)
+	out.WriteByte('{')
+	for i, key := range keys {
+		r := records[key]
+		transitions, err := json.Marshal(r.Transitions)
+		if err != nil {
+			return err
+		}
+		requests, err := json.Marshal(r.Requests)
+		if err != nil {
+			return err
+		}
+		if len(transitions) > transitionBudget || len(requests) > requestBudget {
+			return errStateCapacity
+		}
+		value, err := json.Marshal(struct {
+			Record
+			Transitions json.RawMessage `json:"transitions"`
+			Requests    json.RawMessage `json:"requests"`
+		}{r, transitions, requests})
+		if err != nil {
+			return err
+		}
+		id, err := json.Marshal(key)
+		if err != nil {
+			return err
+		}
+		if len(id)+2+len(value)-len(transitions)-len(requests) > currentBudget {
+			return errStateCapacity
+		}
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.Write(id)
+		out.WriteByte(':')
+		if _, err := out.Write(value); err != nil {
+			return err
+		}
+	}
+	out.WriteByte('}')
+	return out.Flush()
+}
+
 // commit writes candidate durably (private temporary file, fsync, rename,
 // directory fsync) and then publishes record under key. It runs with commitMu
 // held and mu released: the marshal, the write and the fsyncs are the slow
 // part, and nothing that only reads the state needs to wait for them. A
 // rename whose durability is uncertain faults the manager closed, as before.
 func (m *Manager) commit(key string, record Record, candidate map[string]Record) error {
-	data, err := json.Marshal(candidate)
-	if err != nil {
-		return err
-	}
-	if len(data) > maxStateBytes {
-		capacityRefusals.WithLabelValues("bytes").Inc()
-		m.log.Warn("update state byte limit exceeded; transition not stored", "observer", record.Device.Observer, "bytes", len(data), "limit", maxStateBytes)
-		return errors.New("update state byte limit exceeded")
-	}
 	if m.writeHook != nil {
 		m.writeHook()
 	}
-	f, err := os.CreateTemp(filepath.Dir(m.config.StateFile), ".updates-")
-	if err != nil {
+	replaced, err := saveState(m.config.StateFile, candidate)
+	if errors.Is(err, errStateCapacity) {
+		capacityRefusals.WithLabelValues("bytes").Inc()
+		m.log.Warn("update state capacity exceeded", "observer", record.Device.Observer, "limit", maxStateBytes)
+	}
+	if err != nil && !replaced {
 		return err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(name, m.config.StateFile); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(m.config.StateFile))
-	if err == nil {
-		err = dir.Sync()
-		dir.Close()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -335,6 +434,38 @@ func (m *Manager) commit(key string, record Record, candidate map[string]Record)
 	m.records[key] = record
 	return nil
 }
+
+// saveState reports whether the rename happened, including when the
+// directory sync fails after the new file becomes visible.
+func saveState(path string, candidate map[string]Record) (bool, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".updates-")
+	if err != nil {
+		return false, err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	err = writeRecords(f, candidate)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return false, err
+	}
+	if err = os.Rename(name, path); err != nil {
+		return false, err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err == nil {
+		err = dir.Sync()
+		dir.Close()
+	}
+	return true, err
+}
+
 func (m *Manager) authorized(token, observer string) (string, Device, bool) {
 	if len(token) < 32 || len(token) > 512 {
 		return "", Device{}, false
@@ -364,29 +495,76 @@ func (m *Manager) enabled(d Device) bool {
 	return false
 }
 
+// Serialize the final socket handoff with changes of ownership for this
+// device alone. Callers check the finite grant set before allocating a lock.
+func (m *Manager) lockDispatch(d Device) func() {
+	value, _ := m.dispatchLocks.LoadOrStore(d.key(), &sync.Mutex{})
+	lock := value.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
+}
+
 // BeginSession pins reports to the most recently admitted authenticated session.
 // An older connection cannot overwrite the new boot's status after reconnect.
-func (m *Manager) BeginSession(context identity.ObserverContext, session string) {
+func (m *Manager) BeginSession(context identity.ObserverContext, session string) uint64 {
 	if m == nil {
-		return
+		return 0
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	d := device(context)
 	if !m.enabled(d) {
-		return
+		return 0
 	}
+	unlock := m.lockDispatch(d)
+	defer unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(m.active) >= maxDevices && m.active[d.key()] == "" {
 		// Unreachable for a validated configuration (Validate bounds the
 		// distinct devices), but never silent: a device refused here reports
 		// into nothing and can never be commanded.
 		capacityRefusals.WithLabelValues("sessions").Inc()
 		m.log.Warn("update session capacity reached; device reports will be ignored", "observer", d.Observer, "capacity", maxDevices)
+		return 0
+	}
+	m.nextOwner++
+	m.active[d.key()] = session
+	m.owners[d.key()] = m.nextOwner
+	return m.nextOwner
+}
+
+// EndSession leaves control disabled until the next authenticated handshake.
+// Raw ingestion on other connections continues unchanged.
+func (m *Manager) EndSession(ctx identity.ObserverContext, owner uint64) {
+	if m == nil || owner == 0 {
 		return
 	}
-	m.active[d.key()] = session
+	d := device(ctx)
+	if !m.enabled(d) {
+		return
+	}
+	unlock := m.lockDispatch(d)
+	defer unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.owners[d.key()] == owner {
+		delete(m.owners, d.key())
+		delete(m.active, d.key())
+	}
 }
-func (m *Manager) Pending(context identity.ObserverContext) []byte {
+
+func (m *Manager) Dispatch(ctx identity.ObserverContext, owner uint64, send func([]byte) error) error {
+	if m == nil || owner == 0 || !m.enabled(device(ctx)) {
+		return nil
+	}
+	unlock := m.lockDispatch(device(ctx))
+	defer unlock()
+	if cmd := m.Pending(ctx, owner); len(cmd) > 0 {
+		return send(cmd)
+	}
+	return nil
+}
+
+func (m *Manager) Pending(context identity.ObserverContext, owner uint64) []byte {
 	if m == nil {
 		return nil
 	}
@@ -394,7 +572,7 @@ func (m *Manager) Pending(context identity.ObserverContext) []byte {
 	defer m.mu.Unlock()
 	d := device(context)
 	r, ok := m.records[d.key()]
-	if m.fault != nil || !ok || !m.enabled(d) || r.Command.Expires <= uint64(m.now().Unix()) || r.Command.ID == 0 ||
+	if owner == 0 || m.owners[d.key()] != owner || m.fault != nil || !ok || !m.enabled(d) || r.Command.Expires <= uint64(m.now().Unix()) || r.Command.ID == 0 ||
 		(r.Status != nil && r.Status.LastCommand >= r.Command.ID) {
 		return nil
 	}
@@ -405,7 +583,7 @@ func (m *Manager) Pending(context identity.ObserverContext) []byte {
 // Report is called only for current authenticated receipts, with collector
 // receive time and per-session sequence ordering. Replayed samples cannot turn
 // an old Requested state into a false Completed state.
-func (m *Manager) Report(context identity.ObserverContext, session string, sequence uint64, status wire.UpdateStatus) error {
+func (m *Manager) Report(context identity.ObserverContext, owner uint64, session string, sequence uint64, status wire.UpdateStatus) error {
 	if m == nil {
 		return nil
 	}
@@ -415,7 +593,7 @@ func (m *Manager) Report(context identity.ObserverContext, session string, seque
 	defer m.commitMu.Unlock()
 	m.mu.Lock()
 	d := device(context)
-	if !m.enabled(d) || m.active[d.key()] != session || session == "" {
+	if owner == 0 || m.owners[d.key()] != owner || !m.enabled(d) || m.active[d.key()] != session || session == "" {
 		m.mu.Unlock()
 		return nil
 	}

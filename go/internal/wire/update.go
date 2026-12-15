@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"slices"
 )
 
 // UpdateCommand is authenticated intent. The device independently checks TUF,
@@ -76,6 +77,27 @@ type UpdateStatus struct {
 	ReleaseKey  string `json:"tuf_release_key_id"`
 }
 
+var updateModes = []string{"manual", "download", "install"}
+var updateChannels = []string{"stable", "canary", "lab"}
+var updateStates = []string{"idle", "checking", "available", "downloading", "staged", "waiting-safe", "quiescing", "reboot-pending", "trial-boot", "confirmed", "rolled-back", "failed"}
+
+// ValidStored checks the wire domains, allowing optional fields that were
+// absent before the collector recorded key IDs, profiles and decoded errors.
+func (s UpdateStatus) ValidStored() bool {
+	validKey := func(id string) bool {
+		if id == "" {
+			return true
+		}
+		_, err := hex.DecodeString(id)
+		return len(id) == 64 && err == nil
+	}
+	return slices.Contains(updateModes, s.Mode) && slices.Contains(updateChannels, s.Channel) &&
+		slices.Contains(updateStates, s.State) && (s.Profile == "" || slices.Contains(TrustProfiles, s.Profile)) &&
+		s.Security&^31 == 0 && s.Total <= 0x400000 && s.Received <= s.Total &&
+		s.ErrorDomain <= 7 && (s.ErrorDomain == 0) == (s.ErrorReason == 0) &&
+		(s.Error == "" || s.Error == UpdateErrorName(s.ErrorDomain, s.ErrorReason)) && validKey(s.BootKey) && validKey(s.ReleaseKey)
+}
+
 func DecodeUpdateStatus(p []byte) (*UpdateStatus, error) {
 	if len(p) != 140 || p[0] != 1 || p[1] < 1 || p[1] > 3 || p[2] < 1 || p[2] > 3 || p[3] > 11 || p[4]&^31 != 0 || int(p[5]) >= len(TrustProfiles) {
 		return nil, errors.New("invalid update status framing")
@@ -84,8 +106,8 @@ func DecodeUpdateStatus(p []byte) (*UpdateStatus, error) {
 	if u16(p[72:]) > 7 || (u16(p[72:]) == 0) != (u16(p[74:]) == 0) || u32(p[44:]) > 0x400000 || u32(p[40:]) > u32(p[44:]) {
 		return nil, errors.New("invalid update status fields")
 	}
-	s := &UpdateStatus{Mode: []string{"manual", "download", "install"}[p[1]-1], Channel: []string{"stable", "canary", "lab"}[p[2]-1],
-		State:    []string{"idle", "checking", "available", "downloading", "staged", "waiting-safe", "quiescing", "reboot-pending", "trial-boot", "confirmed", "rolled-back", "failed"}[p[3]],
+	s := &UpdateStatus{Mode: updateModes[p[1]-1], Channel: updateChannels[p[2]-1],
+		State:    updateStates[p[3]],
 		Security: p[4], Profile: TrustProfiles[p[5]], Layout: u16(p[6:]), Running: u64(p[8:]), Available: u64(p[16:]), Staged: u64(p[24:]), Failed: u64(p[32:]),
 		Received: u32(p[40:]), Total: u32(p[44:]), LastCheck: u64(p[48:]), NextCheck: u64(p[56:]), LastCommand: u64(p[64:]),
 		ErrorDomain: u16(p[72:]), ErrorReason: u16(p[74:]), BootKey: hex.EncodeToString(p[76:108]), ReleaseKey: hex.EncodeToString(p[108:140])}

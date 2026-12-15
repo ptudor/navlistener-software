@@ -162,9 +162,10 @@ func normalizeHex(s string) string {
 // to the same decode stage the dial connectors feed — one code path from either
 // ingest mode.
 type UpdateCoordinator interface {
-	BeginSession(identity.ObserverContext, string)
-	Pending(identity.ObserverContext) []byte
-	Report(identity.ObserverContext, string, uint64, wire.UpdateStatus) error
+	BeginSession(identity.ObserverContext, string) uint64
+	EndSession(identity.ObserverContext, uint64)
+	Dispatch(identity.ObserverContext, uint64, func([]byte) error) error
+	Report(identity.ObserverContext, uint64, string, uint64, wire.UpdateStatus) error
 }
 
 type ReceptionCoordinator interface {
@@ -593,7 +594,8 @@ func (p *PushServer) handle(ctx context.Context, conn net.Conn, preAuthDone func
 
 	metrics.PushHardwareTrustSessionsTotal.WithLabelValues(string(observerContext.HardwareTrust)).Inc()
 	if p.updates != nil {
-		p.updates.BeginSession(observerContext, session)
+		admission.updateOwner = p.updates.BeginSession(observerContext, session)
+		defer p.updates.EndSession(observerContext, admission.updateOwner)
 	}
 	if (authorized.reception == 1 || authorized.reception == 2) && (feed == "ubx" || feed == "sbf") && p.reception != nil {
 		p.reception.BeginSession(observerContext, session, authorized.reception)
@@ -1185,11 +1187,14 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 						}
 					}
 					if admission.Current() && p.updates != nil {
-						if command := p.updates.Pending(observerContext); len(command) > 0 {
-							if err := w.write(wire.UpdateControl, command); err != nil {
-								_ = w.c.Close()
-								return
+						if err := p.updates.Dispatch(observerContext, admission.updateConnection(), func(command []byte) error {
+							if !admission.Current() || ctx.Err() != nil {
+								return nil
 							}
+							return w.write(wire.UpdateControl, command)
+						}); err != nil {
+							_ = w.c.Close()
+							return
 						}
 					}
 				}
@@ -1442,7 +1447,7 @@ func (p *PushServer) reportUpdate(f *RawFrame, observerContext identity.Observer
 		}
 	}()
 	if p.updates != nil && f.Admission.Current() && f.Details != nil && f.Details.Update != nil {
-		if err := p.updates.Report(observerContext, session, seq, *f.Details.Update); err != nil {
+		if err := p.updates.Report(observerContext, f.Admission.updateConnection(), session, seq, *f.Details.Update); err != nil {
 			p.log.Error("update status storage unavailable", "observer", f.Source, "error", err)
 		}
 	}

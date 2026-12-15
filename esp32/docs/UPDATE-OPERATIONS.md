@@ -539,6 +539,19 @@ once); a configuration granting more fails validation rather than enrolling
 devices that could never be commanded, and any refusal the state itself makes
 is logged and counted in `navlistener_update_capacity_refusals_total`.
 
+Preflight counts stored enrollments and active grants together. After reviewing
+removed grants, set `archive_retired = true` in `[updates]` to move those records
+at startup into a private directory alongside the state file with suffix
+`.retired`. Preserve this directory with the state file in backups. Each archive
+retains the enrollment identity, highest command, requests and transitions.
+Startup restores a matching enrollment automatically. Replacing any identity
+field creates a distinct record. Earlier retirement snapshots remain on disk.
+
+The most recent eligible handshake owns both command delivery and update reports,
+even when two connections have the same boot ID. When that connection closes,
+a fresh handshake is required for control. Raw observations can continue on
+other admitted connections.
+
 Each receiver reports its local hardware profile in `trust_profile`. Open and
 Trusted receivers see the same rollout choice. The dashboard's `hardware_trust`
 comes from the collector's verification of the enrolled device.

@@ -75,8 +75,9 @@ type policyCredential struct{ digest, feed string }
 // records); the decoder checks this generation after forensic persistence and
 // before any audience projection. Disconnect alone does not invalidate receipts.
 type Admission struct {
-	policy     *observerPolicy
-	generation uint64
+	updateOwner uint64
+	policy      *observerPolicy
+	generation  uint64
 }
 
 func (a *Admission) Current() bool {
@@ -320,4 +321,11 @@ func (p *PushServer) changeAdmission(ctx context.Context, a *Admission, current 
 	previous, pending := p.beginTransitionLocked(a.policy, current)
 	a.policy.mu.Unlock()
 	p.completeTransition(ctx, a.policy, previous, pending)
+}
+
+func (a *Admission) updateConnection() uint64 {
+	if a == nil {
+		return 0
+	}
+	return a.updateOwner
 }

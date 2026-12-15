@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -93,7 +94,7 @@ func TestSessionCapacityRefusalIsVisible(t *testing.T) {
 	if got := testutil.ToFloat64(capacityRefusals.WithLabelValues("sessions")); got != before+1 {
 		t.Fatalf("sessions refusal counter = %v, want %v", got, before+1)
 	}
-	if err := m.Report(secondContext, "boot-2", 1, wire.UpdateStatus{Mode: "manual", Channel: "lab", State: "idle"}); err != nil {
+	if err := m.Report(secondContext, testOwner(m, secondContext), "boot-2", 1, wire.UpdateStatus{Mode: "manual", Channel: "lab", State: "idle"}); err != nil {
 		t.Fatalf("report from a refused device: %v", err)
 	}
 	if _, ok := m.records[second.key()]; ok {
@@ -115,7 +116,7 @@ func TestCommitDoesNotHoldTheLockDuringTheWrite(t *testing.T) {
 	m.writeHook = func() { close(entered); <-release }
 	reported := make(chan error, 1)
 	go func() {
-		reported <- m.Report(context(), "boot-1", 2, wire.UpdateStatus{Mode: "manual", Channel: "lab", State: "checking"})
+		reported <- m.Report(context(), testOwner(m, context()), "boot-1", 2, wire.UpdateStatus{Mode: "manual", Channel: "lab", State: "checking"})
 	}()
 	select {
 	case <-entered:
@@ -125,7 +126,7 @@ func TestCommitDoesNotHoldTheLockDuringTheWrite(t *testing.T) {
 	readers := make(chan struct{})
 	go func() {
 		defer close(readers)
-		_ = m.Pending(context())
+		_ = m.Pending(context(), testOwner(m, context()))
 		m.BeginSession(context(), "boot-1")
 		m.mu.Lock()
 		_ = m.records[enrolled.key()]
@@ -165,5 +166,134 @@ func TestCommitDoesNotHoldTheLockDuringTheWrite(t *testing.T) {
 	}
 	if got := durable[enrolled.key()]; got.Status == nil || got.Status.State != "checking" || len(got.Transitions) != 2 {
 		t.Fatalf("durable record: %+v", got)
+	}
+}
+
+func TestFullAuditCapacity(t *testing.T) {
+	base := t.TempDir()
+	c := Config{StateFile: filepath.Join(base, "updates.json"), Repository: base}
+	records := make(map[string]Record)
+	now := time.Date(2026, 12, 14, 13, 30, 30, 999999999, time.UTC)
+	payload := make([]byte, 140)
+	payload[0], payload[1], payload[2], payload[3], payload[4], payload[5] = 1, 2, 2, 7, 31, 1
+	for i := 6; i < 40; i++ {
+		payload[i] = 255
+	}
+	status, err := wire.DecodeUpdateStatus(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := strings.Repeat("a", 253)
+	heavy := Record{Session: "boot", Sequence: 100, Received: now, Status: status, HardwareTrust: "trusted"}
+	for i := 1; i <= maxHistory; i++ {
+		heavy.Transitions = append(heavy.Transitions, Transition{now, *status, "trusted"})
+		cmd := wire.UpdateCommand{ID: uint64(i), Action: 3, Generation: ^uint64(0), Release: ^uint64(0), Expires: uint64(now.Add(time.Hour).Unix())}
+		heavy.Command, heavy.Created, heavy.Actor, heavy.RequestID = cmd, now, actor, fmt.Sprintf("%032x", i)
+		heavy.Requests = append(heavy.Requests, RequestAudit{heavy.RequestID, actor, now, cmd})
+	}
+	c.Principals = principalsGranting(maxDevices/128, nil)
+	for i := 0; i < maxDevices; i++ {
+		d := Device{fmt.Sprintf("%0256d", i), actor, actor, actor}
+		c.Principals[i/128].Devices = append(c.Principals[i/128].Devices, d)
+		rec := heavy
+		rec.Device = d
+		records[d.key()] = rec
+	}
+	first := c.Principals[0].Devices[0]
+	m, err := Open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.commit(first.key(), records[first.key()], records); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	info, err := os.Stat(c.StateFile)
+	if err != nil || info.Size() <= 16<<20 || info.Size() > maxStateBytes {
+		t.Fatal("unexpected size", err)
+	}
+	m, err = Open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.request(actor, first, strings.Repeat("a", 32), wire.UpdateCommand{Action: 4}); err != nil {
+		t.Fatal(err)
+	}
+	other := c.Principals[1].Devices[0]
+	ctx := identity.ObserverContext{ObserverID: other.Observer, OrganizationID: other.Organization, EnrollmentID: other.Enrollment, CollectorInstanceID: other.Collector}
+	m.BeginSession(ctx, "second")
+	next := *status
+	next.State = "confirmed"
+	if err := m.Report(ctx, testOwner(m, ctx), "second", 1, next); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.records[first.key()].Requests) != maxHistory || len(m.records[other.key()].Transitions) != maxHistory || m.records[other.key()].Status.State != "confirmed" {
+		t.Fatal("history or progress lost")
+	}
+}
+
+func TestRetireAndRestoreEnrollment(t *testing.T) {
+	m, c := setup(t)
+	id := strings.Repeat("c", 32)
+	cmd := wire.UpdateCommand{Action: 4}
+	original, err := m.request("operator-1", enrolled, id, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	records := map[string]Record{enrolled.key(): original}
+	for _, d := range devicesNumbered(10, 10+maxDevices-1) {
+		records[d.key()] = Record{Device: d}
+	}
+	if _, err := saveState(c.StateFile, records); err != nil {
+		t.Fatal(err)
+	}
+	replacement := enrolled
+	replacement.Enrollment = "replacement"
+	c.Principals[0].Devices = []Device{replacement}
+	if err := c.Preflight(); err == nil || !strings.Contains(err.Error(), "archive_retired") {
+		t.Fatalf("missing capacity diagnosis %v", err)
+	}
+	if _, err := Open(c); err == nil {
+		t.Fatal("accepted saturated state")
+	}
+	// Retain the other grants so only the replaced enrollment is archived.
+	c.Principals = principalsGranting(8, nil)
+	c.Principals[0].Devices = []Device{replacement}
+	for i, d := range devicesNumbered(10, 10+maxDevices-1) {
+		j := (i + 1) / 128
+		c.Principals[j].Devices = append(c.Principals[j].Devices, d)
+	}
+	c.ArchiveRetired = true
+	if err := c.Preflight(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.StateFile + ".retired"); !os.IsNotExist(err) {
+		t.Fatal("preflight wrote archive")
+	}
+	next, err := Open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := next.records[replacement.key()]; ok {
+		t.Fatal("inherited retired command")
+	}
+	ctx := context()
+	ctx.EnrollmentID = replacement.Enrollment
+	next.BeginSession(ctx, "new")
+	if err := next.Report(ctx, testOwner(next, ctx), "new", 1, *original.Status); err != nil {
+		t.Fatal(err)
+	}
+	next.Close()
+	c.Principals[0].Devices[0] = enrolled
+	back, err := Open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back.Close()
+	got, err := back.request("operator-1", enrolled, id, cmd)
+	if err != nil || got.Command != original.Command || len(got.Requests) != 1 || len(got.Transitions) != 1 {
+		t.Fatalf("lost audit %v", err)
 	}
 }
