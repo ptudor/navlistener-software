@@ -15,11 +15,14 @@ all: $(TEST) build/checks_test build/identity_test build/manifest_board_test
 
 # The discovery library's header, compiled against stubs of the two ESP-IDF headers it includes,
 # and its board lists, which are data and copying with no bus access.
-DISCOVERY := ../../../managed_components/esp_hardware_discovery/include
-DISCOVERY_LISTS := ../../../managed_components/esp_hardware_discovery/src/intsat_boards.c
-build/manifest_board_test: manifest_board_test.c ../src/manifest_board.c ../include/manifest_board.h $(DISCOVERY_LISTS) $(wildcard stubs/*.h stubs/driver/*.h)
+DISCOVERY_DIR ?= $(if $(wildcard ../../../build/host-discovery),../../../build/host-discovery,../../../managed_components/esp_hardware_discovery)
+.PHONY: check-discovery
+check-discovery:
+	python3 ../../../tools/host_discovery.py "$(DISCOVERY_DIR)"
+
+build/manifest_board_test: check-discovery manifest_board_test.c ../src/manifest_board.c ../include/manifest_board.h $(wildcard stubs/*.h stubs/driver/*.h)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Istubs -I$(DISCOVERY) $(INC) manifest_board_test.c ../src/manifest_board.c $(DISCOVERY_LISTS) -o $@
+	$(CC) $(CFLAGS) -Istubs -I"$(DISCOVERY_DIR)/include" $(INC) manifest_board_test.c ../src/manifest_board.c "$(DISCOVERY_DIR)/src/intsat_boards.c" -o $@
 
 build/checks_test: checks_test.c ../src/hardware_checks.c ../include/hardware_checks.h
 	@mkdir -p build

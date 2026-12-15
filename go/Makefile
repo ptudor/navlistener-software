@@ -27,9 +27,9 @@ all: check build
 check: fmt-check vet check-refs check-esp32 check-e2e test
 
 # check-esp32 runs the ESP32 component host tests — the firmware code that is pure C with no
-# ESP-IDF dependency (the GNF1 encoder/frame_type map, the netcfg validation rule). They need
-# only a C compiler, so a firmware regression in logic shared with the collector fails this
-# gate on a machine with no ESP-IDF installed. The real firmware build stays behind
+# ESP-IDF dependency (the GNF1 encoder/frame_type map, the netcfg validation rule). Run
+# make -C ../esp32 host-deps once or supply DISCOVERY_DIR for the board test.
+# The real firmware build stays behind
 # esp32/build-navfeeder-esp.sh.
 check-esp32:
 	@$(MAKE) --no-print-directory -C ../esp32 host-test

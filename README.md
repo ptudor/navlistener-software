@@ -113,8 +113,16 @@ document hashes, builds ESP32 host tests, and exercises the C feeder against the
 Go collector:
 
 ```sh
+make -C esp32 host-deps
 make -C go check
 ```
+
+The ESP32 host tests need Python 3 and a C compiler. The one-time preparation uses
+Git and network access to fetch pinned discovery sources. Run the tests separately
+with `make -C esp32 host-test`. For offline use, skip the fetch and set
+`DISCOVERY_DIR` to the absolute path of a matching local discovery component.
+The gate checks the header and board list against the firmware revision before
+building. It also accepts an existing managed component when no host copy exists.
 
 That check additionally needs Node.js 18 or newer, a C compiler and OpenSSL and zstd development
 libraries. The [feeder Makefile](feeder/Makefile) provides build overrides.

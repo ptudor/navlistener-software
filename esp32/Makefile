@@ -20,9 +20,13 @@ S3_BUILD_DIR ?=
 NVF_BOARD ?= universal
 FIRST_BOOT_DIR ?=
 
-.PHONY: host-test first-boot-flash clean help
+.PHONY: host-deps host-test first-boot-flash clean help
 host-test:
+	@$(MAKE) --no-print-directory -C components/hardware_manifest/test check-discovery
 	@set -e; for d in $(TEST_DIRS); do $(MAKE) --no-print-directory -C $$d; done
+
+host-deps:
+	python3 tools/host_discovery.py --prepare
 
 first-boot-flash:
 	@PORT='$(PORT)' S3_BUILD_DIR='$(S3_BUILD_DIR)' NVF_BOARD='$(NVF_BOARD)' \
@@ -34,6 +38,7 @@ clean:
 
 help:
 	@echo 'navfeeder-esp targets:'
+	@echo '  make host-deps         fetch pinned board test inputs with Git'
 	@echo '  make host-test         build + run every components/*/test suite'
 	@echo '  make clean             remove host-test build output'
 	@echo '  PORT=/dev/... make first-boot-flash'
