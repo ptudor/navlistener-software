@@ -285,6 +285,18 @@ function sum(bin, group, states) {
     0,
   )
 }
+// The first observation present determines both the chart and incident label.
+const rfPrecedence = [
+  { keys: ['cause.critical', 'interference.critical'], level: 3, text: 'Critical interference' },
+  { keys: ['interference.unmitigated'], level: 2, text: 'Unmitigated' },
+  { keys: ['interference.warning', 'cause.warning'], level: 2, text: 'Interference warning' },
+  { keys: ['interference.canceled'], level: 1, text: 'Canceled' },
+]
+
+function rfIncident(counts) {
+  return rfPrecedence.find(({ keys }) => keys.some((key) => counts[key] > 0))
+}
+
 export function classify(bin) {
   const lamp = sum(bin, 'lamp'),
     rf = sum(bin, 'interference'),
@@ -300,18 +312,7 @@ export function classify(bin) {
     connection: r.connected == null ? null : r.connected > 0 ? 0 : 3,
     buffer: bufferTone(r),
     lamp: !lamp ? null : c['lamp.flashing'] ? 3 : c['lamp.steady'] ? 2 : 0,
-    rf:
-      c['cause.critical'] || c['interference.critical']
-        ? 3
-        : c['interference.unmitigated'] || c['interference.warning']
-          ? 2
-          : c['interference.canceled']
-            ? 1
-            : c['cause.warning']
-              ? 2
-              : rf
-                ? 0
-                : null,
+    rf: rfIncident(c)?.level ?? (rf ? 0 : null),
     auth: signal || c['cause.authenticity'] ? 3 : auth ? 0 : null,
     fix: isRecent(r.fix_time, bin.at) && r.fix != null ? (r.fix ? 0 : 2) : null,
     pps: isRecent(r.pps_time ?? r.lamp_time, bin.at) && r.pps != null ? (r.pps ? 0 : 2) : null,
@@ -326,17 +327,8 @@ export function incidents(bins) {
   const events = []
   const latest = new Map()
   for (const [index, bin] of bins.entries()) {
-    const { rf, auth, lamp } = classify(bin)
-    const interference =
-      rf === 3
-        ? 'Critical interference'
-        : bin.counts['interference.unmitigated']
-          ? 'Unmitigated'
-          : bin.counts['interference.canceled']
-            ? 'Canceled'
-            : rf
-              ? 'Interference warning'
-              : ''
+    const { auth, lamp } = classify(bin)
+    const interference = rfIncident(bin.counts)?.text
     const types = []
     if (auth) types.push('Authenticity')
     if (interference) types.push(interference)

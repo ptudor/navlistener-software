@@ -100,3 +100,23 @@ func TestVelocityMagnitude(t *testing.T) {
 		t.Errorf("GLONASS speed = %.3f km/s, want ~3.95", v)
 	}
 }
+
+func TestPropagateMetreOverflow(t *testing.T) {
+	limit := math.MaxFloat64 / 1000
+	for axis := range 3 {
+		for _, sign := range []float64{-1, 1} {
+			for _, magnitude := range []float64{math.Nextafter(limit, 0), limit, math.Nextafter(limit, math.MaxFloat64), math.MaxFloat64} {
+				e := nearCircular
+				*[]*float64{&e.X, &e.Y, &e.Z}[axis] = sign * magnitude
+				p, err := Propagate(e, 0)
+				if math.IsInf(magnitude*1000, 0) {
+					if err != errNaN {
+						t.Fatalf("axis %d: %v, %v", axis, p, err)
+					}
+				} else if err != nil || []float64{p.X, p.Y, p.Z}[axis] != sign*magnitude*1000 {
+					t.Fatalf("axis %d: %v, %v", axis, p, err)
+				}
+			}
+		}
+	}
+}

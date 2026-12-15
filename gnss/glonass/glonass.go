@@ -87,7 +87,13 @@ func Propagate(e Ephemeris, tk float64) (gnss.ECEF, error) {
 	if !s.finite() {
 		return gnss.ECEF{}, errNaN
 	}
-	return gnss.ECEF{X: s[0] * 1000, Y: s[1] * 1000, Z: s[2] * 1000}, nil
+	p := gnss.ECEF{X: s[0] * 1000, Y: s[1] * 1000, Z: s[2] * 1000}
+	for _, metres := range [...]float64{p.X, p.Y, p.Z} {
+		if math.IsNaN(metres) || math.IsInf(metres, 0) {
+			return gnss.ECEF{}, errNaN
+		}
+	}
+	return p, nil
 }
 
 // state is the 6-vector (x, y, z, vx, vy, vz) in km / km·s⁻¹.

@@ -432,3 +432,26 @@ test('field history distinguishes session loss from unknown, mitigated seconds a
     'Wi-Fi · AP 123 · Ch 1 · -46 dBm',
   )
 })
+
+test('chart and incidents agree on warnings mixed with cancellation', () => {
+  const bins = [
+    {},
+    { 'interference.warning': 1 },
+    { 'cause.warning': 1, 'cause.authenticity': 1 },
+    {},
+    { 'interference.critical': 1 },
+    { 'interference.unmitigated': 1, 'interference.warning': 1 },
+  ].map((counts, index) => ({
+    at: 15 * index, readings: {}, counts: { 'interference.canceled': 1, ...counts },
+  }))
+  assert.deepEqual(bins.map((bin) => classify(bin).rf), [1, 2, 2, 1, 3, 2])
+  assert.equal(classify(bins[2]).auth, 3)
+  assert.deepEqual(incidents(bins).map(({ type, start, end }) => [type, start, end]), [
+    ['Unmitigated', 75, 75],
+    ['Critical interference', 60, 60],
+    ['Canceled', 45, 45],
+    ['Authenticity', 30, 30],
+    ['Interference warning', 15, 30],
+    ['Canceled', 0, 0],
+  ])
+})

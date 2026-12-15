@@ -206,6 +206,9 @@ func TOWAt(sys System, unix, gpsMinusUTC float64) (float64, bool) {
 // event. The leap term only picks the cycle (it is divided by 604800 s), so even
 // a few seconds' error is harmless — but one source of truth is the point.
 //
+// At an exact half cycle the signed cycle offset from the truncated
+// week rounds away from zero.
+//
 // Invalid field widths (bits <= 0 or bits >= 31) and time systems without a
 // continuous week axis return truncated unchanged. This makes the helper safe
 // for optional metadata, but callers that require disambiguation must validate
@@ -220,13 +223,6 @@ func DisambiguateWeek(sys System, truncated, bits int, approxUnix, gpsMinusUTC f
 	}
 	modulus := 1 << bits
 	approxWeek := approxGPS / WeekSeconds
-	base := int(math.Round(approxWeek/float64(modulus))) * modulus
-	full := base + truncated
-	// Snap to the nearest cycle in case truncated sits just across a boundary.
-	if d := full - int(math.Round(approxWeek)); d > modulus/2 {
-		full -= modulus
-	} else if d < -modulus/2 {
-		full += modulus
-	}
-	return full
+	cycle := math.Round((approxWeek - float64(truncated)) / float64(modulus))
+	return truncated + int(cycle)*modulus
 }

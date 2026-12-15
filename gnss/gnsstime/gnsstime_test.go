@@ -271,3 +271,36 @@ func TestTOWAtGLONASSRejected(t *testing.T) {
 		t.Errorf("DisambiguateWeek(GLONASS) = %d, want the truncated value back", got)
 	}
 }
+
+func TestDisambiguateWeekHalfCycle(t *testing.T) {
+	for _, tc := range []struct {
+		bits, low int
+		approx    float64
+		want      int
+	}{
+		{10, 512, 1023.75, 512}, {10, 512, 1024, 1536}, {10, 512, 1024.25, 1536},
+		{4, 3, -4.75, 3}, {4, 3, -5, -13}, {4, 3, -5.25, -13},
+		{1, 0, 0.75, 0}, {1, 0, 1, 2}, {1, 0, -1, -2},
+		{12, 1, 6144.75, 4097}, {12, 1, 6145, 8193}, {12, 1, 6145.25, 8193},
+	} {
+		approxUnix := gpsEpochUnix + tc.approx*WeekSeconds - 19
+		got := DisambiguateWeek(SysGPS, tc.low, tc.bits, approxUnix, 19)
+		step := 1 << tc.bits
+		if got != tc.want || got&(step-1) != tc.low {
+			t.Fatalf("%+v got %d", tc, got)
+		}
+		for _, neighbor := range []int{got - step, got + step} {
+			if math.Abs(tc.approx-float64(got)) > math.Abs(tc.approx-float64(neighbor)) {
+				t.Fatal(tc, got, neighbor)
+			}
+		}
+	}
+	for _, bits := range []int{-1, 0, 31, 32} {
+		if got := DisambiguateWeek(SysGPS, 3, bits, 0, 18); got != 3 {
+			t.Fatal(got)
+		}
+	}
+	if got := DisambiguateWeek(SysGLONASS, 3, 4, 0, 18); got != 3 {
+		t.Fatal(got)
+	}
+}
