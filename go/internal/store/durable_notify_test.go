@@ -77,7 +77,7 @@ func TestDurableNotifyOnQuarantine(t *testing.T) {
 	s := atomicStore(func(ctx context.Context, batch []*NavFrame) (int64, error) {
 		for _, f := range batch {
 			if bytes.Equal(f.Raw, []byte{0xBA}) {
-				return 0, poison
+				return 0, &copyFailure{"nav_frames", poison}
 			}
 		}
 		return int64(len(batch)), nil
@@ -89,6 +89,7 @@ func TestDurableNotifyOnQuarantine(t *testing.T) {
 		seqFrame("obs1", "boot-a", 21, 0xBA), // the poison row
 		seqFrame("obs1", "boot-a", 22, 3),
 	}
+	batch[1].Decoded = []byte("{")
 	w, d, aborted, _ := s.persistAtomicRetry(context.Background(), batch)
 	if w != 2 || d != 1 || aborted {
 		t.Fatalf("persist = (%d, %d, %v), want (2, 1, false)", w, d, aborted)
@@ -165,46 +166,23 @@ func TestSystemicConstraintFailureIsNotAcked(t *testing.T) {
 	}
 }
 
-// TestConstraintViolationQuarantinedOnlyBesideCommittedSibling guards the
-// unique/check-violation rule: a row that trips a constraint its siblings
-// satisfy is that row's own content — quarantined and acked once a sibling of
-// the cycle commits, whichever half commits first — while a cycle in which
-// every row trips it is systemic: nothing acked, counted as a give-up.
-func TestConstraintViolationQuarantinedOnlyBesideCommittedSibling(t *testing.T) {
-	rec := &notifyRecorder{}
+func TestConstraintRequiresRowProof(t *testing.T) {
+	f := seqFrame("obs1", "boot-a", 40, 1)
+	f.RF = &RFSample{Kind: "unknown", Data: []byte("{}")}
 	check := &pgconn.PgError{Code: "23514", ConstraintName: "rf_samples_kind_check"}
-	s := atomicStore(func(ctx context.Context, batch []*NavFrame) (int64, error) {
-		for _, f := range batch {
-			if bytes.Equal(f.Raw, []byte{0xBA}) {
-				return 0, check
-			}
-		}
-		return int64(len(batch)), nil
-	})
-	s.SetDurableNotify(rec.fn)
-
-	for name, batch := range map[string][]*NavFrame{
-		"sibling commits first": {seqFrame("obs1", "boot-a", 40, 1), seqFrame("obs1", "boot-a", 41, 0xBA)},
-		"sibling commits later": {seqFrame("obs1", "boot-a", 42, 0xBA), seqFrame("obs1", "boot-a", 43, 3)},
-	} {
-		rec.got = nil
-		w, d, aborted, gaveUp := s.persistAtomicRetry(context.Background(), batch)
-		if w != 1 || d != 1 || aborted || gaveUp {
-			t.Fatalf("%s: persist = (%d, %d, %v, %v), want (1, 1, false, false)", name, w, d, aborted, gaveUp)
-		}
-		if len(rec.got) != 2 {
-			t.Errorf("%s: notified %v, want both rows (the committed one and the quarantined one)", name, rec.got)
+	for _, err := range []error{check, &copyFailure{"observer_samples", check},
+		&copyFailure{"rf_samples", &pgconn.PgError{Code: "23505"}},
+		&copyFailure{"rf_samples", &pgconn.PgError{Code: "23514", ConstraintName: "different"}}} {
+		if invalidFrame(f, err) {
+			t.Fatalf("unproven defect: %v", err)
 		}
 	}
-
-	rec.got = nil
-	allBad := []*NavFrame{seqFrame("obs1", "boot-a", 44, 0xBA), seqFrame("obs1", "boot-a", 45, 0xBA)}
-	w, d, aborted, gaveUp := s.persistAtomicRetry(context.Background(), allBad)
-	if w != 0 || d != 2 || aborted || !gaveUp {
-		t.Fatalf("every-row violation: persist = (%d, %d, %v, %v), want (0, 2, false, true)", w, d, aborted, gaveUp)
+	if !invalidFrame(f, &copyFailure{"rf_samples", check}) {
+		t.Fatal("unknown RF kind accepted")
 	}
-	if len(rec.got) != 0 {
-		t.Errorf("every-row constraint violation acked %v; nothing committed to prove it was the rows' fault", rec.got)
+	f.RF.Kind = "jamming"
+	if invalidFrame(f, &copyFailure{"rf_samples", check}) {
+		t.Fatal("valid kind quarantined")
 	}
 }
 
@@ -215,7 +193,7 @@ func TestConstraintViolationQuarantinedOnlyBesideCommittedSibling(t *testing.T) 
 func TestQuarantineLogCarriesRowIdentity(t *testing.T) {
 	var buf bytes.Buffer
 	s := atomicStore(func(ctx context.Context, batch []*NavFrame) (int64, error) {
-		return 0, &pgconn.PgError{Code: "22P02", Message: "invalid input syntax for type json"}
+		return 0, &copyFailure{"observer_samples", &pgconn.PgError{Code: "22P02", Message: "invalid input syntax for type json"}}
 	})
 	s.log = slog.New(slog.NewJSONHandler(&buf, nil))
 	f := seqFrame("obs1", "boot-a", 77, 0xBA)

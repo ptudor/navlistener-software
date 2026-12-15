@@ -444,7 +444,7 @@ func TestDegradedAfterConsecutiveQuarantineFloods(t *testing.T) {
 	s := atomicStore(func(ctx context.Context, batch []*NavFrame) (int64, error) {
 		for _, f := range batch {
 			if f.Raw[0] == 0xBA {
-				return 0, poison
+				return 0, &copyFailure{"nav_frames", poison}
 			}
 		}
 		return int64(len(batch)), nil
@@ -452,7 +452,7 @@ func TestDegradedAfterConsecutiveQuarantineFloods(t *testing.T) {
 	deadline := func() time.Time { return time.Now().Add(time.Second) }
 	flood := make([]*NavFrame, 0, 10)
 	for i := 0; i < 10; i++ {
-		flood = append(flood, &NavFrame{SourceID: "dial", Raw: []byte{0xBA}})
+		flood = append(flood, &NavFrame{SourceID: "dial", Raw: []byte{0xBA}, Decoded: []byte("{")})
 	}
 	if s.flush(context.Background(), flood, deadline()); s.Degraded() != "" {
 		t.Errorf("Degraded() = %q after ONE flood cycle, want empty", s.Degraded())
@@ -471,6 +471,9 @@ func TestDegradedAfterConsecutiveQuarantineFloods(t *testing.T) {
 			raw = 0xBA
 		}
 		lone = append(lone, &NavFrame{SourceID: "dial", Raw: []byte{raw}})
+		if raw == 0xBA {
+			lone[i].Decoded = []byte("{")
+		}
 	}
 	for i := 0; i < 3; i++ {
 		s.flush(context.Background(), lone, deadline())

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ptudor/navlistener/internal/config"
+	"github.com/ptudor/navlistener/internal/ingest"
 )
 
 // testDSN returns the DSN for a live TimescaleDB instance, or skips the test if
@@ -322,6 +323,73 @@ func TestIntegrationQueryEventsTotalPastLastPage(t *testing.T) {
 	}
 	if len(events) != 5 || total != 5 {
 		t.Errorf("first page = %d events / total %d, want 5/5", len(events), total)
+	}
+}
+
+func TestIntegrationRFConstraintReplay(t *testing.T) {
+	ctx := context.Background()
+	s, err := New(ctx, config.Store{DSN: isolatedDSN(t), BatchSize: 100, BatchEvery: 50 * time.Millisecond,
+		RawRetention: "7 days", CompressAfter: "1 day"}, integrationLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, dedupe := range []bool{false, true} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("dedupe=%t/reverse=%t", dedupe, reverse), func(t *testing.T) {
+				source := fmt.Sprintf("constraint-%d", time.Now().UnixNano())
+				tr := ingest.NewDurableTracker()
+				s.SetDurableNotify(tr.Resolved)
+				now := time.Now()
+				nav := seqFrame(source, "boot", 1, 1)
+				a, b := seqFrame(source, "boot", 2, 2), seqFrame(source, "boot", 3, 3)
+				a.RF = &RFSample{Kind: "jamming", Data: []byte("{}")}
+				b.RF = &RFSample{Kind: "solution", Data: []byte("{}")}
+				batch := []*NavFrame{nav, a, b}
+				if reverse {
+					batch = []*NavFrame{b, a, nav}
+				}
+				for i, f := range batch {
+					f.SourceSeq = uint64(i + 1)
+					f.Ts, f.ReceivedAt = now, now
+					tr.Received(source, "boot", f.SourceSeq, true)
+				}
+				wantWritten := int64(1)
+				if dedupe {
+					if _, err := s.persistAtomicOnce(ctx, []*NavFrame{nav}); err != nil {
+						t.Fatal(err)
+					}
+					wantWritten = 0
+				}
+				const drop = "ALTER TABLE rf_samples DROP CONSTRAINT IF EXISTS reject_rf_test"
+				if _, err := s.pool.Exec(ctx, "ALTER TABLE rf_samples ADD CONSTRAINT reject_rf_test CHECK (false) NOT VALID"); err != nil {
+					t.Fatal(err)
+				}
+				defer s.pool.Exec(ctx, drop)
+				w, d, abort, failed := s.persistAtomicRetry(ctx, batch)
+				wantMark := uint64(1)
+				if reverse {
+					wantMark = 0
+				}
+				if w != wantWritten || d != 2 || abort || !failed || tr.Watermark(source, "boot") != wantMark || ledgerClaims(t, s.pool, source) != 1 {
+					t.Fatalf("written %d dropped %d abort %t failed %t watermark %d", w, d, abort, failed, tr.Watermark(source, "boot"))
+				}
+				if _, err := s.pool.Exec(ctx, drop); err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range []int64{2, 0} {
+					w, d, abort, failed = s.persistAtomicRetry(ctx, batch)
+					if w != want || d != 0 || abort || failed || tr.Watermark(source, "boot") != 3 {
+						t.Fatalf("replay %d %d %t %t", w, d, abort, failed)
+					}
+				}
+				var navRows, rfRows int
+				if err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM nav_frames WHERE source_id=$1),
+					(SELECT count(*) FROM rf_samples WHERE source_id=$1)`, source).Scan(&navRows, &rfRows); err != nil || navRows != 1 || rfRows != 2 {
+					t.Fatalf("nav %d RF %d: %v", navRows, rfRows, err)
+				}
+			})
+		}
 	}
 }
 

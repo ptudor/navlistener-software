@@ -8,14 +8,18 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -1569,20 +1573,20 @@ func (s *Store) persistAtomicOnce(ctx context.Context, batch []*NavFrame) (writt
 	if len(copyRows) > 0 {
 		written, err = tx.CopyFrom(ctx, pgx.Identifier{"nav_frames"}, copyColumns, pgx.CopyFromRows(copyRows))
 		if err != nil {
-			return 0, err
+			return 0, &copyFailure{"nav_frames", err}
 		}
 	}
 	if len(boardRows) > 0 {
 		n, err := tx.CopyFrom(ctx, pgx.Identifier{"observer_samples"}, boardColumns, pgx.CopyFromRows(boardRows))
 		if err != nil {
-			return 0, err
+			return 0, &copyFailure{"observer_samples", err}
 		}
 		written += n
 	}
 	if len(rfRows) > 0 {
 		n, err := tx.CopyFrom(ctx, pgx.Identifier{"rf_samples"}, rfColumns, pgx.CopyFromRows(rfRows))
 		if err != nil {
-			return 0, err
+			return 0, &copyFailure{"rf_samples", err}
 		}
 		written += n
 	}
@@ -1601,20 +1605,61 @@ func (s *Store) persistAtomicOnce(ctx context.Context, batch []*NavFrame) (writt
 	return written, nil
 }
 
-// persistCycle carries what one top-level flush cycle has learned across its
-// bisection: whether any sub-batch committed — the proof that a constraint
-// violation on a single row is that row's own content rather than a constraint
-// every row trips — and the single rows whose verdict waits on that proof.
-type persistCycle struct {
-	committed bool
-	deferred  []deferredFrame
+// Only COPY reports a candidate row defect. Session, claim and commit
+// failures cannot prove anything about the bytes of a rejected frame.
+type copyFailure struct {
+	table string
+	err   error
 }
 
-// deferredFrame is a single row that failed with a failPoisonIfIsolated code
-// before any sibling of its cycle had committed.
-type deferredFrame struct {
-	frame *NavFrame
-	err   error
+func (e *copyFailure) Error() string { return "COPY " + e.table + ": " + e.err.Error() }
+func (e *copyFailure) Unwrap() error { return e.err }
+
+// invalidFrame verifies a defect independently of the installed constraints.
+// A successful sibling or dedupe cannot establish what another table accepts.
+func invalidFrame(f *NavFrame, err error) bool {
+	var failure *copyFailure
+	var pg *pgconn.PgError
+	if !errors.As(err, &failure) || failure.table != frameTable(f) || !errors.As(err, &pg) {
+		return false
+	}
+	if pg.Code == "23514" {
+		switch failure.table {
+		case "rf_samples":
+			return pg.ConstraintName == "rf_samples_kind_check" &&
+				!slices.Contains([]string{"reception", "jamming", "combined", "solution", "receiver_status"}, f.RF.Kind)
+		case "observer_samples":
+			return pg.ConstraintName == "observer_samples_kind_check" &&
+				!slices.Contains([]string{"environment", "timing", "network"}, f.Board.Kind)
+		}
+	}
+	if pg.Code != "22P02" && pg.Code != "22021" && pg.Code != "22P05" {
+		return false
+	}
+	data := f.Decoded
+	switch failure.table {
+	case "rf_samples":
+		data = f.RF.Data
+	case "observer_samples":
+		data = f.Board.Data
+	case "nav_frames":
+		if len(data) == 0 {
+			return false
+		}
+	}
+	if !json.Valid(data) || !utf8.Valid(data) {
+		return true
+	}
+	// JSONB disallows the escaped NUL code point. Skip escaped backslashes.
+	for i := 0; i+1 < len(data); i++ {
+		if data[i] == '\\' {
+			if bytes.HasPrefix(data[i:], []byte("\\u0000")) {
+				return true
+			}
+			i++
+		}
+	}
+	return false
 }
 
 // persistAtomicRetry drives persistOnce with bounded retry and poison-row
@@ -1637,32 +1682,13 @@ type deferredFrame struct {
 // by construction: aborted means nothing in this subtree was resolved, and a
 // give-up resolves rows (as dropped).
 //
-// Which failures are poison is classifyPersistError's call. A unique or check
-// violation on a single row is quarantined (and acked) only once a sibling row
-// of the same cycle has committed under the same constraints; until then the
-// row is deferred, and a cycle in which nothing committed treats every deferred
-// row as systemic: unacked, replayable, counted as a give-up. Every class-23
-// error used to be acked as poison, so a schema that rejected every row
-// released the feeder's spool copy of the whole forensic record while /healthz
-// stayed green.
+// Only an independently verified defect is quarantined. Other isolated
+// failures leave the feeder's replay copy outstanding.
 func (s *Store) persistAtomicRetry(ctx context.Context, batch []*NavFrame) (written int64, dropped int, aborted, gaveUp bool) {
-	c := &persistCycle{}
-	written, dropped, aborted, gaveUp = s.persistSub(ctx, c, batch)
-	if aborted || len(c.deferred) == 0 {
-		return written, dropped, aborted, gaveUp
-	}
-	if c.committed {
-		for _, d := range c.deferred {
-			s.quarantineFrame(d.frame, d.err)
-		}
-		return written, dropped + len(c.deferred), false, gaveUp
-	}
-	s.logSystemic(c.deferred[0].err, len(c.deferred), "no row of the cycle committed")
-	return written, dropped + len(c.deferred), false, true
+	return s.persistSub(ctx, batch)
 }
 
-// persistSub is persistAtomicRetry's recursive body for one (sub-)batch.
-func (s *Store) persistSub(ctx context.Context, c *persistCycle, batch []*NavFrame) (written int64, dropped int, aborted, gaveUp bool) {
+func (s *Store) persistSub(ctx context.Context, batch []*NavFrame) (written int64, dropped int, aborted, gaveUp bool) {
 	if len(batch) == 0 {
 		return 0, 0, false, false
 	}
@@ -1673,7 +1699,6 @@ func (s *Store) persistSub(ctx context.Context, c *persistCycle, batch []*NavFra
 		cancel()
 		if err == nil {
 			s.flushFailStreak.Store(0) // any successful persist ends a failure streak
-			c.committed = true
 			// the transaction committed — every sequenced frame in the
 			// batch is durably resolved (persisted, or omitted because its
 			// ledger claim proves an earlier commit) and may now be acked.
@@ -1682,30 +1707,26 @@ func (s *Store) persistSub(ctx context.Context, c *persistCycle, batch []*NavFra
 		}
 		metrics.StoreErrorsTotal.Inc()
 		switch class := classifyPersistError(err); class {
-		case failPoison, failPoisonIfIsolated:
+		case failData, failConstraint:
 			if len(batch) == 1 {
-				if class == failPoisonIfIsolated && !c.committed {
-					// Nothing has committed yet, so this may be a constraint
-					// every row trips; the cycle decides once it knows.
-					c.deferred = append(c.deferred, deferredFrame{frame: batch[0], err: err})
-					return 0, 0, false, false
+				if !invalidFrame(batch[0], err) {
+					s.logSystemic(err, 1, "no proven row defect in "+frameTable(batch[0]))
+					return 0, 1, false, true
 				}
 				s.quarantineFrame(batch[0], err)
 				return 0, 1, false, false
 			}
 			mid := len(batch) / 2
-			w1, d1, a1, g1 := s.persistSub(ctx, c, batch[:mid])
+			w1, d1, a1, g1 := s.persistSub(ctx, batch[:mid])
 			if a1 {
 				// Nothing resolved in this call yet: propagate the abort so the
 				// top-level flush can retain the whole batch.
 				return 0, 0, true, false
 			}
-			w2, d2, a2, g2 := s.persistSub(ctx, c, batch[mid:])
+			w2, d2, a2, g2 := s.persistSub(ctx, batch[mid:])
 			if a2 {
 				if w1 == 0 && d1 == 0 {
-					// The first half resolved nothing either (at most deferred
-					// rows, which are not resolved): the whole batch is still
-					// retainable.
+					// No rows were written or dropped in the first half.
 					return 0, 0, true, false
 				}
 				// The first half already resolved rows, so retention is off the
@@ -1757,7 +1778,7 @@ func (s *Store) quarantineFrame(f *NavFrame, err error) {
 // logSystemic reports a cycle give-up on a constraint that rejects every row,
 // with the SQLSTATE and whatever table, column and constraint the server named.
 func (s *Store) logSystemic(err error, rows int, why string) {
-	s.log.Error("store flush failed on a constraint every row trips; leaving batch replayable and unacked",
+	s.log.Error("store flush failed, leaving batch replayable and unacked",
 		append(pgFields(err), "rows", rows, "reason", why)...)
 }
 
@@ -1966,7 +1987,7 @@ func (s *Store) persistRetry(ctx context.Context, rows [][]any) (written int64, 
 		}
 		metrics.StoreErrorsTotal.Inc()
 		switch classifyPersistError(err) {
-		case failPoison, failPoisonIfIsolated:
+		case failData, failConstraint:
 			// This path never acks and has no cycle to defer into, so an
 			// isolated-only code is bisected like poison.
 			return s.quarantine(ctx, rows, err)
@@ -2021,16 +2042,10 @@ const (
 	// failTransient: network, timeout, resource — retry with backoff, then
 	// give up with the batch replayable.
 	failTransient failureClass = iota
-	// failPoison: SQLSTATE class 22 (data exception), deterministic content of
-	// one row (a NUL in JSON, an out-of-range smallint). Bisect to isolate it;
-	// quarantine is its durable disposition, so it is acked.
-	failPoison
-	// failPoisonIfIsolated: unique (23505) or check (23514) violation. Row
-	// content when one row trips a constraint its siblings satisfy; systemic
-	// when the constraint rejects every row (a CHECK tightened by a newer
-	// schema). Bisect, and quarantine a single row only once a sibling of the
-	// same cycle has committed.
-	failPoisonIfIsolated
+	// Data exceptions and check or unique violations merit bisection.
+	// Neither class alone authorizes an ACK.
+	failData
+	failConstraint
 	// failSystemic: the rest of class 23 — above all not-null (23502) and
 	// foreign-key (23503) violations, which a newer schema's column or an
 	// operator's constraint inflicts on every row. No bisection, no ack: the
@@ -2047,11 +2062,11 @@ func classifyPersistError(err error) failureClass {
 	}
 	switch pg.Code[:2] {
 	case "22":
-		return failPoison
+		return failData
 	case "23":
 		switch pg.Code {
 		case "23505", "23514":
-			return failPoisonIfIsolated
+			return failConstraint
 		}
 		return failSystemic
 	}
