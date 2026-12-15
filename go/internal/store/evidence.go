@@ -36,6 +36,27 @@ type EvidencePolicy struct {
 	// MaxSamples bounds the samples kept per origin per event; a bundle that hit
 	// it is marked truncated.
 	MaxSamples int
+	// After skips already attempted events within one bounded sweep only.
+	After EvidenceCursor
+}
+
+// EvidenceCursor follows the oldest-first scan's total order.
+type EvidenceCursor struct {
+	Time     time.Time
+	Audience string
+	Seq      int64
+}
+
+// EvidenceFailures reports isolated failures with a continuation for this
+// sweep. A database-wide error instead stops the sweep immediately.
+type EvidenceFailures struct {
+	Last      EvidenceCursor
+	OldestAge time.Duration
+	Failed    []error
+}
+
+func (f *EvidenceFailures) Error() string {
+	return fmt.Sprintf("oldest uncaptured age %v, failed events %v", f.OldestAge, f.Failed)
 }
 
 // Validate rejects a policy capture cannot apply.
@@ -48,7 +69,7 @@ func (p EvidencePolicy) Validate() error {
 
 var evidenceColumns = []string{
 	"audience", "audience_seq", "event_time", "collector_instance_id", "source_id",
-	"window_start", "window_end", "captured_at", "rf_samples", "board_samples", "truncated",
+	"window_start", "window_end", "captured_at", "rf_samples", "board_samples", "truncated", "reconcile_until", "next_capture_at",
 }
 
 // evidenceSampleColumns is the event key and origin, then the shared rf_samples /
@@ -78,8 +99,8 @@ type pendingEvidence struct {
 // see: an organization audience keeps its organization's samples, a collection
 // audience its collection's, and an operator audience the collector's. A public
 // event gets an empty bundle, because station telemetry is never public. Capture
-// is idempotent and crash-safe: a bundle row is written once per event, so a
-// restart resumes with the events still missing one.
+// uses a durable schedule. Each pass only adds missing copies, up to the
+// original per-origin bound. A null schedule permanently seals a bundle.
 func (s *Store) CaptureEventEvidence(ctx context.Context, collectorID string, now time.Time, p EvidencePolicy) (int, error) {
 	if !identity.ValidScopeID(collectorID) {
 		return 0, fmt.Errorf("evidence capture: invalid collector id")
@@ -87,13 +108,16 @@ func (s *Store) CaptureEventEvidence(ctx context.Context, collectorID string, no
 	if err := p.Validate(); err != nil {
 		return 0, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT e.audience, e.audience_seq, e.time, e.sv FROM gnss_events e
+	rows, err := s.pool.Query(ctx, `SELECT * FROM (
+		SELECT e.audience, e.audience_seq, e.time, e.sv FROM gnss_events e
 		WHERE e.collector_instance_id = $1 AND e.event_type = ANY($2)
 		AND e.time >= $3 AND e.time <= $4
 		AND NOT EXISTS (SELECT 1 FROM event_evidence v WHERE v.audience = e.audience AND v.audience_seq = e.audience_seq)
-		ORDER BY e.time, e.audience, e.audience_seq
-		LIMIT $5`,
-		collectorID, EvidenceEventTypes, now.Add(-p.Horizon), now.Add(-p.PostRoll), p.Batch)
+		UNION ALL
+		SELECT audience, audience_seq, event_time, source_id FROM event_evidence
+		WHERE collector_instance_id=$1 AND next_capture_at <= $6
+		) due WHERE (time,audience,audience_seq)>($7,$8,$9) ORDER BY time, audience, audience_seq LIMIT $5`,
+		collectorID, EvidenceEventTypes, now.Add(-p.Horizon), now.Add(-p.PostRoll), p.Batch, now, p.After.Time, p.After.Audience, p.After.Seq)
 	if err != nil {
 		return 0, fmt.Errorf("evidence capture: pending events: %w", err)
 	}
@@ -111,17 +135,33 @@ func (s *Store) CaptureEventEvidence(ctx context.Context, collectorID string, no
 		return 0, fmt.Errorf("evidence capture: pending events: %w", err)
 	}
 	written := 0
+	var failures EvidenceFailures
 	for _, e := range pending {
+		failures.Last = EvidenceCursor{Time: e.time, Audience: e.audience, Seq: e.seq}
 		ok, err := s.captureOne(ctx, collectorID, e, now, p)
 		if err != nil {
-			return written, err
+			class := classifyPersistError(err)
+			if ctx.Err() != nil || (!errors.Is(err, errEvidenceAudience) && class != failData && class != failConstraint) {
+				if len(failures.Failed) > 0 {
+					return written, fmt.Errorf("%v: %w", &failures, err)
+				}
+				return written, err
+			}
+			failures.OldestAge = max(failures.OldestAge, now.Sub(e.time))
+			failures.Failed = append(failures.Failed, fmt.Errorf("%s/%d: %w", e.audience, e.seq, err))
+			continue
 		}
 		if ok {
 			written++
 		}
 	}
+	if len(failures.Failed) > 0 {
+		return written, &failures
+	}
 	return written, nil
 }
+
+var errEvidenceAudience = errors.New("unsupported evidence audience")
 
 // rfKinds and boardKinds name every kind of each source table, so the capture
 // query can use the (source_id, kind, time) indexes.
@@ -133,7 +173,7 @@ var (
 func (s *Store) captureOne(ctx context.Context, collectorID string, e pendingEvidence, now time.Time, p EvidencePolicy) (bool, error) {
 	a, err := identity.ParseAudience(e.audience)
 	if err != nil {
-		return false, fmt.Errorf("evidence capture: event %s/%d: %w", e.audience, e.seq, err)
+		return false, fmt.Errorf("%w: %v", errEvidenceAudience, err)
 	}
 	start, end := e.time.Add(-p.PreRoll), e.time.Add(p.PostRoll)
 	tx, err := s.pool.Begin(ctx)
@@ -142,19 +182,27 @@ func (s *Store) captureOne(ctx context.Context, collectorID string, e pendingEvi
 	}
 	defer rollback(tx) // no-op once committed
 
-	// The bundle row first: a concurrent capture of the same event waits on the
-	// primary key and then finds it taken, so samples are never copied twice.
-	tag, err := tx.Exec(ctx, `INSERT INTO event_evidence (`+strings.Join(evidenceColumns, ", ")+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, false) ON CONFLICT DO NOTHING`,
-		e.audience, e.seq, e.time, collectorID, e.station, start, end, now)
+	// Keep the original bounds across restarts. A concurrent pass must
+	// recheck the due time under the row lock before adding any samples.
+	_, err = tx.Exec(ctx, `INSERT INTO event_evidence (`+strings.Join(evidenceColumns, ", ")+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, false, $9, $8) ON CONFLICT DO NOTHING`,
+		e.audience, e.seq, e.time, collectorID, e.station, start, end, now, e.time.Add(p.Horizon))
 	if err != nil {
 		return false, fmt.Errorf("evidence capture: bundle: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	var rf, board int64
+	var truncated bool
+	var cutoff time.Time
+	err = tx.QueryRow(ctx, `SELECT window_start, window_end, rf_samples, board_samples, truncated, reconcile_until
+		FROM event_evidence WHERE audience=$1 AND audience_seq=$2 AND event_time=$3
+		AND collector_instance_id=$4 AND next_capture_at <= $5 FOR UPDATE`, e.audience, e.seq, e.time, collectorID, now).Scan(&start, &end, &rf, &board, &truncated, &cutoff)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	counts := map[string]int64{}
-	truncated := false
+	if err != nil {
+		return false, fmt.Errorf("evidence capture: lock: %w", err)
+	}
+	counts := map[string]int64{"rf": rf, "board": board}
 	if a.Kind != identity.AudiencePublic {
 		for _, src := range []struct {
 			origin, table, timeColumn string
@@ -182,7 +230,7 @@ func (s *Store) captureOne(ctx context.Context, collectorID string, e pendingEvi
 			n := len(args)
 			p1, p2, p3, p4 := "$"+strconv.Itoa(n+1), "$"+strconv.Itoa(n+2), "$"+strconv.Itoa(n+3), "$"+strconv.Itoa(n+4)
 			bound, probe := "$"+strconv.Itoa(n+5), "$"+strconv.Itoa(n+6)
-			insertArgs := append(args, e.audience, e.seq, e.time, src.origin, p.MaxSamples, p.MaxSamples+1)
+			insertArgs := append(args, e.audience, e.seq, e.time, src.origin, max(int64(p.MaxSamples)-counts[src.origin], 0), p.MaxSamples+1)
 			// One statement, one snapshot: the candidates are one more than the
 			// bound, the copy keeps the bound, and truncated is decided by the same
 			// rows the copy saw. A separate count ran in its own snapshot, so a
@@ -192,23 +240,39 @@ func (s *Store) captureOne(ctx context.Context, collectorID string, e pendingEvi
 			var kept, seen int64
 			if err := tx.QueryRow(ctx, `WITH candidates (`+strings.Join(rfColumns, ", ")+`) AS (
 					SELECT `+evidenceSelect[src.origin]+where+order+` LIMIT `+probe+`
+				),
+				missing AS (
+					SELECT * FROM candidates
+					EXCEPT ALL
+					SELECT `+strings.Join(rfColumns, ", ")+` FROM event_evidence_samples
+					WHERE audience=`+p1+` AND audience_seq=`+p2+` AND event_time=`+p3+` AND origin=`+p4+`
 				), kept AS (
 					INSERT INTO event_evidence_samples (`+strings.Join(evidenceSampleColumns, ", ")+`)
 					SELECT `+p1+`, `+p2+`, `+p3+`, `+p4+`, `+strings.Join(rfColumns, ", ")+`
-					FROM candidates`+order+` LIMIT `+bound+`
+					FROM missing`+order+` LIMIT `+bound+`
 					RETURNING 1
 				)
-				SELECT (SELECT count(*) FROM kept), (SELECT count(*) FROM candidates)`, insertArgs...).Scan(&kept, &seen); err != nil {
+				SELECT (SELECT count(*) FROM kept), (SELECT count(*) FROM missing)`, insertArgs...).Scan(&kept, &seen); err != nil {
 				return false, fmt.Errorf("evidence capture: copy %s: %w", src.table, err)
 			}
-			counts[src.origin] = kept
+			counts[src.origin] += kept
 			if seen > kept {
 				truncated = true
 			}
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE event_evidence SET rf_samples = $3, board_samples = $4, truncated = $5
-		WHERE audience = $1 AND audience_seq = $2`, e.audience, e.seq, counts["rf"], counts["board"], truncated); err != nil {
+	// Double the age between checks, always taking a final pass at
+	// the persisted retention horizon. No schedule means no future writes.
+	var next *time.Time
+	if now.Before(cutoff) {
+		at := now.Add(max(now.Sub(e.time), time.Microsecond))
+		if at.After(cutoff) {
+			at = cutoff
+		}
+		next = &at
+	}
+	if _, err := tx.Exec(ctx, `UPDATE event_evidence SET rf_samples = $3, board_samples = $4, truncated = $5, next_capture_at=$6
+		WHERE audience = $1 AND audience_seq = $2`, e.audience, e.seq, counts["rf"], counts["board"], truncated, next); err != nil {
 		return false, fmt.Errorf("evidence capture: counts: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -243,15 +307,18 @@ func (q EvidenceQuery) Validate() error {
 
 // EventEvidence is one event with its captured evidence window and a page of samples.
 type EventEvidence struct {
-	Event        StoredEvent      `json:"event"`
-	WindowStart  time.Time        `json:"window_start"`
-	WindowEnd    time.Time        `json:"window_end"`
-	CapturedAt   time.Time        `json:"captured_at"`
-	RFSamples    int              `json:"rf_samples"`
-	BoardSamples int              `json:"board_samples"`
-	Truncated    bool             `json:"truncated"`
-	Samples      []EvidenceSample `json:"samples"`
-	HasMore      bool             `json:"has_more"`
+	CaptureVersion int              `json:"capture_version"`
+	CaptureStatus  string           `json:"capture_status"`
+	ReconcileUntil *time.Time       `json:"reconcile_until,omitempty"`
+	Event          StoredEvent      `json:"event"`
+	WindowStart    time.Time        `json:"window_start"`
+	WindowEnd      time.Time        `json:"window_end"`
+	CapturedAt     time.Time        `json:"captured_at"`
+	RFSamples      int              `json:"rf_samples"`
+	BoardSamples   int              `json:"board_samples"`
+	Truncated      bool             `json:"truncated"`
+	Samples        []EvidenceSample `json:"samples"`
+	HasMore        bool             `json:"has_more"`
 }
 
 // EvidenceSample is one copied input: its origin table and kind, the exact stored
@@ -295,10 +362,19 @@ func (s *Store) QueryEventEvidence(ctx context.Context, q EvidenceQuery) (EventE
 		(origin = 'board' AND received_at >= $3 AND
 			(kind <> 'timing' OR NOT (data ? 'attention') OR sample_time >= $3)))`
 	floor := visibilityFloor(q.Since)
+	// Reconciliation may add a row between the counts and the page.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer rollback(tx)
 	var raw []byte
-	err := s.pool.QueryRow(ctx, `SELECT e.audience_seq, e.time, e.sv, e.event_type, COALESCE(e.old_value, ''),
+	err = tx.QueryRow(ctx, `SELECT e.audience_seq, e.time, e.sv, e.event_type, COALESCE(e.old_value, ''),
 			COALESCE(e.new_value, ''), e.severity, COALESCE(e.message, ''), e.raw,
-			GREATEST(v.window_start,$3), v.window_end, v.captured_at, counts.rf, counts.board, v.truncated
+			GREATEST(v.window_start,$3), v.window_end, v.captured_at, counts.rf, counts.board, v.truncated, v.reconcile_until,
+			CASE WHEN v.reconcile_until IS NULL THEN 'legacy_unverified'
+			     WHEN v.next_capture_at IS NOT NULL THEN 'pending'
+			     ELSE 'late_or_missing_unverified' END
 		FROM event_evidence v
 		JOIN gnss_events e ON e.audience = v.audience AND e.audience_seq = v.audience_seq AND e.time = v.event_time
 		CROSS JOIN LATERAL (
@@ -308,13 +384,14 @@ func (s *Store) QueryEventEvidence(ctx context.Context, q EvidenceQuery) (EventE
 		WHERE v.audience = $1 AND v.audience_seq = $2 AND e.time >= $3`, key, q.Seq, floor, q.Since.IsZero()).Scan(
 		&out.Event.ID, &out.Event.Time, &out.Event.SV, &out.Event.Type, &out.Event.OldValue, &out.Event.NewValue,
 		&out.Event.Severity, &out.Event.Message, &raw,
-		&out.WindowStart, &out.WindowEnd, &out.CapturedAt, &out.RFSamples, &out.BoardSamples, &out.Truncated)
+		&out.WindowStart, &out.WindowEnd, &out.CapturedAt, &out.RFSamples, &out.BoardSamples, &out.Truncated, &out.ReconcileUntil, &out.CaptureStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrNoEvidence
 	}
 	if err != nil {
 		return out, fmt.Errorf("evidence query: %w", err)
 	}
+	out.CaptureVersion = 1
 	if len(raw) > 0 {
 		out.Event.Params = json.RawMessage(raw)
 	}
@@ -322,7 +399,7 @@ func (s *Store) QueryEventEvidence(ctx context.Context, q EvidenceQuery) (EventE
 	// when they were stored, so the same guards as the observer-history reader
 	// apply: a body over the per-sample cap is nulled before transfer and fails
 	// the page, and the page stops at the shared byte budget with HasMore.
-	rows, err := s.pool.Query(ctx, `SELECT origin, kind, received_at, sample_time, source_session, source_seq,
+	rows, err := tx.Query(ctx, `SELECT origin, kind, received_at, sample_time, source_session, source_seq,
 			hardware_trust,
 			CASE WHEN octet_length(raw) <= $7 THEN raw END,
 			CASE WHEN octet_length(data::text) <= $7 THEN data END,

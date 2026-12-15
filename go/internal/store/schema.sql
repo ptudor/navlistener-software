@@ -596,7 +596,7 @@ END $$;
 -- window of that station's stored RF, receiver-solution and board samples here,
 -- scoped to the event's audience. One event_evidence row per captured event,
 -- keyed like the event's public identity; it exists even when the window held no
--- stored sample, so capture runs once.
+-- stored sample. Existing sealed bundles have no reconciliation schedule.
 CREATE TABLE IF NOT EXISTS event_evidence (
     audience TEXT NOT NULL,
     audience_seq BIGINT NOT NULL,
@@ -611,6 +611,11 @@ CREATE TABLE IF NOT EXISTS event_evidence (
     truncated BOOLEAN NOT NULL,
     PRIMARY KEY (audience, audience_seq)
 );
+
+ALTER TABLE event_evidence ADD COLUMN IF NOT EXISTS reconcile_until TIMESTAMPTZ;
+ALTER TABLE event_evidence ADD COLUMN IF NOT EXISTS next_capture_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_evidence_reconcile
+    ON event_evidence (collector_instance_id, next_capture_at) WHERE next_capture_at IS NOT NULL;
 
 -- The copied samples: rf_samples and observer_samples share one column layout,
 -- kept here with origin naming the source table. No retention policy, like events.

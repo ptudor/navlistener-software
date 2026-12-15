@@ -334,9 +334,9 @@ func TestIntegrationEvidenceSampleEpoch(t *testing.T) {
 	old := at.Add(-time.Second)
 	var frames []*NavFrame
 	for i, times := range [][2]time.Time{{old, at}, {at, old}, {at, {}}, {at, at}, {old, old}} {
-		frames = append(frames, &NavFrame{Ts: at, ReceivedAt: times[0], SourceID: "sample", CollectorInstanceID: a.ID, Session: "s", SourceSeq: uint64(i + 1), HasSourceSeq: true, Raw: []byte{1}, RF: &RFSample{LocalReceivedAt: times[1], Kind: "jamming", Data: []byte("{}")}})
+		frames = append(frames, &NavFrame{Ts: at, ReceivedAt: times[0], SourceID: "sample", CollectorInstanceID: a.ID, Session: a.ID, SourceSeq: uint64(i + 1), HasSourceSeq: true, Raw: []byte{1}, RF: &RFSample{LocalReceivedAt: times[1], Kind: "jamming", Data: []byte("{}")}})
 	}
-	frames = append(frames, &NavFrame{Ts: at, ReceivedAt: at, SourceID: "sample", CollectorInstanceID: a.ID, Session: "s", SourceSeq: 6, HasSourceSeq: true, Raw: []byte{2}, Board: &BoardSample{Kind: "timing", SampleTime: &at, Data: []byte("{}")}})
+	frames = append(frames, &NavFrame{Ts: at, ReceivedAt: at, SourceID: "sample", CollectorInstanceID: a.ID, Session: a.ID, SourceSeq: 6, HasSourceSeq: true, Raw: []byte{2}, Board: &BoardSample{Kind: "timing", SampleTime: &at, Data: []byte("{}")}})
 	if n, err := s.persistAtomicOnce(ctx, frames); err != nil || n != 6 {
 		t.Fatalf("persist %d %v", n, err)
 	}
@@ -362,5 +362,123 @@ func TestIntegrationEvidenceSampleEpoch(t *testing.T) {
 				t.Fatalf("forbidden sample %+v", r)
 			}
 		}
+	}
+}
+
+func TestIntegrationEvidenceReconciliation(t *testing.T) {
+	ctx := context.Background()
+	dsn := testDSN(t)
+	open := func() *Store {
+		s, err := New(ctx, config.Store{DSN: dsn}, integrationLog())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	defer func() { s.Close() }()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	at := now.Add(-2 * time.Minute)
+	a := identity.Audience{Kind: identity.AudienceOperator, ID: fmt.Sprintf("late-%d", now.UnixNano())}
+	p := testEvidencePolicy()
+	p.Horizon = 10 * time.Minute
+	p.MaxSamples = 2
+	for _, station := range []string{"backlog", "missing"} {
+		if _, err := s.WriteEvent(ctx, EventRow{Audience: a.Key(), CollectorInstanceID: a.ID, Time: at, SV: station, Type: "jamming_detected", DedupeKey: a.ID + station}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capture := func(at time.Time, want int) {
+		t.Helper()
+		if n, err := s.CaptureEventEvidence(ctx, a.ID, at, p); err != nil || n != want {
+			t.Fatalf("capture %d %v", n, err)
+		}
+	}
+	check := func(seq int64, rows int, status string, truncated bool) {
+		t.Helper()
+		got, err := s.QueryEventEvidence(ctx, EvidenceQuery{Audience: a, Seq: seq, Limit: 10})
+		if err != nil || got.CaptureVersion != 1 || got.CaptureStatus != status || got.Truncated != truncated || got.RFSamples != rows || len(got.Samples) != rows {
+			t.Fatalf("bundle %+v %v", got, err)
+		}
+	}
+	add := func(seq uint64) {
+		f := &NavFrame{Ts: now, ReceivedAt: at, CollectorInstanceID: a.ID, SourceID: "backlog", Session: a.ID, SourceSeq: seq, HasSourceSeq: true, Raw: []byte{byte(seq)}, RF: &RFSample{Kind: "jamming", Data: []byte("{}"), LocalReceivedAt: at}}
+		if n, err := s.persistAtomicOnce(ctx, []*NavFrame{f}); err != nil || n != 1 {
+			t.Fatalf("persist %v %v", n, err)
+		}
+	}
+	capture(now, 2)
+	check(1, 0, "pending", false)
+	add(1)
+	capture(at.Add(4*time.Minute), 2)
+	check(1, 1, "pending", false)
+	s.Close()
+	s = open()
+	add(2)
+	capture(at.Add(8*time.Minute), 2)
+	check(1, 2, "pending", false)
+	add(3)
+	capture(at.Add(p.Horizon), 2)
+	check(1, 2, "late_or_missing_unverified", true)
+	check(2, 0, "late_or_missing_unverified", false)
+	add(4)
+	capture(at.Add(time.Hour), 0)
+	check(1, 2, "late_or_missing_unverified", true)
+}
+
+func TestIntegrationEvidenceFailurePaging(t *testing.T) {
+	ctx := context.Background()
+	s, err := New(ctx, config.Store{DSN: testDSN(t)}, integrationLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	id := fmt.Sprintf("sweep-%d", now.UnixNano())
+	p := testEvidencePolicy()
+	p.Batch = 2
+	legacy := "legacy:" + id
+	for i := 0; i < 7; i++ {
+		a := "operator:" + id
+		if i == 0 {
+			a = legacy
+		}
+		if _, err := s.WriteEvent(ctx, EventRow{Audience: a, CollectorInstanceID: id, Time: now.Add(time.Duration(i-10) * time.Minute), SV: "station", Type: "jamming_detected", DedupeKey: fmt.Sprintf("%s-%d", id, i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for run := 0; run < 2; run++ {
+		n, err := s.CaptureEventEvidence(ctx, id, now, p)
+		var failures *EvidenceFailures
+		if !errors.As(err, &failures) || !strings.Contains(err.Error(), legacy+"/1") || failures.OldestAge != 10*time.Minute {
+			t.Fatalf("missing diagnosis %v", err)
+		}
+		page := p
+		page.After = failures.Last
+		for {
+			count, err := s.CaptureEventEvidence(ctx, id, now, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += count
+			if count < p.Batch {
+				break
+			}
+		}
+		if n != 6*(1-run) {
+			t.Fatalf("sweep %d captured %d", run, n)
+		}
+	}
+	// Simulate an administrator repairing the unsupported legacy audience
+	// in this disposable fixture.
+	if _, err := s.pool.Exec(ctx, "UPDATE gnss_events SET audience=$2 WHERE audience=$1", legacy, "organization:"+id); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.CaptureEventEvidence(ctx, id, now, p); err != nil || n != 1 {
+		t.Fatalf("repair %d %v", n, err)
+	}
+	s.pool.Close()
+	if n, err := s.CaptureEventEvidence(ctx, id, now, p); err == nil || n != 0 {
+		t.Fatalf("closed database %d %v", n, err)
 	}
 }

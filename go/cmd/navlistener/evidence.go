@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -53,13 +54,21 @@ func evidenceLoop(ctx context.Context, historian evidenceCapturer, collectorID s
 func sweepEvidence(ctx context.Context, historian evidenceCapturer, collectorID string, p store.EvidencePolicy, log *slog.Logger) {
 	sweepCtx, cancel := context.WithTimeout(ctx, evidenceSweepInterval)
 	defer cancel()
-	for {
-		n, err := historian.CaptureEventEvidence(sweepCtx, collectorID, time.Now(), p)
+	now := time.Now()
+	for sweepCtx.Err() == nil {
+		n, err := historian.CaptureEventEvidence(sweepCtx, collectorID, now, p)
 		metrics.EvidenceBundlesTotal.Add(float64(n))
 		if err != nil {
 			if ctx.Err() == nil {
 				metrics.EvidenceCaptureErrorsTotal.Inc()
 				log.Warn("event evidence capture failed; will retry", "error", err, "captured", n)
+			}
+			// Each failed event is tried at most once per sweep. Retry from
+			// the oldest event on the next tick, including after restart.
+			var failures *store.EvidenceFailures
+			if errors.As(err, &failures) && failures.Last != p.After {
+				p.After = failures.Last
+				continue
 			}
 			return
 		}

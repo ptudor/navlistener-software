@@ -784,8 +784,12 @@ this section is the wire shape only.
 collector captures the station's stored inputs
 from ten minutes before to one minute after the confirmation: its `rf_samples` (NAV-SAT, MON-RF,
 receiver solutions and Septentrio receiver status) and `observer_samples` (board timing and environment), scoped to the
-event's audience. Capture runs about a minute after the event, once per event, and survives
-restarts while the inputs remain within raw retention. Authorized private audiences read it at
+event's audience. Capture starts about a minute after the event. The collector adds late receipts
+on a persistent schedule until the retention horizon recorded in `reconcile_until`.
+In `capture_version` 1, `capture_status` is `pending` until the last pass and
+`late_or_missing_unverified` thereafter because the collector cannot prove every
+receipt arrived. Existing sealed windows remain `legacy_unverified`. The separate
+`truncated` flag reports the capacity limit. Sealed bundles never change. Authorized private audiences read it at
 **`GET /gnss/api/v2/event-evidence?id=<event id>[&limit=1..500][&offset=n]`**, where `id` is the
 event's own `id` in that audience. The response's `evidence` object holds the `event`,
 `window_start`, `window_end`, `captured_at`, the `rf_samples` and `board_samples` counts,

@@ -62,3 +62,22 @@ func TestSweepEvidenceDrainsFullBatches(t *testing.T) {
 		t.Fatalf("failed sweep: calls %d", f.calls)
 	}
 }
+
+type isolatedFailure struct{ calls int }
+
+func (f *isolatedFailure) CaptureEventEvidence(_ context.Context, _ string, now time.Time, p store.EvidencePolicy) (int, error) {
+	f.calls++
+	if p.After.Seq == 0 {
+		return 0, &store.EvidenceFailures{Last: store.EvidenceCursor{Time: now, Audience: "old", Seq: 1}, Failed: []error{errors.New("old/1")}}
+	}
+	return 1, nil
+}
+func TestSweepPagesPastFailureOncePerTick(t *testing.T) {
+	f := &isolatedFailure{}
+	for i := 1; i <= 2; i++ {
+		sweepEvidence(context.Background(), f, "test", evidencePolicy(time.Hour), slog.Default())
+		if f.calls != i*2 {
+			t.Fatalf("unexpected retry count %d", f.calls)
+		}
+	}
+}
