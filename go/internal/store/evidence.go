@@ -208,7 +208,7 @@ func (s *Store) captureOne(ctx context.Context, collectorID string, e pendingEvi
 			origin, table, timeColumn string
 			kinds                     []string
 		}{
-			{"rf", "rf_samples", "sample_time", rfKinds},
+			{"rf", "rf_samples", "COALESCE(local_received_at, ts)", rfKinds},
 			{"board", "observer_samples", "received_at", boardKinds},
 		} {
 			args := []any{collectorID, e.station, src.kinds, start, end}
@@ -226,7 +226,7 @@ func (s *Store) captureOne(ctx context.Context, collectorID string, e pendingEvi
 			// Newest first, so when the bound bites it is the oldest pre-roll samples
 			// that go and the event instant and the post-roll survive — the part of
 			// the window an investigation reads first.
-			order := ` ORDER BY ` + src.timeColumn + ` DESC, ts DESC`
+			order := ` ORDER BY ` + src.timeColumn + ` DESC, ts DESC, source_session COLLATE "C" DESC NULLS LAST, source_seq DESC NULLS LAST, kind DESC, raw DESC`
 			n := len(args)
 			p1, p2, p3, p4 := "$"+strconv.Itoa(n+1), "$"+strconv.Itoa(n+2), "$"+strconv.Itoa(n+3), "$"+strconv.Itoa(n+4)
 			bound, probe := "$"+strconv.Itoa(n+5), "$"+strconv.Itoa(n+6)

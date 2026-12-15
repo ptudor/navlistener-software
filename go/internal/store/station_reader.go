@@ -38,6 +38,40 @@ type StationInputQuery struct {
 
 const stationInputColumns = `origin, kind, raw, received_at, local, approximate, wall, source_session, source_seq`
 
+// ResolveStationCollector selects one input stream before reading any rows.
+// Include operator events so a window with a missing input still compares.
+func (r *Reader) ResolveStationCollector(ctx context.Context, q StationInputQuery) (string, error) {
+	if q.CollectorID != "" {
+		return q.CollectorID, nil
+	}
+	rows, err := r.pool.Query(ctx, `SELECT DISTINCT collector FROM (
+        SELECT collector_instance_id AS collector FROM rf_samples
+        WHERE source_id=$1 AND COALESCE(local_received_at,ts) BETWEEN $2 AND $3
+        UNION ALL
+        SELECT collector_instance_id FROM observer_samples WHERE source_id=$1 AND received_at BETWEEN $2 AND $3
+        UNION ALL
+        SELECT substring(audience FROM 10) FROM gnss_events WHERE sv=$1 AND time BETWEEN $2 AND $3
+            AND event_type=ANY($4) AND audience LIKE 'operator:%'
+    ) sources LIMIT 2`, q.Station, q.Since, q.Until, EvidenceEventTypes)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var id string
+	for rows.Next() {
+		if id != "" {
+			return "", errors.New("several collectors recorded this station in the window. Specify -collector")
+		}
+		if err := rows.Scan(&id); err != nil {
+			return "", err
+		}
+		if id == "" {
+			return "", errors.New("station input has no collector identity. Specify -collector")
+		}
+	}
+	return id, rows.Err()
+}
+
 // QueryStationInputs streams a station's stored inputs in collector receipt order,
 // the order live state applied them.
 func (r *Reader) QueryStationInputs(ctx context.Context, q StationInputQuery, fn func(StationInput) error) error {
@@ -53,11 +87,11 @@ func (r *Reader) QueryStationInputs(ctx context.Context, q StationInputQuery, fn
 	rows, err := r.pool.Query(ctx, `SELECT `+stationInputColumns+` FROM (
 		SELECT 'rf' AS origin, kind, raw, received_at, COALESCE(local_received_at, ts) AS local,
 			local_received_at IS NULL AS approximate, wall_clock_stamp AS wall, source_session, source_seq, ts
-		FROM rf_samples WHERE source_id = $1 AND sample_time >= $2 AND sample_time <= $3`+collector+`
+		FROM rf_samples WHERE source_id = $1 AND COALESCE(local_received_at, ts) BETWEEN $2 AND $3`+collector+`
 		UNION ALL
 		SELECT 'board', kind, raw, received_at, received_at, false, sample_time, source_session, source_seq, ts
 		FROM observer_samples WHERE source_id = $1 AND received_at >= $2 AND received_at <= $3`+collector+`
-	) inputs ORDER BY local, ts, origin, source_session COLLATE "C" NULLS FIRST, source_seq NULLS FIRST`, args...)
+	) inputs ORDER BY local, ts, origin, source_session COLLATE "C" NULLS FIRST, source_seq NULLS FIRST, kind, raw`, args...)
 	if err != nil {
 		return fmt.Errorf("station inputs: %w", err)
 	}
@@ -69,30 +103,48 @@ type EvidenceWindow struct {
 	Station    string
 	EventTime  time.Time
 	Start, End time.Time
+	Coverage   string
 }
 
 // QueryEvidenceInputs streams one captured event's evidence samples in collector
 // receipt order and returns its window. It returns ErrNoEvidence when the event has
 // no captured evidence.
 func (r *Reader) QueryEvidenceInputs(ctx context.Context, audience string, seq int64, fn func(StationInput) error) (EvidenceWindow, error) {
+	w, err := r.EvidenceHeader(ctx, audience, seq)
+	if err != nil {
+		return w, err
+	}
+	return w, r.StreamEvidenceInputs(ctx, audience, seq, w, fn)
+}
+
+// EvidenceHeader returns the replay bounds before any sample is read.
+func (r *Reader) EvidenceHeader(ctx context.Context, audience string, seq int64) (EvidenceWindow, error) {
 	var w EvidenceWindow
-	err := r.pool.QueryRow(ctx, `SELECT source_id, event_time, window_start, window_end FROM event_evidence
-		WHERE audience = $1 AND audience_seq = $2`, audience, seq).Scan(&w.Station, &w.EventTime, &w.Start, &w.End)
+	err := r.pool.QueryRow(ctx, `SELECT source_id, event_time, window_start, window_end,
+        CASE WHEN reconcile_until IS NULL THEN 'legacy_unverified' WHEN truncated THEN 'truncated'
+            WHEN next_capture_at IS NOT NULL THEN 'pending' ELSE 'late_or_missing_unverified' END FROM event_evidence
+		WHERE audience = $1 AND audience_seq = $2`, audience, seq).Scan(&w.Station, &w.EventTime, &w.Start, &w.End, &w.Coverage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return w, ErrNoEvidence
 	}
 	if err != nil {
 		return w, fmt.Errorf("evidence window: %w", err)
 	}
+	return w, nil
+}
+
+// StreamEvidenceInputs reads the samples for the previously selected event window.
+func (r *Reader) StreamEvidenceInputs(ctx context.Context, audience string, seq int64, w EvidenceWindow, fn func(StationInput) error) error {
 	rows, err := r.pool.Query(ctx, `SELECT origin, kind, raw, received_at, COALESCE(local_received_at, ts),
 			local_received_at IS NULL, wall_clock_stamp, source_session, source_seq
 		FROM event_evidence_samples WHERE audience = $1 AND audience_seq = $2 AND event_time = $3
-		ORDER BY COALESCE(local_received_at, ts), ts, origin, source_session COLLATE "C" NULLS FIRST, source_seq NULLS FIRST`,
-		audience, seq, w.EventTime)
+            AND COALESCE(local_received_at,ts) BETWEEN $4 AND $5
+		ORDER BY COALESCE(local_received_at, ts), ts, origin, source_session COLLATE "C" NULLS FIRST, source_seq NULLS FIRST, kind, raw`,
+		audience, seq, w.EventTime, w.Start, w.End)
 	if err != nil {
-		return w, fmt.Errorf("evidence inputs: %w", err)
+		return fmt.Errorf("evidence inputs: %w", err)
 	}
-	return w, scanStationInputs(rows, fn)
+	return scanStationInputs(rows, fn)
 }
 
 func scanStationInputs(rows pgx.Rows, fn func(StationInput) error) error {

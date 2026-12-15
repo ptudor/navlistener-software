@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +59,13 @@ func takeoverFrames(healthy, takeover int) []*ingest.RawFrame {
 			MsgType: ingest.TelemReceiverSolution, Solution: sol, Bytes: ingest.EncodeReceiverSolution(sol)})
 	}
 	return frames
+}
+
+func newReplayer(cfg *state.IntegrityConfig, interval time.Duration, out func(record)) *replayer {
+	return newTimeline(context.Background(), cfg, interval, true, func(rec record) error {
+		out(rec)
+		return nil
+	})
 }
 
 func replayAll(t *testing.T, frames []*ingest.RawFrame, until time.Time) ([]record, *replayer) {
@@ -125,9 +134,10 @@ func TestCompareEvents(t *testing.T) {
 		len(c.MissingInStore) != 1 || c.MissingInStore[0].Type != "station_assurance" {
 		t.Fatalf("comparison = %+v", c)
 	}
-	dup := []store.StoredStationEvent{{Time: at, Type: "x", NewValue: "y", Audience: "operator:a"}, {Time: at, Type: "x", NewValue: "y", Audience: "organization:b"}}
-	if got := dedupeStored(dup); len(got) != 1 {
-		t.Fatalf("dedupe kept %d", len(got))
+	repeated := []store.StoredStationEvent{{Time: at, Type: "x", NewValue: "y"}, {Time: at.Add(time.Millisecond), Type: "x", NewValue: "y"}}
+	same := []detect.Event{{Time: at, SV: "s", Type: "x", NewValue: "y"}, {Time: at.Add(time.Millisecond), SV: "s", Type: "x", NewValue: "y"}}
+	if got := compareEvents(same, repeated, "s", replayT0, time.Second); got.Matched != 2 {
+		t.Fatal(got)
 	}
 }
 
@@ -191,10 +201,7 @@ func TestIntegrationReplayMatchesLive(t *testing.T) {
 		t.Fatal("the live evaluation confirmed no event to compare")
 	}
 	collector := fmt.Sprintf("replay-c%d", time.Now().UnixNano())
-	station := replayStation
-	if _, err := pool.Exec(ctx, `DELETE FROM rf_samples WHERE source_id = $1 AND sample_time >= $2 AND sample_time <= $3`, station, replayT0, until); err != nil {
-		t.Fatal(err)
-	}
+	station := replayStation + "-" + collector
 	for i, f := range frames {
 		stamp, _ := f.WallClockStamp()
 		if _, err := pool.Exec(ctx, `INSERT INTO rf_samples (ts, received_at, source_id, collector_instance_id, sample_time,
@@ -206,7 +213,7 @@ func TestIntegrationReplayMatchesLive(t *testing.T) {
 	}
 	audience := "operator:" + collector
 	for i, e := range live.events {
-		if _, err := historian.WriteEvent(ctx, store.EventRow{Audience: audience, Time: e.Time, SV: e.SV, Type: e.Type,
+		if _, err := historian.WriteEvent(ctx, store.EventRow{Audience: audience, Time: e.Time, SV: station, Type: e.Type,
 			OldValue: e.OldValue, NewValue: e.NewValue, Severity: e.Severity, Message: e.Message,
 			DedupeKey: fmt.Sprintf("%s-%d", collector, i), CollectorInstanceID: collector}); err != nil {
 			t.Fatal(err)
@@ -221,9 +228,8 @@ func TestIntegrationReplayMatchesLive(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("replay exit %d %v\n%s", code, err, stderr.String())
 	}
-	// The window selects rows by their observer stamp: the first frame was stamped
-	// 200 ms before it.
-	if !strings.Contains(stderr.String(), fmt.Sprintf("%d replayed, 0 skipped, 0 on approximate", len(frames)-1)) ||
+	// The first observer stamp precedes the window, but its receipt is in it.
+	if !strings.Contains(stderr.String(), fmt.Sprintf("%d replayed, 0 skipped, 0 on approximate", len(frames))) ||
 		!strings.Contains(stderr.String(), "0 stored but not replayed, 0 replayed but not stored") {
 		t.Fatalf("summary:\n%s", stderr.String())
 	}
@@ -260,6 +266,22 @@ position = [37.4219, -122.0841, 12.5]
 	if err != nil || code != 0 {
 		t.Fatalf("configured replay exit %d %v\n%s", code, err, configuredErr.String())
 	}
+	var streamed bytes.Buffer
+	window := options{dsn: dsn, station: station, collector: collector,
+		since: replayT0.Format(time.RFC3339), until: until.Format(time.RFC3339),
+		mode: installationMode, position: "37.4219,-122.0841,12.5", interval: 15 * time.Second}
+	if _, err := run(ctx, window, &streamed, io.Discard); err != nil || !bytes.Equal(streamed.Bytes(), stdout.Bytes()) {
+		t.Fatalf("streaming output differs from comparison: %v", err)
+	}
+	w := &brokenWriter{}
+	if _, err := run(ctx, window, w, io.Discard); !errors.Is(err, io.ErrClosedPipe) || w.calls != 1 {
+		t.Fatalf("writer failed %d times, got %v", w.calls, err)
+	}
+	window.station += "-empty"
+	streamed.Reset()
+	if code, err := run(ctx, window, &streamed, io.Discard); err != nil || code != 0 || streamed.Len() != 0 {
+		t.Fatalf("empty window: %d %v %s", code, err, &streamed)
+	}
 	if configuredOut.String() != stdout.String() {
 		t.Fatal("configured replay differs from explicit station installation")
 	}
@@ -282,5 +304,140 @@ position = [37.4219, -122.0841, 12.5]
 		interval: 15 * time.Second, warmup: time.Minute, compare: true}, &stdout, &stderr)
 	if err != nil || code != 0 || !strings.Contains(stdout.String(), `"type":"spoofing_suspected"`) {
 		t.Fatalf("evidence replay exit %d %v\n%s\n%s", code, err, stderr.String(), stdout.String())
+	}
+	e := live.events[0]
+	if _, err := historian.WriteEvent(ctx, store.EventRow{Audience: "organization:" + collector, Time: e.Time.Add(5 * time.Millisecond), SV: station,
+		Type: e.Type, NewValue: e.NewValue, OldValue: e.OldValue, Severity: e.Severity, DedupeKey: collector + "-org", CollectorInstanceID: collector}); err != nil {
+		t.Fatal(err)
+	}
+	unscoped := options{dsn: dsn, station: station, since: replayT0.Format(time.RFC3339), until: until.Format(time.RFC3339),
+		mode: installationMode, position: "37.4219,-122.0841,12.5", interval: 15 * time.Second, warmup: time.Minute, compare: true}
+	stderr.Reset()
+	if code, err := run(ctx, unscoped, io.Discard, &stderr); err != nil || code != 0 || !strings.Contains(stderr.String(), audience) {
+		t.Fatal(code, err, stderr.String())
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rf_samples(ts,received_at,sample_time,source_id,collector_instance_id,kind,raw,data)
+        VALUES($1,$1,$1,$2,'second','solution','x','{}')`, replayT0, station); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(ctx, unscoped, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "-collector") {
+		t.Fatal(err)
+	}
+	unscoped.collector = collector
+	if code, err := run(ctx, unscoped, io.Discard, io.Discard); err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+
+}
+
+func TestRecordedReceiptFreshness(t *testing.T) {
+	_, r := replayAll(t, nil, replayT0)
+	reference := state.New(1)
+	for i, tc := range []struct {
+		offset  time.Duration
+		stamped bool
+		want    string
+	}{
+		{0, true, ""}, {0, false, "unstamped"}, {-2 * time.Minute, true, "stale"},
+		{time.Second + 1, true, "future"}, {time.Second, true, ""}, {-time.Minute, true, ""},
+	} {
+		at := replayT0.Add(time.Duration(i) * time.Minute)
+		f := &ingest.RawFrame{Source: replayStation, RecvLocal: at, Recv: at.Add(tc.offset), RecvStamped: tc.stamped,
+			RF: &ingest.RawRF{Bands: []ingest.RFBand{{Block: 0, AGC: 5000, JamState: 1}}}}
+		if why := f.LiveRejection(at); why == "" {
+			reference.Apply(f)
+		}
+		if got := r.applyReceipt(f, false); got != tc.want || !r.next.After(at) {
+			t.Fatal(i, got, r.next)
+		}
+		first, _ := json.Marshal(reference.FeedStationRF(at))
+		second, _ := json.Marshal(r.live.FeedStationRF(at))
+		if !bytes.Equal(first, second) {
+			t.Fatal("view differs", i)
+		}
+	}
+	if r.inputs != 3 {
+		t.Fatal(r.inputs)
+	}
+	f := takeoverFrames(1, 0)[0]
+	f.RecvStamped = false
+	f.RecvLocal = replayT0.Add(6 * time.Minute)
+	if reason := r.applyReceipt(f, true); reason != "" || r.inputs != 4 {
+		t.Fatal("legacy input refused", reason)
+	}
+}
+
+func TestCompareEventsWarmBoundary(t *testing.T) {
+	stored := []store.StoredStationEvent{{Time: replayT0.Add(time.Second), Type: "x", NewValue: "y"}}
+	events := []detect.Event{{Time: replayT0.Add(-time.Second), SV: "s", Type: "x", NewValue: "y"}}
+	c := compareEvents(events, stored, "s", replayT0, 30*time.Second)
+	if c.Matched != 0 || len(c.MissingReplay) != 1 || len(c.MissingInStore) != 0 || c.exitCode() != 2 {
+		t.Fatal(c)
+	}
+	events = append(events, detect.Event{Time: replayT0, SV: "s", Type: "x", NewValue: "y"})
+	c = compareEvents(events, stored, "s", replayT0, 30*time.Second)
+	if c.Matched != 1 || c.exitCode() != 0 {
+		t.Fatal(c)
+	}
+}
+
+type brokenWriter struct{ calls int }
+
+func (w *brokenWriter) Write([]byte) (int, error) {
+	w.calls++
+	return 0, io.ErrClosedPipe
+}
+
+func TestReplayBudgetAndCancel(t *testing.T) {
+	o := options{dsn: "unused", station: "s", since: replayT0.Format(time.RFC3339),
+		until: replayT0.Add(24 * time.Hour).Format(time.RFC3339), interval: time.Nanosecond}
+	if _, err := run(context.Background(), o, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "Increase -interval") {
+		t.Fatal(err)
+	}
+	cfg, err := state.NewIntegrityConfig(integrity.DefaultProfile(), map[string]integrity.StationProfile{replayStation: fixedInstallation()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newTimeline(ctx, cfg, 15*time.Second, false, func(record) error { cancel(); return nil })
+	r.apply(takeoverFrames(1, 0)[0])
+	r.finish(replayT0.Add(24 * time.Hour))
+	if !errors.Is(r.err, context.Canceled) || r.next.After(replayT0.Add(time.Minute)) {
+		t.Fatalf("cancellation: %v next %v", r.err, r.next)
+	}
+}
+
+func TestDenseReplayDay(t *testing.T) {
+	if testing.Short() {
+		t.Skip("full day")
+	}
+	cfg, err := state.NewIntegrityConfig(integrity.DefaultProfile(), map[string]integrity.StationProfile{replayStation: fixedInstallation()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newTimeline(context.Background(), cfg, 15*time.Second, false, func(record) error { return nil })
+	heap := func() uint64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return stats.HeapAlloc
+	}
+	before := heap()
+	base := takeoverFrames(1, 0)[0]
+	const rate = 5
+	const count = 24 * 3600 * rate
+	for i := 0; i < count; i++ {
+		f := *base
+		f.RecvLocal = replayT0.Add(time.Duration(i) * time.Second / rate)
+		f.Recv = f.RecvLocal.Add(-200 * time.Millisecond)
+		f.Bytes = bytes.Clone(base.Bytes)
+		r.apply(&f)
+	}
+	r.finish(replayT0.Add(24 * time.Hour))
+	after := heap()
+	t.Logf("%d inputs, heap before %d after %d, retained events %d", r.inputs, before, after, len(r.events))
+	if r.err != nil || r.inputs != count || len(r.events) != 0 || after > before+16<<20 {
+		t.Fatalf("unbounded replay or incomplete day: %v", r.err)
 	}
 }

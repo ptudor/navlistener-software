@@ -482,3 +482,66 @@ func TestIntegrationEvidenceFailurePaging(t *testing.T) {
 		t.Fatalf("closed database %d %v", n, err)
 	}
 }
+
+func TestIntegrationReceiptWindow(t *testing.T) {
+	ctx := context.Background()
+	dsn := testDSN(t)
+	s, err := New(ctx, config.Store{DSN: dsn}, integrationLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r, err := OpenReader(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-5 * time.Minute)
+	collector := fmt.Sprintf("window-%d", at.UnixNano())
+	audience := "operator:" + collector
+	for i, v := range [][2]int{{-31, -30}, {31, 30}, {-29, -31}, {29, 31}, {-3600, -5}, {0, 15}} {
+		sample := at.Add(time.Duration(v[0]) * time.Second)
+		local := at.Add(time.Duration(v[1]) * time.Second)
+		var receipt any = local
+		if i == 5 {
+			receipt = nil
+		}
+		_, err := s.pool.Exec(ctx, `INSERT INTO rf_samples(ts,received_at,sample_time,source_id,collector_instance_id,kind,raw,data,source_session,source_seq,local_received_at,wall_clock_stamp)
+            VALUES($1,$2,$2,$3,$3,'solution',$4,'{}','boot',$5,$6,$2)`, local, sample, collector, []byte{byte(i)}, i, receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO observer_samples(ts,received_at,sample_time,source_id,collector_instance_id,kind,raw,data)
+        VALUES($1,$1,$1,$2,$2,'timing',$3,'{}')`, at, collector, []byte{6}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.WriteEvent(ctx, EventRow{Audience: audience, Time: at, CollectorInstanceID: collector, SV: collector, Type: "jamming_detected", DedupeKey: collector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := testEvidencePolicy()
+	policy.PreRoll = 30 * time.Second
+	policy.PostRoll = 30 * time.Second
+	if _, err = s.CaptureEventEvidence(ctx, collector, at.Add(time.Minute), policy); err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	collect := func(in StationInput) error {
+		if in.Approximate != (in.Raw[0] == 5) {
+			t.Fatal("receipt provenance", in)
+		}
+		got = append(got, in.Raw...)
+		return nil
+	}
+	q := StationInputQuery{CollectorID: collector, Station: collector, Since: at.Add(-30 * time.Second), Until: at.Add(30 * time.Second)}
+	if err = r.QueryStationInputs(ctx, q, collect); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.QueryEvidenceInputs(ctx, audience, id, collect); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got) != "[0 4 6 5 1 0 4 6 5 1]" {
+		t.Fatal(got)
+	}
+}

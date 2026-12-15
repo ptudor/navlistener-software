@@ -47,6 +47,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"time"
@@ -88,7 +89,9 @@ func main() {
 	flag.DurationVar(&o.warmup, "warmup", 10*time.Minute, "-compare ignores events this soon after the window starts")
 	flag.BoolVar(&o.compare, "compare", false, "compare replayed station events with the stored ones; exit 2 on a mismatch")
 	flag.Parse()
-	code, err := run(context.Background(), o, os.Stdout, os.Stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code, err := run(ctx, o, os.Stdout, os.Stderr)
+	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stationreplay:", err)
 		os.Exit(1)
@@ -123,24 +126,18 @@ func run(ctx context.Context, o options, stdout, stderr io.Writer) (int, error) 
 		return 0, errors.New("replay either -station with -since and -until, or -audience with -id")
 	}
 
-	reader, err := store.OpenReader(ctx, o.dsn)
-	if err != nil {
+	if o.interval > (1<<63-1)/2 || o.warmup < 0 {
+		return 0, errors.New("use a shorter -interval and a nonnegative -warmup")
+	}
+	if _, err := installation(o, stations[o.station]); err != nil {
 		return 0, err
 	}
-	defer reader.Close()
-
 	var since, until time.Time
-	var inputs []store.StationInput
-	collect := func(in store.StationInput) error { inputs = append(inputs, in); return nil }
+	var err error
 	if evidence {
 		if o.audience == "" || o.id < 1 {
 			return 0, errors.New("-audience and a positive -id are both required")
 		}
-		w, err := reader.QueryEvidenceInputs(ctx, o.audience, o.id, collect)
-		if err != nil {
-			return 0, err
-		}
-		o.station, since, until = w.Station, w.Start, w.End
 	} else {
 		if o.station == "" {
 			return 0, errors.New("-station is required")
@@ -151,7 +148,27 @@ func run(ctx context.Context, o options, stdout, stderr io.Writer) (int, error) 
 		if until, err = time.Parse(time.RFC3339, o.until); err != nil {
 			return 0, fmt.Errorf("-until: %w", err)
 		}
-		if err := reader.QueryStationInputs(ctx, store.StationInputQuery{CollectorID: o.collector, Station: o.station, Since: since, Until: until}, collect); err != nil {
+		if err := validateWindow(since, until, o.interval); err != nil {
+			return 0, err
+		}
+	}
+	reader, err := store.OpenReader(ctx, o.dsn)
+	if err != nil {
+		return 0, err
+	}
+	defer reader.Close()
+
+	var w store.EvidenceWindow
+	if evidence {
+		w, err = reader.EvidenceHeader(ctx, o.audience, o.id)
+		if err != nil {
+			return 0, err
+		}
+		o.station, since, until = w.Station, w.Start, w.End
+		if err := validateWindow(since, until, o.interval); err != nil {
+			return 0, err
+		}
+		if _, err := fmt.Fprintf(stderr, "evidence:      %s\n", w.Coverage); err != nil {
 			return 0, err
 		}
 	}
@@ -165,36 +182,72 @@ func run(ctx context.Context, o options, stdout, stderr io.Writer) (int, error) 
 		return 0, err
 	}
 	enc := json.NewEncoder(stdout)
-	var writeErr error
-	r := newReplayer(cfg, o.interval, func(rec record) {
-		if writeErr == nil {
-			writeErr = enc.Encode(rec)
-		}
-	})
+	r := newTimeline(ctx, cfg, o.interval, o.compare, func(rec record) error { return enc.Encode(rec) })
 	approximate, skipped := 0, 0
-	for _, in := range inputs {
+	// Cancel the query before closing its rows on a failed write. Otherwise
+	// the driver may drain the rest of the result before returning.
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	consume := func(in store.StationInput) (err error) {
+		defer func() {
+			if err != nil {
+				cancel()
+			}
+		}()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if in.Local.Before(since) || in.Local.After(until) {
+			skipped++
+			return nil
+		}
 		if in.Approximate {
 			approximate++
 		}
 		f, err := ingest.StoredFrame(ingest.StoredInput{Origin: in.Origin, Kind: in.Kind, Raw: in.Raw, Source: o.station,
 			Local: in.Local, WallClock: in.WallClock, Session: in.Session, Seq: in.Seq, HasSeq: in.HasSeq})
 		if err != nil {
+			r.advance(in.Local)
+			if r.err != nil {
+				return r.err
+			}
 			skipped++
-			fmt.Fprintf(stderr, "skipped input received %s: %v\n", in.ReceivedAt.Format(time.RFC3339Nano), err)
-			continue
+			_, err = fmt.Fprintf(stderr, "skipped input received %s: %v\n", in.ReceivedAt.Format(time.RFC3339Nano), err)
+			return err
 		}
-		r.apply(f)
+		if reason := r.applyReceipt(f, in.Approximate); reason != "" {
+			skipped++
+			_, err = fmt.Fprintf(stderr, "skipped input received %s (%s)\n", in.Local.Format(time.RFC3339Nano), reason)
+		}
+		if r.err != nil {
+			return r.err
+		}
+		return err
+	}
+	if evidence {
+		err = reader.StreamEvidenceInputs(streamCtx, o.audience, o.id, w, consume)
+	} else {
+		q := store.StationInputQuery{CollectorID: o.collector, Station: o.station, Since: since, Until: until}
+		o.collector, err = reader.ResolveStationCollector(ctx, q)
+		if err == nil && o.collector != "" {
+			q.CollectorID = o.collector
+			err = reader.QueryStationInputs(streamCtx, q, consume)
+		}
+	}
+	if err != nil {
+		return 0, err
 	}
 	r.finish(until)
-	if writeErr != nil {
-		return 0, fmt.Errorf("write timeline: %w", writeErr)
+	if r.err != nil {
+		return 0, r.err
 	}
 
 	fmt.Fprintf(stderr, "source:        historian %s\n", redactDSN(o.dsn))
 	fmt.Fprintf(stderr, "station:       %s (%s)\n", o.station, profile)
 	fmt.Fprintf(stderr, "window:        %s .. %s\n", since.Format(time.RFC3339), until.Format(time.RFC3339))
 	fmt.Fprintf(stderr, "inputs:        %d replayed, %d skipped, %d on approximate receipt clocks\n", r.inputs, skipped, approximate)
-	fmt.Fprintf(stderr, "events:        %d replayed\n", len(r.events))
+	fmt.Fprintln(stderr, "Freshness uses recorded receipt time. Original queue delay and authorization cannot be reconstructed. Approximate legacy rows use persistence time without a freshness test.")
+	fmt.Fprintf(stderr, "events:        %d replayed\n", r.eventCount)
 	hash, err := cfg.StationConfigHash(o.station)
 	if err != nil {
 		return 0, err
@@ -207,11 +260,15 @@ func run(ctx context.Context, o options, stdout, stderr io.Writer) (int, error) 
 	if audience == "" && o.collector != "" {
 		audience = "operator:" + o.collector
 	}
-	stored, err := reader.QueryStationEvents(ctx, o.station, audience, store.EvidenceEventTypes, since, until)
-	if err != nil {
-		return 0, err
+	var stored []store.StoredStationEvent
+	if audience != "" {
+		fmt.Fprintf(stderr, "audience:      %s\n", audience)
+		stored, err = reader.QueryStationEvents(ctx, o.station, audience, store.EvidenceEventTypes, since, until)
+		if err != nil {
+			return 0, err
+		}
 	}
-	c := compareEvents(r.events, dedupeStored(stored), o.station, since.Add(o.warmup), 2*o.interval)
+	c := compareEvents(r.events, stored, o.station, since.Add(o.warmup), 2*o.interval)
 	fmt.Fprintf(stderr, "comparison:    %d matched, %d stored but not replayed, %d replayed but not stored\n",
 		c.Matched, len(c.MissingReplay), len(c.MissingInStore))
 	for _, s := range c.MissingReplay {
@@ -220,10 +277,19 @@ func run(ctx context.Context, o options, stdout, stderr io.Writer) (int, error) 
 	for _, e := range c.MissingInStore {
 		fmt.Fprintf(stderr, "  replayed only: %s %s %s -> %s\n", e.Time.Format(time.RFC3339), e.Type, e.OldValue, e.NewValue)
 	}
-	if len(c.MissingReplay) > 0 || len(c.MissingInStore) > 0 {
-		return 2, nil
+	return c.exitCode(), nil
+}
+
+func validateWindow(since, until time.Time, interval time.Duration) error {
+	if since.IsZero() || until.IsZero() || until.Before(since) {
+		return errors.New("replay requires an ordered window")
 	}
-	return 0, nil
+	const maxTicks = 10_000_000
+	span := until.Sub(since)
+	if since.Add(span).Before(until) || span/interval > maxTicks {
+		return fmt.Errorf("replay exceeds %d ticks or the supported duration. Increase -interval or shorten the window", maxTicks)
+	}
+	return nil
 }
 
 // installation applies the -mode, -position and -max-speed overrides to the

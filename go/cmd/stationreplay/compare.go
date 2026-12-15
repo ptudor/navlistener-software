@@ -28,7 +28,7 @@ func compareEvents(replayed []detect.Event, stored []store.StoredStationEvent, s
 		}
 		found := false
 		for i, e := range replayed {
-			if used[i] || e.SV != station || e.Type != s.Type || e.NewValue != s.NewValue {
+			if used[i] || e.Time.Before(warmEnd) || e.SV != station || e.Type != s.Type || e.NewValue != s.NewValue {
 				continue
 			}
 			if d := e.Time.Sub(s.Time); d < -tolerance || d > tolerance {
@@ -50,21 +50,9 @@ func compareEvents(replayed []detect.Event, stored []store.StoredStationEvent, s
 	return c
 }
 
-// dedupeStored keeps one stored event per (time, type, new value): the same
-// transition is written once per audience that sees the station.
-func dedupeStored(events []store.StoredStationEvent) []store.StoredStationEvent {
-	type key struct {
-		t         time.Time
-		typ, next string
+func (c comparison) exitCode() int {
+	if len(c.MissingReplay) > 0 || len(c.MissingInStore) > 0 {
+		return 2
 	}
-	seen := map[key]bool{}
-	out := events[:0:0]
-	for _, e := range events {
-		k := key{e.Time, e.Type, e.NewValue}
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, e)
-		}
-	}
-	return out
+	return 0
 }
