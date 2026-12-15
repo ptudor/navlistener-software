@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "update_discard.h"
 #include "freertos/semphr.h"
 #include "ota_https.h"
 #include "esp_efuse.h"
@@ -93,7 +94,7 @@ typedef struct {
     uint32_t crc;
 } update_record;
 _Static_assert(sizeof(update_record)*4<128*1024,"NVS transaction and metadata exceed update partition budget");
-typedef struct {unsigned action,mode,channel,epoch;uint64_t release;bool discard,collector,strict_install;nvf_update_command_t command;} job;
+typedef struct {unsigned action,mode,channel,epoch;uint64_t release,discard_id;bool collector,strict_install;nvf_update_command_t command;} job;
 static update_record record;
 static nvf_update_status_t view;
 static nvf_update_hooks_t hooks;
@@ -104,7 +105,7 @@ static atomic_bool confirmed,busy;
 static atomic_uint cancel_epoch;
 static uint64_t admitted_command; // Protected by view_lock, including queued IDs.
 static unsigned operation_epoch;
-static QueueHandle_t discard_results,discard_replies;
+static discard_transaction attended;
 static bool is_cancelled(void){return atomic_load(&cancel_epoch)!=operation_epoch;}
 static nvs_handle_t storage;
 static bool storage_ready;
@@ -379,7 +380,28 @@ static bool stage(uint64_t sequence) {
 static void report_quiescing(void) {
     record.status.state=UP_QUIESCING;publish();
 }
-static bool install(uint64_t sequence,bool discard,bool automatic) {
+static bool discard_live(uint64_t id) {
+    xSemaphoreTake(view_lock,portMAX_DELAY);
+    bool active=discard_active(&attended,id,esp_timer_get_time());
+    xSemaphoreGive(view_lock);
+    return active;
+}
+static bool confirm_depth(uint64_t id,uint32_t count) {
+    xSemaphoreTake(view_lock,portMAX_DELAY);
+    bool offered=discard_offer(&attended,id,esp_timer_get_time(),count);
+    xSemaphoreGive(view_lock);
+    while(offered && !is_cancelled() && discard_live(id)) {
+        xSemaphoreTake(view_lock,portMAX_DELAY);
+        bool delivered=discard_consume(&attended,id,esp_timer_get_time());
+        xSemaphoreGive(view_lock);
+        if(delivered)return true;
+        vTaskDelay(1);
+    }
+    return false;
+}
+static bool install(uint64_t sequence,uint64_t discard_id,bool automatic) {
+    bool discard=discard_id!=0;
+    if(discard && !discard_live(discard_id))return false;
     if(!record.status.staged.sequence || (sequence && sequence!=record.status.staged.sequence)){failure(UP_INELIGIBLE,false);return false;}
     // A staged release the running application has since caught up with (a newer build
     // flashed over USB, say) is never installed: that would be a downgrade.
@@ -406,14 +428,18 @@ static bool install(uint64_t sequence,bool discard,bool automatic) {
     if(verify_error!=UP_OK){forget_staged();failure(verify_error,true);return false;}
     record.status.state=UP_WAITING_SAFE;publish();
     if(!discard && (!hooks.durable_link || !hooks.durable_link())){failure(UP_DURABILITY,false);record.status.state=UP_WAITING_SAFE;persist();return false;}
+    if(discard && !discard_live(discard_id))return false;
     if(!nvf_update_pause_for_reboot(&hooks,discard,is_cancelled,report_quiescing)){
         failure(UP_ACK_TIMEOUT,false);record.status.state=UP_WAITING_SAFE;persist();return false;
     }
-    if(discard){size_t depth=0;spool_stats(NULL,NULL,&depth);record.status.discarded=depth;}
     if(discard) {
-        uint32_t count=record.status.discarded;bool sent=false;
-        xQueueOverwrite(discard_results,&count);
-        if(xQueueReceive(discard_replies,&sent,pdMS_TO_TICKS(5000))!=pdTRUE || !sent){hooks.resume();failure(UP_ACK_TIMEOUT,false);return false;}
+        size_t depth=0;
+        spool_stats(NULL,NULL,&depth);
+        if(!nvf_update_confirm_discard(&hooks,discard_id,depth,confirm_depth,is_cancelled)){
+            failure(UP_ACK_TIMEOUT,false);
+            return false;
+        }
+        record.status.discarded=depth;
     }
     if(is_cancelled()){hooks.resume();return false;}
     record.status.state=UP_REBOOT_PENDING;record.command_pending=false;
@@ -432,10 +458,12 @@ static void do_job(job *j) {
     if(!atomic_load(&confirmed) || !nvf_update_claim()){
         // Not ready: the job goes back for a later pass. The queue holds four, so a push-back
         // can fail and lose an accepted request; that must be visible, not silent.
-        if(xQueueSend(jobs,j,0)!=pdTRUE)
+        if(xQueueSend(jobs,j,0)!=pdTRUE) {
+            if(j->discard_id)nvf_update_discard_response(j->discard_id,false);
             ESP_LOGE(TAG,"update job dropped: queue full while %s (action=%u mode=%u collector=%d command=%llu release=%llu)",
                      atomic_load(&confirmed)?"busy":"unconfirmed",j->action,j->mode,(int)j->collector,
                      (unsigned long long)j->command.id,(unsigned long long)j->release);
+        }
         vTaskDelay(pdMS_TO_TICKS(250));return;
     }
     operation_epoch=j->epoch;
@@ -456,7 +484,7 @@ static void do_job(job *j) {
     } else switch(j->action) {
     case UP_CHECK:check();break;
     case UP_STAGE:stage(j->release);break;
-    case UP_APPLY:install(j->release,j->discard,j->collector||j->strict_install);break;
+    case UP_APPLY:install(j->release,j->discard_id,j->collector||j->strict_install);break;
     case UP_CANCEL:
         if(!j->release || j->release==record.status.staged.sequence || j->release==record.status.available.sequence) {
             memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;record.status.state=UP_IDLE;persist();
@@ -466,6 +494,7 @@ static void do_job(job *j) {
     }
     record.command_pending=false;persist();
 finished:
+    if(j->discard_id)nvf_update_discard_response(j->discard_id,false);
     nvf_update_release();
 }
 static void worker(void *unused) {
@@ -576,8 +605,7 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
     } else if(record.status.state==UP_CHECKING || record.status.state==UP_QUIESCING)record.status.state=UP_IDLE;
     if(!persist())return ESP_FAIL;
     admitted_command=record.status.last_command;
-    discard_results=xQueueCreate(1,sizeof(uint32_t));discard_replies=xQueueCreate(1,sizeof(bool));
-    jobs=xQueueCreate(4,sizeof(job));if(!jobs || !discard_results || !discard_replies)return ESP_ERR_NO_MEM;
+    jobs=xQueueCreate(4,sizeof(job));if(!jobs)return ESP_ERR_NO_MEM;
     if(xTaskCreate(worker,"update",16384,NULL,2,NULL)!=pdPASS){vQueueDelete(jobs);jobs=NULL;return ESP_ERR_NO_MEM;}
     return ESP_OK;
 }
@@ -592,12 +620,11 @@ void nvf_update_status(nvf_update_status_t *out) {
     xSemaphoreTake(view_lock,portMAX_DELAY);*out=view;xSemaphoreGive(view_lock);
 }
 bool nvf_update_request(unsigned action,uint64_t release,bool discard) {
-    if(!jobs || action<UP_CHECK || action>UP_CANCEL || (discard && action!=UP_APPLY))return false;
+    if(!jobs || action<UP_CHECK || action>UP_CANCEL || discard)return false;
     nvf_update_status_t current;nvf_update_status(&current);
     bool matching=!release || release==current.staged.sequence || release==current.available.sequence;
     if(action==UP_CANCEL && !matching)return false;
-    if(discard){xQueueReset(discard_results);xQueueReset(discard_replies);}
-    job j={.action=action,.release=release,.discard=discard,.epoch=atomic_load(&cancel_epoch)};
+    job j={.action=action,.release=release,.epoch=atomic_load(&cancel_epoch)};
     if(xQueueSend(jobs,&j,0)!=pdTRUE)return false;
     if(action==UP_CANCEL)atomic_fetch_add(&cancel_epoch,1);
     return true;
@@ -636,8 +663,32 @@ bool nvf_update_wire(uint8_t out[140]){if(!view_lock)return false;nvf_update_sta
 bool nvf_update_busy(void){return atomic_load(&busy) || (jobs && uxQueueMessagesWaiting(jobs)>0);}
 bool nvf_update_claim(void){bool expected=false;return atomic_compare_exchange_strong(&busy,&expected,true);}
 void nvf_update_release(void){atomic_store(&busy,false);}
-bool nvf_update_discard_result(uint32_t *count,unsigned timeout){return discard_results && xQueueReceive(discard_results,count,pdMS_TO_TICKS(timeout))==pdTRUE;}
-void nvf_update_discard_response(bool sent){if(discard_replies)xQueueOverwrite(discard_replies,&sent);}
+uint64_t nvf_update_discard_request(uint64_t release) {
+    if(!jobs)return 0;
+    xSemaphoreTake(view_lock,portMAX_DELAY);
+    uint64_t id=discard_begin(&attended,esp_timer_get_time());
+    xSemaphoreGive(view_lock);
+    if(!id)return 0;
+    job j={.action=UP_APPLY,.release=release,.discard_id=id,.epoch=atomic_load(&cancel_epoch)};
+    if(xQueueSend(jobs,&j,0)==pdTRUE)return id;
+    nvf_update_discard_response(id,false);
+    return 0;
+}
+bool nvf_update_discard_result(uint64_t id,uint32_t *count) {
+    while(discard_live(id)) {
+        xSemaphoreTake(view_lock,portMAX_DELAY);
+        bool ready=discard_take(&attended,id,esp_timer_get_time(),count);
+        xSemaphoreGive(view_lock);
+        if(ready)return true;
+        vTaskDelay(1);
+    }
+    return false;
+}
+void nvf_update_discard_response(uint64_t id,bool sent) {
+    xSemaphoreTake(view_lock,portMAX_DELAY);
+    discard_reply(&attended,id,esp_timer_get_time(),sent);
+    xSemaphoreGive(view_lock);
+}
 #else
 bool nvf_update_station_id(char station[NVF_BOARD_OBSERVER_SIZE]){(void)station;return false;}
 esp_err_t nvf_update_start(const nvf_update_hooks_t *h){(void)h;return ESP_ERR_NOT_SUPPORTED;}
@@ -657,8 +708,9 @@ unsigned nvf_update_profile(void){return UP_PROFILE_TRUSTED;}
 bool nvf_update_busy(void){return false;}
 bool nvf_update_claim(void){return false;}
 void nvf_update_release(void){}
-bool nvf_update_discard_result(uint32_t *c,unsigned t){(void)c;(void)t;return false;}
-void nvf_update_discard_response(bool s){(void)s;}
+uint64_t nvf_update_discard_request(uint64_t r){(void)r;return 0;}
+bool nvf_update_discard_result(uint64_t i,uint32_t *c){(void)i;(void)c;return false;}
+void nvf_update_discard_response(uint64_t i,bool s){(void)i;(void)s;}
 #endif
 
 // Field applications use the NVS keys created by attended Trusted commissioning.

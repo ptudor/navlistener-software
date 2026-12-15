@@ -13,6 +13,8 @@ typedef struct {
 // On success producers remain paused. A failed drain resumes them before returning.
 bool nvf_update_pause_for_reboot(const nvf_update_hooks_t *hooks, bool discard,
                                  bool (*cancelled)(void), void (*quiescing)(void));
+bool nvf_update_confirm_discard(const nvf_update_hooks_t *hooks,uint64_t id,uint32_t depth,
+                                bool (*confirm)(uint64_t,uint32_t),bool (*cancelled)(void));
 esp_err_t nvf_update_start(const nvf_update_hooks_t *);
 esp_err_t nvf_update_init_default_nvs(void);
 // Name from the manifest verified at boot, for selecting the OTA client leaf.
@@ -39,5 +41,6 @@ bool nvf_update_busy(void);
 // One exclusion gate for the repository worker and attended service recovery.
 bool nvf_update_claim(void);
 void nvf_update_release(void);
-bool nvf_update_discard_result(uint32_t *records,unsigned timeout_ms);
-void nvf_update_discard_response(bool sent);
+uint64_t nvf_update_discard_request(uint64_t release);
+bool nvf_update_discard_result(uint64_t id,uint32_t *records);
+void nvf_update_discard_response(uint64_t id,bool sent);

@@ -418,17 +418,21 @@ static esp_err_t mutate_v1(httpd_req_t *req) {
         return error_response(req,"403 Forbidden","invalid or expired authorization");
     if(!atomic_load(&confirmed))return error_response(req,"409 Conflict","running firmware is not confirmed");
     bool accepted;
+    uint64_t discard_id=0;
     if(request.set_mirror)accepted=nvf_update_set_mirror(request.mirror);
     else if(request.postpone)accepted=nvf_update_postpone();
     else if(request.mode)accepted=nvf_update_policy(request.mode,request.channel);
-    else accepted=nvf_update_request(request.action,request.release,request.discard);
+    else if(request.discard) {
+        discard_id=nvf_update_discard_request(request.release);
+        accepted=discard_id!=0;
+    } else accepted=nvf_update_request(request.action,request.release,false);
     if(!accepted)return error_response(req,"409 Conflict","updater unavailable, request ineligible, or queue full; inspect status");
     if(request.discard) {
         uint32_t records;
-        if(!nvf_update_discard_result(&records,60000))return error_response(req,"409 Conflict","install was not prepared; inspect status");
+        if(!nvf_update_discard_result(discard_id,&records))return error_response(req,"409 Conflict","install was not prepared; inspect status");
         char reply[160];snprintf(reply,sizeof reply,"{\"accepted\":true,\"backlog_records_at_pause\":%lu,\"reboot_pending\":true}",(unsigned long)records);
         httpd_resp_set_type(req,"application/json");httpd_resp_set_hdr(req,"Cache-Control","no-store");
-        esp_err_t err=httpd_resp_sendstr(req,reply);nvf_update_discard_response(err==ESP_OK);return err;
+        esp_err_t err=httpd_resp_sendstr(req,reply);nvf_update_discard_response(discard_id,err==ESP_OK);return err;
     }
     httpd_resp_set_type(req,"application/json");httpd_resp_set_status(req,"202 Accepted");
     httpd_resp_set_hdr(req,"Cache-Control","no-store");return httpd_resp_sendstr(req,"{\"accepted\":true}");

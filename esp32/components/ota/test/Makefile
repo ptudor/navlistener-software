@@ -16,7 +16,7 @@ build/download_test: download_test.c ../src/ota_https.c ../src/ota_download.c ..
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Istubs -I../include download_test.c ../src/ota_https.c ../src/ota_download.c ../src/ota_policy.c ../src/nvf_board.c -o $@
 tuf-client: build/update_tuf_test
-build/update_drain_test: update_drain_test.c ../src/update_drain.c ../include/update_runtime.h $(wildcard stubs/*.h)
+build/update_drain_test: update_drain_test.c ../src/update_drain.c ../src/update_discard.h ../include/update_runtime.h $(wildcard stubs/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Istubs -I../include update_drain_test.c ../src/update_drain.c -o $@
 build/update_state_test: update_state_test.c ../src/update_state.c ../src/update_api.c ../src/update_json.c ../src/ota_policy.c $(wildcard ../include/update_*.h)

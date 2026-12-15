@@ -1,4 +1,5 @@
 #include "update_runtime.h"
+#include "../src/update_discard.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -38,8 +39,49 @@ static bool pause_at_frame(uint64_t *final)
 static void resume(void) { assert(paused); paused = false; }
 static void report(void) { assert(paused); reported = true; }
 
+static discard_transaction d;
+static bool consume(uint64_t id,uint32_t depth)
+{
+    return d.depth == depth && discard_consume(&d, id, elapsed);
+}
+
+static void attended_install(void)
+{
+    nvf_update_hooks_t hooks = {.resume=resume};
+    elapsed = 0;
+    uint64_t a = discard_begin(&d, elapsed);
+    assert(a && !discard_begin(&d, elapsed));
+    elapsed += 60000000; // A is still behind a blocked download.
+    uint64_t b = discard_begin(&d, elapsed);
+    assert(b && b != a && !discard_offer(&d, a, elapsed, 75));
+    assert(discard_offer(&d, b, elapsed, 11));
+    uint32_t count;
+    assert(!discard_take(&d, a, elapsed, &count));
+    assert(discard_take(&d, b, elapsed, &count) && count == 11);
+    assert(!discard_take(&d, b, elapsed, &count));
+    discard_reply(&d, a, elapsed, true);
+    assert(!discard_consume(&d, b, elapsed));
+    discard_reply(&d, b, elapsed, true);
+    assert(!discard_consume(&d, a, elapsed));
+    paused = true;
+    assert(nvf_update_confirm_discard(&hooks,b,11,consume,cancelled) && paused);
+    assert(!discard_consume(&d, b, elapsed));
+    for (int i = 0; i < 3; i++) {
+        uint64_t id = discard_begin(&d, elapsed);
+        paused = true;
+        assert(discard_offer(&d, id, elapsed, 33));
+        if (i != 1) assert(discard_take(&d, id, elapsed, &count));
+        if (i == 2) elapsed += 5000000;
+        discard_reply(&d, id, elapsed, i == 2); // failed send, cancellation, late response
+        stopped = i == 1;
+        assert(!nvf_update_confirm_discard(&hooks,id,33,consume,cancelled));
+        assert(!paused && !discard_active(&d, id, elapsed));
+    }
+}
+
 int main(void)
 {
+    attended_install();
     nvf_update_hooks_t hooks = {.durable_link=connected, .pause=pause_at_frame, .resume=resume};
     for (scenario = BUSY; scenario <= CANCELLED; scenario++) {
         produced = 10; acked = 8; elapsed = 0;

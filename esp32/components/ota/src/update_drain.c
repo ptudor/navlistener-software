@@ -4,6 +4,14 @@
 #include "freertos/task.h"
 #include "spool.h"
 
+bool nvf_update_confirm_discard(const nvf_update_hooks_t *hooks,uint64_t id,uint32_t depth,
+                                bool (*confirm)(uint64_t,uint32_t),bool (*cancelled)(void))
+{
+    if (!cancelled() && confirm(id, depth) && !cancelled()) return true;
+    hooks->resume();
+    return false;
+}
+
 static bool wait_for_ack(uint64_t watermark, const nvf_update_hooks_t *hooks, bool (*cancelled)(void))
 {
     int64_t deadline = esp_timer_get_time() + 5000000;
