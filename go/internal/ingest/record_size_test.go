@@ -24,9 +24,12 @@ func TestPushRejectsOversizedNavRecords(t *testing.T) {
 
 			// Sequence 1: exactly at the bound. 2: four bytes over. 3: the 1 MiB
 			// body the wire itself still allows.
-			for seq, n := range map[uint64]int{1: maxNavRecordBytes, 2: maxNavRecordBytes + 4, 3: wire.MaxFrameLen - 64} {
-				if err := wire.WriteFrame(cli, wire.Data, wire.EncodeData(seq, navRecord(n))); err != nil {
-					t.Fatalf("write %d-byte body: %v", n, err)
+			for _, record := range []struct {
+				seq  uint64
+				size int
+			}{{1, maxNavRecordBytes}, {2, maxNavRecordBytes + 4}, {3, wire.MaxFrameLen - 64}} {
+				if err := wire.WriteFrame(cli, wire.Data, wire.EncodeData(record.seq, navRecord(record.size))); err != nil {
+					t.Fatalf("write %d-byte body: %v", record.size, err)
 				}
 			}
 			var f *RawFrame
