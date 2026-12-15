@@ -133,7 +133,6 @@ func (t *DurableTracker) Received(source, session string, seq uint64, persistabl
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	k := durableKey{source, session}
-	s := t.m[k]
 	reject := func(reason string) bool {
 		metrics.DurableReceiptsRejectedTotal.WithLabelValues(reason).Inc()
 		return false
@@ -142,10 +141,16 @@ func (t *DurableTracker) Received(source, session string, seq uint64, persistabl
 	// resolved-idle and abandoned-hole sessions release capacity promptly.
 	atCapacity := len(t.m) >= t.maxSessions || t.perSource[source] >= t.maxPerSource ||
 		(persistable && t.outstanding >= t.maxOutstanding)
-	if s == nil && atCapacity && !now.Before(t.nextPrune) {
+	if atCapacity && !now.Before(t.nextPrune) {
+		// A returning session is active again, including any older holes.
+		// Keep it indexed through the sweep and bind only after pruning.
+		if active := t.m[k]; active != nil {
+			active.touched = now
+		}
 		t.pruneLocked(now)
 		t.nextPrune = now.Add(time.Minute)
 	}
+	s := t.m[k]
 	if s == nil {
 		if len(t.m) >= t.maxSessions {
 			return reject("sessions")
@@ -170,13 +175,7 @@ func (t *DurableTracker) Received(source, session string, seq uint64, persistabl
 			return reject("session_outstanding")
 		}
 		if t.outstanding >= t.maxOutstanding {
-			if !now.Before(t.nextPrune) {
-				t.pruneLocked(now)
-				t.nextPrune = now.Add(time.Minute)
-			}
-			if t.outstanding >= t.maxOutstanding {
-				return reject("outstanding")
-			}
+			return reject("outstanding")
 		}
 		heap.Push(pendingHeap{s}, seq)
 		t.outstanding++

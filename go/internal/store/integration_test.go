@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ptudor/navlistener/internal/config"
@@ -321,6 +322,74 @@ func TestIntegrationQueryEventsTotalPastLastPage(t *testing.T) {
 	}
 	if len(events) != 5 || total != 5 {
 		t.Errorf("first page = %d events / total %d, want 5/5", len(events), total)
+	}
+}
+
+func TestIntegrationRetireDuringClaim(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s, err := New(ctx, config.Store{DSN: testDSN(t), BatchSize: 100, BatchEvery: 50 * time.Millisecond,
+		RawRetention: "7 days", CompressAfter: "1 day"}, integrationLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// An independent writer has a separate mutex and session cache.
+	other := &Store{pool: s.pool, seqSeenRetention: s.seqSeenRetention, log: integrationLog()}
+	for _, retireFirst := range []bool{false, true} {
+		p := sessionPair{fmt.Sprintf("retire-%t", retireFirst), "boot"}
+		clearLedger(t, s.pool, p.source)
+		if _, err := s.pool.Exec(ctx, "DELETE FROM nav_frames WHERE source_id=$1", p.source); err != nil {
+			t.Fatal(err)
+		}
+		old := seedSession(t, s.pool, p.source, p.session)
+		if _, err := s.pool.Exec(ctx, "UPDATE nav_frames_sessions SET first_seen=now()-interval '30 days' WHERE session_key=$1", old); err != nil {
+			t.Fatal(err)
+		}
+		s.sessionKeys[p] = old
+		f := seqFrame(p.source, p.session, 1, 1)
+		f.Ts, f.ReceivedAt = time.Now(), time.Now()
+		if retireFirst {
+			other.pruneSeqSeen(ctx)
+			if n, err := s.persistAtomicOnce(ctx, []*NavFrame{f}); err != nil || n != 1 || s.sessionKeys[p] == old {
+				t.Fatalf("stale session reused: %v %v %v", s.sessionKeys, n, err)
+			}
+		} else {
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if keys, err := s.resolveSessionKeys(ctx, tx, []sessionPair{p}); err != nil || keys[p] != old {
+				t.Fatalf("resolve: %v %v", keys, err)
+			}
+			other.pruneSeqSeen(ctx)
+			_, keys, err := s.claimSeqKeys(ctx, tx, []seqKey{{p.source, p.session, 1}})
+			if err != nil || keys[p] != old {
+				t.Fatalf("lost pinned key: %v %v", keys, err)
+			}
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"nav_frames"}, copyColumns, pgx.CopyFromRows([][]any{navFrameToRow(f)})); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		clear(s.sessionKeys)
+		if n, err := s.persistAtomicOnce(ctx, []*NavFrame{f}); err != nil || n != 0 {
+			t.Fatalf("replay: %v %v", n, err)
+		}
+		var sessions, raw, orphan int
+		if err := s.pool.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM nav_frames_sessions WHERE source_id=$1),
+			(SELECT count(*) FROM nav_frames WHERE source_id=$1),
+			(SELECT count(*) FROM nav_frames_seq_seen l LEFT JOIN nav_frames_sessions s USING(session_key)
+			 WHERE s.session_key IS NULL)`, p.source).Scan(&sessions, &raw, &orphan); err != nil {
+			t.Fatal(err)
+		}
+		if sessions != 1 || raw != 1 || orphan != 0 || ledgerClaims(t, s.pool, p.source) != 1 {
+			t.Fatalf("retireFirst=%t sessions=%d raw=%d orphan=%d", retireFirst, sessions, raw, orphan)
+		}
 	}
 }
 

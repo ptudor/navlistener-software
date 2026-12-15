@@ -202,8 +202,7 @@ receiver-week — several times the compressed frames the ledger protects. So th
 `(source_id, session_id)` pair lives once in `nav_frames_sessions` (`session_key BIGINT`
 identity, `UNIQUE (source_id, session_id)`, `first_seen`) and the ledger is keyed
 `(session_key, feeder_seq)`: 24 bytes of payload and a 16-byte index entry per claim. The
-writer resolves a session's key once per process (`resolveSessionKeys`, one round trip that
-creates missing sessions and returns existing ones) **inside the claim transaction**, so a
+writer locks cached keys and resolves missing or retired keys **inside the claim transaction**, so a
 rolled-back commit rolls the new session back too, and the key reaches the in-memory cache
 only after the commit. The claim keeps its `INSERT … ON CONFLICT DO NOTHING RETURNING` shape.
 A pre-normalisation ledger (TEXT-keyed, with or without `session_id`) is dropped and recreated

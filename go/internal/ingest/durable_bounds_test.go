@@ -19,6 +19,40 @@ import (
 	"github.com/ptudor/navlistener/internal/wire"
 )
 
+func TestDurableResumeAtCapacity(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			tr := NewDurableTracker()
+			tr.maxOutstanding = 3
+			tr.Received("one", "A", 9, pending)
+			for n := uint64(1); tr.outstanding < tr.maxOutstanding; n++ {
+				tr.Received("two", "B", n, true)
+			}
+			for _, s := range tr.m {
+				s.touched = time.Now().Add(-2 * durableHoleAbandonAfter)
+			}
+			if !tr.Received("one", "A", 10, true) || !tr.Received("one", "A", 11, true) {
+				t.Fatal("could not resume after reclaiming B")
+			}
+			tr.Resolved("one", "A", 11)
+			if pending {
+				if got := tr.Watermark("one", "A"); got != 8 {
+					t.Fatalf("lost prior hole at 9, watermark %d", got)
+				}
+				tr.Resolved("one", "A", 9)
+			}
+			if got := tr.Watermark("one", "A"); got != 9 {
+				t.Fatalf("lost hole at 10, watermark %d", got)
+			}
+			tr.Resolved("one", "A", 10)
+			if tr.Watermark("one", "A") != 11 || tr.outstanding != 0 || len(tr.m) != 1 ||
+				len(tr.perSource) != 1 || tr.perSource["one"] != 1 || len(tr.m[durableKey{"one", "A"}].pending) != 0 {
+				t.Fatalf("leaked session or heap: %+v", tr)
+			}
+		})
+	}
+}
+
 func TestDurableOutageAndChurnBounds(t *testing.T) {
 	tr := NewDurableTracker()
 	tr.maxSessions = 16

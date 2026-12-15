@@ -243,10 +243,8 @@ type Store struct {
 	pruning          atomic.Bool
 	pruneWG          sync.WaitGroup
 
-	// sessionKeys caches nav_frames_sessions keys per (source, session) so each
-	// feeder boot is resolved once per process; filled only after the
-	// resolving transaction committed, evicted when the sweep retires a session.
-	sessionMu   sync.Mutex
+	// writerMu serializes session resolution through cache publication with
+	// retirement. Other collectors can retire a key, so claims also pin it in SQL.
 	sessionKeys map[sessionPair]int64
 
 	// queueBytes is the accounting weight of every frame in `in`
@@ -1208,9 +1206,7 @@ func (s *Store) startPrune(ctx context.Context) {
 // is left or the sweep budget expires, so every finished chunk stays deleted
 // (one whole-table DELETE under one timeout rolled back entirely when it could
 // not finish, and the backlog then only grew). Sessions with no entries left
-// and older than the window are retired afterwards; a session that resumes in
-// the instant between that check and its deletion keeps claiming under its
-// cached key until the eviction below makes the next flush re-create it.
+// and older than the window are retired separately under the writer lock.
 func (s *Store) pruneSeqSeen(ctx context.Context) {
 	cutoff := time.Now().Add(-s.seqSeenRetention)
 	budget := s.pruneSweepBudget
@@ -1248,11 +1244,30 @@ func (s *Store) pruneSeqSeen(ctx context.Context) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, pruneChunkTimeout)
 	defer cancel()
-	retired, err := s.pool.Query(cctx,
+	s.writerMu.Lock()
+	defer s.writerMu.Unlock()
+	tx, err := s.pool.Begin(cctx)
+	if err != nil {
+		s.log.Warn("session retirement begin failed", "error", err)
+		return
+	}
+	defer tx.Rollback(context.Background())
+	// Skip active writers. Recheck emptiness in a fresh snapshot after
+	// locking, since a claimant could have committed during the scan.
+	var candidates []int64
+	if err := tx.QueryRow(cctx, `SELECT array_agg(session_key) FROM (
+		SELECT session_key FROM nav_frames_sessions s
+		WHERE first_seen < $1 AND NOT EXISTS (
+			SELECT 1 FROM nav_frames_seq_seen l WHERE l.session_key = s.session_key)
+		FOR UPDATE SKIP LOCKED) AS idle`, cutoff).Scan(&candidates); err != nil {
+		s.log.Warn("session retirement scan failed", "error", err)
+		return
+	}
+	retired, err := tx.Query(cctx,
 		`DELETE FROM nav_frames_sessions s
-		  WHERE s.first_seen < $1
+		  WHERE s.first_seen < $1 AND s.session_key = ANY($2::bigint[])
 		    AND NOT EXISTS (SELECT 1 FROM nav_frames_seq_seen l WHERE l.session_key = s.session_key)
-		  RETURNING s.source_id, s.session_id`, cutoff)
+		  RETURNING s.source_id, s.session_id`, cutoff, candidates)
 	if err != nil {
 		s.log.Warn("nav_frames_sessions prune failed", "error", err)
 		return
@@ -1272,12 +1287,12 @@ func (s *Store) pruneSeqSeen(ctx context.Context) {
 		s.log.Warn("nav_frames_sessions prune failed", "error", err)
 		return
 	}
-	if len(sessions) > 0 {
-		s.sessionMu.Lock()
-		for _, p := range sessions {
-			delete(s.sessionKeys, p)
-		}
-		s.sessionMu.Unlock()
+	if err := tx.Commit(cctx); err != nil {
+		s.log.Warn("session retirement commit failed", "error", err)
+		return
+	}
+	for _, p := range sessions {
+		delete(s.sessionKeys, p)
 	}
 	if rows > 0 || len(sessions) > 0 {
 		s.log.Info("nav_frames_seq_seen pruned", "rows", rows, "chunks", chunks, "sessions", len(sessions), "cutoff", cutoff, "budget_exhausted", exhausted)
@@ -1359,99 +1374,55 @@ type sessionPair struct {
 	session string
 }
 
-// rowQuerier is the one method the ledger claim needs from a pool or a
-// transaction.
-type rowQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-// resolveSessionKeys returns the session_key of every pair, creating the
-// sessions that do not exist yet through q — the claim transaction in
-// production, so a rolled-back commit also rolls back any session it created.
-// Pairs already cached cost nothing. The caller publishes newly resolved keys
-// with rememberSessionKeys once their transaction has committed; until then a
-// key that the rollback discards is never cached.
-func (s *Store) resolveSessionKeys(ctx context.Context, q rowQuerier, pairs []sessionPair) (map[sessionPair]int64, error) {
+// resolveSessionKeys validates and pins cached keys for the claim transaction.
+// A retired key falls through to the same upsert as a cache miss. Both paths
+// hold a row lock until COPY and the claim have committed or rolled back.
+func (s *Store) resolveSessionKeys(ctx context.Context, tx pgx.Tx, pairs []sessionPair) (map[sessionPair]int64, error) {
 	keys := make(map[sessionPair]int64, len(pairs))
-	var missing []sessionPair
-	s.sessionMu.Lock()
+	var cached []int64
 	for _, p := range pairs {
 		if k, ok := s.sessionKeys[p]; ok {
+			cached = append(cached, k)
+		}
+	}
+	scan := func(query string, args ...any) error {
+		rows, err := tx.Query(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var k int64
+			var p sessionPair
+			if err := rows.Scan(&k, &p.source, &p.session); err != nil {
+				return err
+			}
 			keys[p] = k
-		} else {
-			missing = append(missing, p)
 		}
+		return rows.Err()
 	}
-	s.sessionMu.Unlock()
-	if len(missing) == 0 {
-		return keys, nil
-	}
-	sources := make([]string, len(missing))
-	sessions := make([]string, len(missing))
-	for i, p := range missing {
-		sources[i], sessions[i] = p.source, p.session
-	}
-	// Sessions the INSERT creates come back through its RETURNING; sessions
-	// that already existed come from the base table, which the statement's own
-	// snapshot shows without the rows the CTE just inserted, so the union never
-	// repeats a pair and one round trip resolves both kinds.
-	const resolve = `WITH wanted(source_id, session_id) AS (SELECT * FROM unnest($1::text[], $2::text[])),
-	      created AS (
-	        INSERT INTO nav_frames_sessions (source_id, session_id)
-	        SELECT source_id, session_id FROM wanted
-	        ON CONFLICT (source_id, session_id) DO NOTHING
-	        RETURNING session_key, source_id, session_id)
-	 SELECT session_key, source_id, session_id FROM created
-	 UNION ALL
-	 SELECT s.session_key, s.source_id, s.session_id
-	   FROM nav_frames_sessions s JOIN wanted w USING (source_id, session_id)`
-	if err := scanSessionKeys(ctx, q, resolve, sources, sessions, keys); err != nil {
-		return nil, err
-	}
-	// A pair neither created nor found can only mean another writer inserted
-	// it between this statement's snapshot and its ON CONFLICT; the store has
-	// one writer, but a plain lookup settles it either way.
-	var unresolved []sessionPair
-	for _, p := range missing {
-		if _, ok := keys[p]; !ok {
-			unresolved = append(unresolved, p)
-		}
-	}
-	if len(unresolved) > 0 {
-		sources, sessions = sources[:0], sessions[:0]
-		for _, p := range unresolved {
-			sources, sessions = append(sources, p.source), append(sessions, p.session)
-		}
-		const lookup = `SELECT s.session_key, s.source_id, s.session_id
-		   FROM nav_frames_sessions s
-		   JOIN unnest($1::text[], $2::text[]) AS w(source_id, session_id) USING (source_id, session_id)`
-		if err := scanSessionKeys(ctx, q, lookup, sources, sessions, keys); err != nil {
+	if len(cached) > 0 {
+		if err := scan(`SELECT session_key, source_id, session_id FROM nav_frames_sessions
+			WHERE session_key = ANY($1::bigint[]) FOR KEY SHARE`, cached); err != nil {
 			return nil, err
 		}
-		for _, p := range unresolved {
-			if _, ok := keys[p]; !ok {
-				return nil, fmt.Errorf("nav_frames_sessions: no session for %s/%s", p.source, p.session)
-			}
+	}
+	var sources, sessions []string
+	for _, p := range pairs {
+		if _, ok := keys[p]; !ok {
+			sources = append(sources, p.source)
+			sessions = append(sessions, p.session)
+		}
+	}
+	if len(sources) != 0 {
+		if err := scan(`INSERT INTO nav_frames_sessions (source_id, session_id)
+			SELECT * FROM unnest($1::text[], $2::text[]) ORDER BY 1, 2
+			ON CONFLICT (source_id, session_id) DO UPDATE SET source_id = EXCLUDED.source_id
+			RETURNING session_key, source_id, session_id`, sources, sessions); err != nil {
+			return nil, err
 		}
 	}
 	return keys, nil
-}
-
-func scanSessionKeys(ctx context.Context, q rowQuerier, sql string, sources, sessions []string, into map[sessionPair]int64) error {
-	rows, err := q.Query(ctx, sql, sources, sessions)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key int64
-		var p sessionPair
-		if err := rows.Scan(&key, &p.source, &p.session); err != nil {
-			return err
-		}
-		into[p] = key
-	}
-	return rows.Err()
 }
 
 // rememberSessionKeys publishes resolved keys to the cache once the
@@ -1460,14 +1431,12 @@ func (s *Store) rememberSessionKeys(keys map[sessionPair]int64) {
 	if len(keys) == 0 {
 		return
 	}
-	s.sessionMu.Lock()
 	if s.sessionKeys == nil {
 		s.sessionKeys = map[sessionPair]int64{}
 	}
 	for p, k := range keys {
 		s.sessionKeys[p] = k
 	}
-	s.sessionMu.Unlock()
 }
 
 // claimSeqKeys claims every key in unique in the ledger through q and returns
@@ -1476,7 +1445,7 @@ func (s *Store) rememberSessionKeys(keys map[sessionPair]int64) {
 // caches once q's transaction has committed. ON CONFLICT DO NOTHING plus
 // RETURNING means a key already in the ledger is silently absent from the
 // result — exactly the "already stored, drop this replay" signal.
-func (s *Store) claimSeqKeys(ctx context.Context, q rowQuerier, unique []seqKey) (fresh map[seqKey]bool, resolved map[sessionPair]int64, err error) {
+func (s *Store) claimSeqKeys(ctx context.Context, q pgx.Tx, unique []seqKey) (fresh map[seqKey]bool, resolved map[sessionPair]int64, err error) {
 	fresh = make(map[seqKey]bool, len(unique))
 	if len(unique) == 0 {
 		return fresh, nil, nil
@@ -1842,17 +1811,24 @@ func frameKind(f *NavFrame) string {
 	return "nav"
 }
 
-// checkSeqSeen claims keys in nav_frames_seq_seen outside any transaction
-// (the legacy, non-atomic path) and returns the subset that were newly
-// claimed — not a replay of an already-persisted sequence — which is the
-// signal dedupBatch needs. Each statement autocommits, so the sessions it
-// resolved are durable and cached at once.
+// checkSeqSeen claims keys for the legacy path. The claim itself must
+// synchronize with retirement even though the later COPY is separate.
 func (s *Store) checkSeqSeen(ctx context.Context, keys []seqKey) (map[seqKey]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	fresh, resolved, err := s.claimSeqKeys(ctx, s.pool, keys)
+	s.writerMu.Lock()
+	defer s.writerMu.Unlock()
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(context.Background())
+	fresh, resolved, err := s.claimSeqKeys(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	s.rememberSessionKeys(resolved)
