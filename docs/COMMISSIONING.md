@@ -351,7 +351,11 @@ Payload:
 - `sequence` only rises. A verifier refuses a registry older than the one it
   holds, and records the highest sequence it has accepted so that a restart
   cannot be used to load an older copy — a restored backup must not quietly
-  restore a withdrawn board.
+  restore a withdrawn board. Issuers must reserve each sequence for one signed
+  payload per manufacturer authority. Re-signing those bytes is allowed.
+  Collectors store the signed payload digest with the sequence. An existing
+  sequence-only state file retains its floor and gains the digest on the next
+  successful startup.
 - `ledger_head` names the manufacturer's record-keeping state the export was
   made from; it is opaque to verifiers.
 

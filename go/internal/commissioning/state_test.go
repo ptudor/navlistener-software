@@ -272,3 +272,55 @@ func testStateRetry(t *testing.T, newer bool) {
 		t.Fatal("old registry accepted after restart")
 	}
 }
+
+func TestRegistrySequenceBindsSignedPayload(t *testing.T) {
+	mfg, keys := testSigner(t)
+	ops, registryKeys := testSigner(t)
+	record, _ := Sign(trustedStatement(t), mfg)
+	path := filepath.Join(t.TempDir(), "state")
+	if err := writeRegistryState(path, testManufacturerAuthority, 5); err != nil {
+		t.Fatal(err)
+	}
+	process := func() *Verifier {
+		v, _ := newTestVerifier(testManufacturerAuthority, keys)
+		if err := v.UseRegistry(registryKeys, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.UseRegistryState(path); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	sign := func(seq uint64, status string) []byte {
+		b, err := SignRegistry(registryFor(t, seq, status, record), ops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	v := process()
+	if _, err := v.LoadRegistry(sign(4, StatusActive)); err == nil {
+		t.Fatal("legacy floor lost")
+	}
+	old, err := v.LoadRegistry(sign(5, StatusRevoked))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.recordRegistrySequence(); err != nil {
+		t.Fatal(err)
+	}
+	conflict := sign(5, StatusActive)
+	if _, err := v.LoadRegistry(conflict); err == nil || v.Registry() != old {
+		t.Fatal("changed live decision")
+	}
+	v = process()
+	if _, err := v.LoadRegistry(conflict); err == nil || v.Registry() != nil {
+		t.Fatal("conflict after restart")
+	}
+	if _, err := v.LoadRegistry(sign(5, StatusRevoked)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.LoadRegistry(sign(6, StatusActive)); err != nil {
+		t.Fatal(err)
+	}
+}

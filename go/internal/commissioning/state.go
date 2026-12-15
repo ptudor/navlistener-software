@@ -3,6 +3,7 @@ package commissioning
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ const registryStateMaxBytes = 4096
 // backwards within a process; without this, a restart forgets, and an older
 // registry that still carries a valid signature could restore a withdrawn board.
 type registryState struct {
+	Digest                  string `json:"signed_digest,omitempty"`
 	ManufacturerAuthorityID string `json:"manufacturer_authority_id"`
 	RegistrySequence        uint64 `json:"registry_sequence"`
 }
@@ -79,69 +81,76 @@ func ReadRegistryState(path, expectedAuthorityID string) (uint64, error) {
 		return 0, err
 	}
 	defer d.Close()
-	return d.read(path, expectedAuthorityID)
+	state, err := d.read(path, expectedAuthorityID)
+	return state.RegistrySequence, err
 }
 
-func (d *stateDirectory) read(path, expectedAuthorityID string) (uint64, error) {
+func (d *stateDirectory) read(path, expectedAuthorityID string) (registryState, error) {
 	name := filepath.Base(path)
 	info, err := d.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, d.validate()
+		return registryState{}, d.validate()
 	}
 	if err != nil {
-		return 0, fmt.Errorf("registry state: %w", err)
+		return registryState{}, fmt.Errorf("registry state: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return 0, fmt.Errorf("registry state %s is not a regular file", path)
+		return registryState{}, fmt.Errorf("registry state %s is not a regular file", path)
 	}
 	if info.Mode().Perm()&0o022 != 0 {
-		return 0, fmt.Errorf("registry state %s is group- or world-writable (mode %04o)", path, info.Mode().Perm())
+		return registryState{}, fmt.Errorf("registry state %s is group- or world-writable (mode %04o)", path, info.Mode().Perm())
 	}
 	if err := stateOwnershipError(path, info); err != nil {
-		return 0, err
+		return registryState{}, err
 	}
 	if info.Size() > registryStateMaxBytes {
-		return 0, fmt.Errorf("registry state %s is %d bytes, limit %d", path, info.Size(), registryStateMaxBytes)
+		return registryState{}, fmt.Errorf("registry state %s is %d bytes, limit %d", path, info.Size(), registryStateMaxBytes)
 	}
 	f, err := d.Open(name)
 	if err != nil {
-		return 0, err
+		return registryState{}, err
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return 0, fmt.Errorf("registry state %s changed during read", path)
+		return registryState{}, fmt.Errorf("registry state %s changed during read", path)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, registryStateMaxBytes+1))
 	if err != nil {
-		return 0, fmt.Errorf("registry state: %w", err)
+		return registryState{}, fmt.Errorf("registry state: %w", err)
 	}
 	var state registryState
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&state); err != nil {
-		return 0, fmt.Errorf("registry state %s: %w", path, err)
+		return registryState{}, fmt.Errorf("registry state %s: %w", path, err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return 0, fmt.Errorf("registry state %s has trailing content", path)
+		return registryState{}, fmt.Errorf("registry state %s has trailing content", path)
 	}
 	if state.ManufacturerAuthorityID != expectedAuthorityID {
-		return 0, fmt.Errorf("registry state %s belongs to manufacturer authority %q, not %q", path, state.ManufacturerAuthorityID, expectedAuthorityID)
+		return registryState{}, fmt.Errorf("registry state %s belongs to manufacturer authority %q, not %q", path, state.ManufacturerAuthorityID, expectedAuthorityID)
 	}
 	if state.RegistrySequence == 0 {
-		return 0, fmt.Errorf("registry state %s records no sequence", path)
+		return registryState{}, fmt.Errorf("registry state %s records no sequence", path)
 	}
-	return state.RegistrySequence, d.validate()
+	if state.Digest != "" {
+		b, err := hex.DecodeString(state.Digest)
+		if err != nil || len(b) != 32 || hex.EncodeToString(b) != state.Digest {
+			return registryState{}, fmt.Errorf("invalid registry state digest in %s", path)
+		}
+	}
+	return state, d.validate()
 }
 
 // writeRegistryState records sequence durably: a private temporary file in the
 // same directory, synced, then renamed over the old one, so a crash leaves
 // either the earlier floor or the new one and never a torn file.
 func writeRegistryState(path, manufacturerAuthorityID string, sequence uint64) error {
-	return saveRegistryState(path, manufacturerAuthorityID, sequence, nil)
+	return saveRegistryState(path, manufacturerAuthorityID, sequence, "", nil)
 }
 
-func saveRegistryState(path, manufacturerAuthorityID string, sequence uint64, expected fs.FileInfo) error {
+func saveRegistryState(path, manufacturerAuthorityID string, sequence uint64, signedDigest string, expected fs.FileInfo) error {
 	d, err := openStateDirectory(path, expected)
 	if err != nil {
 		return err
@@ -163,10 +172,13 @@ func saveRegistryState(path, manufacturerAuthorityID string, sequence uint64, ex
 	if err != nil {
 		return err
 	}
-	if sequence < floor {
-		return fmt.Errorf("registry sequence %d below durable floor %d", sequence, floor)
+	if sequence < floor.RegistrySequence {
+		return fmt.Errorf("registry sequence %d below durable floor %d", sequence, floor.RegistrySequence)
 	}
-	data, err := json.Marshal(registryState{ManufacturerAuthorityID: manufacturerAuthorityID, RegistrySequence: sequence})
+	if sequence == floor.RegistrySequence && floor.Digest != "" && floor.Digest != signedDigest {
+		return fmt.Errorf("conflicting registry content at persisted sequence %d", sequence)
+	}
+	data, err := json.Marshal(registryState{Digest: signedDigest, ManufacturerAuthorityID: manufacturerAuthorityID, RegistrySequence: sequence})
 	if err != nil {
 		return fmt.Errorf("registry state: %w", err)
 	}

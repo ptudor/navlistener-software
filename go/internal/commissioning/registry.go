@@ -123,6 +123,7 @@ func SignRegistry(reg Registry, signer Signer) ([]byte, error) {
 
 // RegistryIndex is a verified registry keyed for lookup.
 type RegistryIndex struct {
+	signedDigest            string
 	ManufacturerAuthorityID string
 	SignerSPKI              string
 	Sequence                uint64
@@ -205,6 +206,7 @@ func VerifyRegistry(data []byte, keys *KeySet, expectedAuthorityID string) (*Reg
 		return nil, err
 	}
 	index.SignerSPKI = signerSPKI
+	index.signedDigest = hex.EncodeToString(d[:])
 	return index, nil
 }
 

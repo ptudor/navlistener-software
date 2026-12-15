@@ -71,11 +71,12 @@ type Verifier struct {
 	registry                atomic.Pointer[RegistryIndex]
 	// floor is the newest registry sequence adopted by an earlier process, read
 	// from statePath. Nothing older is ever loaded, even as the first registry.
-	floor       atomic.Uint64
-	statePath   string
-	stateParent os.FileInfo
-	stateDirty  atomic.Bool
-	recorded    uint64 // last sequence written to statePath; owned by WatchRegistry
+	floor        atomic.Uint64
+	statePath    string
+	stateParent  os.FileInfo
+	initialState registryState
+	stateDirty   atomic.Bool
+	recorded     uint64 // last sequence written to statePath; owned by WatchRegistry
 }
 
 // NewVerifier pins the manufacturer keys. Without a registry every valid
@@ -129,8 +130,13 @@ func (v *Verifier) UseRegistryState(path string) error {
 	if err != nil {
 		return err
 	}
-	v.SetRegistryFloor(floor)
-	v.statePath, v.recorded, v.stateParent = path, floor, d.info
+	v.SetRegistryFloor(floor.RegistrySequence)
+	v.statePath, v.initialState, v.stateParent = path, floor, d.info
+	// A legacy sequence remains binding. The first verified registry at
+	// or above it must also persist the digest before startup succeeds.
+	if floor.Digest != "" {
+		v.recorded = floor.RegistrySequence
+	}
 	return nil
 }
 
@@ -152,6 +158,10 @@ func (v *Verifier) LoadRegistry(data []byte) (*RegistryIndex, error) {
 		current := v.registry.Load()
 		if current != nil && ix.Sequence < current.Sequence {
 			return nil, fmt.Errorf("registry sequence %d is older than the loaded sequence %d", ix.Sequence, current.Sequence)
+		}
+		if (current != nil && current.Sequence == ix.Sequence && current.signedDigest != ix.signedDigest) ||
+			(v.initialState.RegistrySequence == ix.Sequence && v.initialState.Digest != "" && v.initialState.Digest != ix.signedDigest) {
+			return nil, fmt.Errorf("conflicting signed registry content at sequence %d", ix.Sequence)
 		}
 		if v.registry.CompareAndSwap(current, ix) {
 			return ix, nil
@@ -252,7 +262,7 @@ func (v *Verifier) recordRegistrySequence() error {
 	if v.statePath == "" || ix.Sequence == v.recorded {
 		return nil
 	}
-	if err := saveRegistryState(v.statePath, v.manufacturerAuthorityID, ix.Sequence, v.stateParent); err != nil {
+	if err := saveRegistryState(v.statePath, v.manufacturerAuthorityID, ix.Sequence, ix.signedDigest, v.stateParent); err != nil {
 		v.stateDirty.Store(true)
 		return err
 	}

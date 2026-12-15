@@ -1258,11 +1258,9 @@ func finalizeManufacturer(h *HardwareTrust, collector *Config) error {
 				"manufacturer_authority.registry is set without registry_state: a restart forgets the newest registry sequence adopted, so an older registry that still carries a valid signature would be accepted and could restore a withdrawn board")
 		}
 	} else {
-		floor, err := commissioning.ReadRegistryState(h.RegistryState, h.ManufacturerAuthorityID)
-		if err != nil {
+		if err := verifier.UseRegistryState(h.RegistryState); err != nil {
 			return fmt.Errorf("manufacturer_authority.registry_state: %w", err)
 		}
-		verifier.SetRegistryFloor(floor)
 		// The daemon records the adopted sequence on its first successful
 		// registry load, through a temporary file renamed into this directory,
 		// and it never creates the directory. Probe the same operation now so an
