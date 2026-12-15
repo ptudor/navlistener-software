@@ -76,6 +76,11 @@ static void uplink_set(unsigned link, bool up)
     if (up) atomic_fetch_or_explicit(&s_uplinks, link, memory_order_relaxed);
     else atomic_fetch_and_explicit(&s_uplinks, ~link, memory_order_relaxed);
 }
+static uint64_t update_synced_time(void) {
+    uint8_t source;
+    uint64_t ns=observer_time_capture(&source);
+    return source>1 ? ns/1000000000ULL : 0;
+}
 static bool uplink_online(void) { return atomic_load_explicit(&s_uplinks, memory_order_relaxed) != 0; }
 static atomic_bool s_config_reset_armed;
 static bool config_reset_armed(void) { return atomic_load_explicit(&s_config_reset_armed, memory_order_relaxed); }
@@ -526,7 +531,7 @@ void app_main(void)
     if (observer_board_wired_uplink()) (void)ethernet_identify(observer_board_current());
 #endif
 
-    nvf_update_hooks_t update_hooks={.online=uplink_online,.durable_link=pusher_durable_connected,
+    nvf_update_hooks_t update_hooks={.online=uplink_online,.synced_time=update_synced_time,.durable_link=pusher_durable_connected,
         .pause=spool_pause_producers,.resume=spool_resume_producers};
 #if CONFIG_NVF_BOARD_GNSS_COLOR
     update_hooks.device.hardware_known=manifest.action==HARDWARE_MANIFEST_ACTION_USE && manifest.capabilities_valid && manifest.identity.board_valid;

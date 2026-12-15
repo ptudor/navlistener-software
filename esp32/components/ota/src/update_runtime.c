@@ -85,16 +85,8 @@ static esp_err_t init_encrypted_store(const char *label) {
 #else
 #define UPDATE_STATE_KEY "state_field_v1"
 #endif
-typedef struct {
-    uint32_t magic,version;
-    nvf_update_status_t status;
-    nvf_tuf_trust_t trust;
-    uint32_t staged_address;
-    bool command_pending;
-    uint32_t crc;
-} update_record;
+#include "update_command.h"
 _Static_assert(sizeof(update_record)*4<128*1024,"NVS transaction and metadata exceed update partition budget");
-typedef struct {unsigned action,mode,channel,epoch;uint64_t release,discard_id;bool collector,strict_install;nvf_update_command_t command;} job;
 static update_record record;
 static nvf_update_status_t view;
 static nvf_update_hooks_t hooks;
@@ -102,13 +94,11 @@ static unsigned hardware_profile;
 static SemaphoreHandle_t view_lock;
 static QueueHandle_t jobs;
 static atomic_bool confirmed,busy;
-static atomic_uint cancel_epoch;
-static uint64_t admitted_command; // Protected by view_lock, including queued IDs.
-static unsigned operation_epoch;
+#include "update_transactions.h"
+static uint64_t reserved_command; // Highest queued ID, protected by view_lock.
 static discard_transaction attended;
-static bool is_cancelled(void){return atomic_load(&cancel_epoch)!=operation_epoch;}
 static nvs_handle_t storage;
-static bool storage_ready;
+static atomic_bool storage_ready;
 // Only the update worker selects a host or verifies metadata and artifacts.
 static char checked_host[NVF_UPDATE_HOST_CAP];
 static bool public_repository;
@@ -133,12 +123,28 @@ static uint64_t clock_source(bool *trusted) {
     time_t t=time(NULL);return t>0?(uint64_t)t:0;
 }
 static uint64_t clock_now(void){return clock_source(NULL);}
+static uint64_t command_time(void) {
+    bool trusted;
+    uint64_t now=clock_source(&trusted);
+    return trusted ? now : hooks.synced_time ? hooks.synced_time() : 0;
+}
 static void publish(void) {
     xSemaphoreTake(view_lock,portMAX_DELAY);view=record.status;xSemaphoreGive(view_lock);
 }
+static bool set_record(update_record *next) {
+    next->crc=esp_rom_crc32_le(0,(const uint8_t*)next,offsetof(update_record,crc));
+    return nvs_set_blob(storage,UPDATE_STATE_KEY,next,sizeof *next)==ESP_OK;
+}
+static bool commit_record(void) {return nvs_commit(storage)==ESP_OK;}
+static bool read_record(update_record *next) {
+    size_t size=sizeof *next;
+    return nvs_get_blob(storage,UPDATE_STATE_KEY,next,&size)==ESP_OK && size==sizeof *next &&
+           next->magic==record.magic && next->version==record.version &&
+           next->crc==esp_rom_crc32_le(0,(const uint8_t*)next,offsetof(update_record,crc));
+}
+static const command_store command_storage={set_record,commit_record,read_record};
 static bool persist(void) {
-    record.crc=esp_rom_crc32_le(0,(const uint8_t*)&record,offsetof(update_record,crc));
-    bool ok=storage_ready && nvs_set_blob(storage,UPDATE_STATE_KEY,&record,sizeof record)==ESP_OK && nvs_commit(storage)==ESP_OK;
+    bool ok=storage_ready && set_record(&record) && commit_record();
     if(!ok){record.status.error=UP_STORAGE;record.status.state=UP_FAILED;record.status.mode=UP_MANUAL;}
     publish();return ok;
 }
@@ -155,7 +161,7 @@ uint64_t nvf_update_install_after(void) {
     return due;
 }
 bool nvf_update_postpone(void) {
-    if(!jobs || !nvf_update_claim())return false;
+    if(!jobs || !storage_ready || !nvf_update_claim())return false;
     uint64_t now=clock_now();
     nvf_update_notice_t next=notice;
     if(next.install_after<now+86400)next.install_after=now+86400;
@@ -355,6 +361,7 @@ static bool stage(uint64_t sequence) {
     nvf_update_release_t *release=&record.status.available;
     if(!sequence && (!release->sequence || release->sequence<=record.status.running))return true;
     if(!release->sequence || release->sequence<=record.status.running || (sequence && sequence!=release->sequence)){failure(UP_INELIGIBLE,false);return false;}
+    if(!bind_release(release->sequence,false))return false;
     nvf_ota_request_t request = {.expected_length = release->length};
     char hex[65];nvf_ota_hex(release->hash,32,hex);
     const char *name=strrchr(release->artifact,'/');if(!name){failure(UP_META_INVALID,false);return false;}
@@ -441,7 +448,7 @@ static bool install(uint64_t sequence,uint64_t discard_id,bool automatic) {
         }
         record.status.discarded=depth;
     }
-    if(is_cancelled()){hooks.resume();return false;}
+    if(!bind_release(saved.sequence,true)){hooks.resume();return false;}
     record.status.state=UP_REBOOT_PENDING;record.command_pending=false;
     if(!persist()){hooks.resume();return false;}
     esp_err_t selected=esp_ota_set_boot_partition(slot);
@@ -454,59 +461,9 @@ static bool install(uint64_t sequence,uint64_t discard_id,bool automatic) {
     ESP_LOGW(TAG,"installing release %llu; explicitly discarded records=%lu",(unsigned long long)saved.sequence,(unsigned long)record.status.discarded);
     vTaskDelay(pdMS_TO_TICKS(250));esp_restart();return true;
 }
-static void do_job(job *j) {
-    if(!atomic_load(&confirmed) || !nvf_update_claim()){
-        // Not ready: the job goes back for a later pass. The queue holds four, so a push-back
-        // can fail and lose an accepted request; that must be visible, not silent.
-        if(xQueueSend(jobs,j,0)!=pdTRUE) {
-            if(j->discard_id)nvf_update_discard_response(j->discard_id,false);
-            ESP_LOGE(TAG,"update job dropped: queue full while %s (action=%u mode=%u collector=%d command=%llu release=%llu)",
-                     atomic_load(&confirmed)?"busy":"unconfirmed",j->action,j->mode,(int)j->collector,
-                     (unsigned long long)j->command.id,(unsigned long long)j->release);
-        }
-        vTaskDelay(pdMS_TO_TICKS(250));return;
-    }
-    operation_epoch=j->epoch;
-    if(is_cancelled() && j->action!=UP_CANCEL && (!j->collector || j->command.action!=UP_CANCEL))goto finished;
-    if(j->collector) {
-        int accepted=nvf_update_accept_command(&record.status,&j->command,clock_now());
-        if(accepted<=0){publish();goto finished;}
-        record.command_pending=true;if(!persist())goto finished;
-        j->action=j->command.action;j->release=j->command.release;
-        if(j->command.hint){record.status.next_check=clock_now()+esp_random()%1801;record.command_pending=false;persist();goto finished;}
-        if((j->action==UP_STAGE || j->action==UP_APPLY) && j->command.generation!=record.status.available.generation) {
-            if(!check() || j->command.generation!=record.status.available.generation){record.command_pending=false;failure(UP_INELIGIBLE,false);goto finished;}
-        }
-    }
-    if(j->mode) {
-        record.status.mode=j->mode;record.status.channel=j->channel;record.status.next_check=clock_now()+300+esp_random()%1501;
-        memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;record.status.state=UP_IDLE;persist();
-    } else switch(j->action) {
-    case UP_CHECK:check();break;
-    case UP_STAGE:stage(j->release);break;
-    case UP_APPLY:install(j->release,j->discard_id,j->collector||j->strict_install);break;
-    case UP_CANCEL:
-        if(!j->release || j->release==record.status.staged.sequence || j->release==record.status.available.sequence) {
-            memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;record.status.state=UP_IDLE;persist();
-        }
-        break;
-    default:break;
-    }
-    record.command_pending=false;persist();
-finished:
-    if(j->discard_id)nvf_update_discard_response(j->discard_id,false);
-    nvf_update_release();
-}
+#include "update_jobs.h"
 static void worker(void *unused) {
     (void)unused;
-    if(record.command_pending) {
-        job j={.strict_install=true,.action=record.status.command.action,.release=record.status.command.release,.epoch=atomic_load(&cancel_epoch)};
-        // Revalidate the accepted generation after reboot, without accepting its
-        // ID a second time. Expired requests have no delayed side effects.
-        if(record.status.command.expires>clock_now() && !record.status.command.hint &&
-           (j.action==UP_CHECK || j.action==UP_CANCEL || record.status.command.generation==record.status.available.generation))do_job(&j);
-        else {record.command_pending=false;persist();}
-    }
     // Safety-gate retries back off per staged release: 5 minutes, then the retry ladder.
     uint64_t next_install=0,attempted_release=0;unsigned install_attempts=0;
     for(;;) {
@@ -515,20 +472,29 @@ static void worker(void *unused) {
         if(atomic_load(&confirmed) && record.status.state==UP_TRIAL_BOOT) {
             record.status.state=UP_CONFIRMED;record.status.running=NVF_BUILD_NUMBER;record.status.staged.sequence=0;record.staged_address=0;persist();
         }
+        if(!storage_ready)continue;
+        if(record.command_pending) {
+            resume_pending();
+            continue;
+        }
         if(!atomic_load(&confirmed) || !hooks.online || !hooks.online() || record.status.mode==UP_MANUAL || clock_now()<1704067200)continue;
         // A slot beyond the schedule's horizon was written under a different clock; left alone
         // it would hold every automatic check until that date.
         if(!record.status.next_check || !nvf_update_schedule_plausible(record.status.next_check,clock_now())){record.status.next_check=clock_now()+300+esp_random()%1501;persist();}
         if(clock_now()>=record.status.next_check && nvf_update_claim()) {
-            operation_epoch=atomic_load(&cancel_epoch);
+            job automatic={.action=UP_STAGE};
+            begin_transaction(&automatic);
             stage(0);
+            end_transaction();
             nvf_update_release();
         }
         if(record.status.mode==UP_INSTALL && record.status.staged.sequence && clock_now()>=next_install &&
            clock_now()>=nvf_update_install_after() && nvf_update_claim()) {
-            operation_epoch=atomic_load(&cancel_epoch);
+            job automatic={.action=UP_APPLY,.release=record.status.staged.sequence};
+            begin_transaction(&automatic);
             if(record.status.staged.sequence!=attempted_release){attempted_release=record.status.staged.sequence;install_attempts=0;}
             install(record.status.staged.sequence,false,true);
+            end_transaction();
             next_install=nvf_update_install_retry(clock_now(),install_attempts,esp_random());
             if(install_attempts<8)install_attempts++; // the ladder is flat past the third attempt
             if(record.status.retry && record.status.next_check>next_install)next_install=record.status.next_check;
@@ -604,8 +570,7 @@ esp_err_t nvf_update_start(const nvf_update_hooks_t *config) {
         record.status.received=0;record.status.next_check=0;record.status.state=UP_IDLE;
     } else if(record.status.state==UP_CHECKING || record.status.state==UP_QUIESCING)record.status.state=UP_IDLE;
     if(!persist())return ESP_FAIL;
-    admitted_command=record.status.last_command;
-    jobs=xQueueCreate(4,sizeof(job));if(!jobs)return ESP_ERR_NO_MEM;
+    jobs=xQueueCreate(JOB_DEPTH,sizeof(job));if(!jobs)return ESP_ERR_NO_MEM;
     if(xTaskCreate(worker,"update",16384,NULL,2,NULL)!=pdPASS){vQueueDelete(jobs);jobs=NULL;return ESP_ERR_NO_MEM;}
     return ESP_OK;
 }
@@ -621,17 +586,12 @@ void nvf_update_status(nvf_update_status_t *out) {
 }
 bool nvf_update_request(unsigned action,uint64_t release,bool discard) {
     if(!jobs || action<UP_CHECK || action>UP_CANCEL || discard)return false;
-    nvf_update_status_t current;nvf_update_status(&current);
-    bool matching=!release || release==current.staged.sequence || release==current.available.sequence;
-    if(action==UP_CANCEL && !matching)return false;
-    job j={.action=action,.release=release,.epoch=atomic_load(&cancel_epoch)};
-    if(xQueueSend(jobs,&j,0)!=pdTRUE)return false;
-    if(action==UP_CANCEL)atomic_fetch_add(&cancel_epoch,1);
-    return true;
+    job j={.action=action,.release=release};
+    return enqueue(&j);
 }
 bool nvf_update_policy(unsigned mode,unsigned channel) {
     if(!jobs || mode<UP_MANUAL || mode>UP_INSTALL || channel>2 || (mode!=UP_MANUAL && !hooks.device.hardware_known))return false;
-    job j={.mode=mode,.channel=channel,.epoch=atomic_load(&cancel_epoch)};return xQueueSend(jobs,&j,0)==pdTRUE;
+    job j={.mode=mode,.channel=channel};return enqueue(&j);
 }
 esp_err_t nvf_update_get_mirror(char *host,size_t capacity) {
     if(!storage_ready || !host || !capacity)return ESP_ERR_INVALID_STATE;
@@ -641,21 +601,19 @@ esp_err_t nvf_update_get_mirror(char *host,size_t capacity) {
     return err;
 }
 bool nvf_update_set_mirror(const char *host) {
-    if(!jobs || !nvf_update_valid_mirror(host) || !nvf_update_claim())return false;
+    if(!jobs || !storage_ready || !nvf_update_valid_mirror(host) || !nvf_update_claim())return false;
     bool ok=nvs_set_str(storage,"mirror_host",host)==ESP_OK && nvs_commit(storage)==ESP_OK;
     nvf_update_release();
     return ok;
 }
 void nvf_update_control(const uint8_t *bytes,size_t length) {
     if(!jobs)return;
-    job j={.collector=true,.epoch=atomic_load(&cancel_epoch)};
+    job j={.collector=true};
     if(!nvf_update_decode_command(bytes,length,&j.command))return;
     xSemaphoreTake(view_lock,portMAX_DELAY);
     nvf_update_status_t current=view;
-    bool matching=!j.command.release || j.command.release==current.staged.sequence || j.command.release==current.available.sequence;
-    if(j.command.id>admitted_command && nvf_update_accept_command(&current,&j.command,clock_now())>0 && xQueueSend(jobs,&j,0)==pdTRUE) {
-        admitted_command=j.command.id;
-        if(j.command.action==UP_CANCEL && matching)atomic_fetch_add(&cancel_epoch,1);
+    if(storage_ready && j.command.id>reserved_command && nvf_update_accept_command(&current,&j.command,command_time())>0 && enqueue_locked(&j)) {
+        reserved_command=j.command.id;
     }
     xSemaphoreGive(view_lock);
 }
@@ -669,8 +627,8 @@ uint64_t nvf_update_discard_request(uint64_t release) {
     uint64_t id=discard_begin(&attended,esp_timer_get_time());
     xSemaphoreGive(view_lock);
     if(!id)return 0;
-    job j={.action=UP_APPLY,.release=release,.discard_id=id,.epoch=atomic_load(&cancel_epoch)};
-    if(xQueueSend(jobs,&j,0)==pdTRUE)return id;
+    job j={.action=UP_APPLY,.release=release,.discard_id=id};
+    if(enqueue(&j))return id;
     nvf_update_discard_response(id,false);
     return 0;
 }

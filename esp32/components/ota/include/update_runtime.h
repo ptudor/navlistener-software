@@ -3,6 +3,7 @@
 #include "esp_err.h"
 typedef struct {
     nvf_update_device_t device;
+    uint64_t (*synced_time)(void); // UTC seconds, zero until synchronized.
     bool (*online)(void);
     bool (*durable_link)(void);
     // Pause all producers at a complete record boundary and return the final

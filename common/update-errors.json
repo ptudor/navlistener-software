@@ -102,6 +102,12 @@
     "name": "SAFETY_ACK_TIMEOUT"
   },
   {
+    "symbol": "UP_COMMAND_EXPIRED",
+    "domain": 6,
+    "reason": 3,
+    "name": "SAFETY_COMMAND_EXPIRED"
+  },
+  {
     "symbol": "UP_TRIAL_FAILED",
     "domain": 7,
     "reason": 1,
