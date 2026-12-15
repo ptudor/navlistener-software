@@ -32,7 +32,11 @@ deploy-ssh-check:
 	@test -n "$(SSH_KEY)" -a -f "$(SSH_KEY)" || { echo "Set SSH_KEY to the dedicated deployment private key" >&2; exit 1; }
 
 deploy-dry: digest deploy-source-check deploy-ssh-check
-	$(SSH) install -d -o root -g wheel -m 0755 $(DEPLOY_DIR)
+	$(SSH) 'if [ -d "$(DEPLOY_DIR)" ]; then \
+		current=$$(stat -f "%Su:%Sg:%Lp" "$(DEPLOY_DIR)") || exit 1; \
+		[ "$$current" = root:wheel:755 ] || echo "Would set $(DEPLOY_DIR) to root:wheel:755 (currently $$current)"; \
+		elif [ -e "$(DEPLOY_DIR)" ]; then echo "Destination is not a directory" >&2; exit 1; \
+		else echo "Would create $(DEPLOY_DIR) as root:wheel:755"; fi'
 	rsync -nrlpt --delete --delay-updates -e '$(RSYNC_SSH)' dist/ $(HOST):$(DEPLOY_DIR)/
 
 deploy: digest deploy-source-check deploy-ssh-check

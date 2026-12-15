@@ -129,3 +129,99 @@ fs.appendFileSync('commands', JSON.stringify(['rsync', ...process.argv.slice(2)]
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('only an installed entry invokes service validation and the checkout runs unprivileged', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'navlisten-admin-'))
+  const source = name => readFile(new URL('../deploy/freebsd/' + name, import.meta.url), 'utf8')
+  try {
+    const entry = await source('navlisten-deploy')
+    const wrapper = await source('deploy-from-git')
+    const host = await source('deploy-host')
+    assert.doesNotMatch(wrapper + host, /\bsudo\b|\bchown\b|\bservice\b/)
+    assert.match(entry, /\/usr\/local\/bin\/sudo -n -u daybreak2026 \/usr\/bin\/env -i/)
+    assert.match(entry, /\/usr\/sbin\/service apache24 configtest/)
+    assert.match(await source('QUICKSTART.md'), /install -o root -g wheel -m 0555 /)
+    const fixture = join(root, 'installed')
+    const log = join(root, 'actions')
+    for (const command of ['drop', 'service']) {
+      await writeFile(join(root, command), '#!/bin/sh\necho "' + command + ' $*" >> "' + log + '"\n', { mode: 0o755 })
+    }
+    await writeFile(fixture, entry.replace('/usr/local/bin/sudo', join(root, 'drop'))
+      .replace('/usr/sbin/service', join(root, 'service')), { mode: 0o555 })
+    if (process.getuid() !== 0) await assert.rejects(writeFile(fixture, 'replace'), /EACCES|EPERM/)
+    const id = 'a'.repeat(40)
+    const env = { PATH: root, HOME: root }
+    await execute('/bin/sh', [fixture, '--check', id], { env })
+    assert.doesNotMatch(await readFile(log, 'utf8'), /service/)
+    await execute('/bin/sh', [fixture, id], { env })
+    await assert.rejects(execute('/bin/sh', [fixture, id, 'other'], { env }))
+    const calls = (await readFile(log, 'utf8')).trim().split('\n')
+    assert.equal(calls.length, 3)
+    assert.match(calls[1], /^drop -n -u daybreak2026 .*\/bin\/sh .*deploy-from-git [a-f0-9]{40}$/)
+    assert.equal(calls[2], 'service apache24 configtest')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('deployment accepts only clean fast-forwards and builds the locked commit export', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'navlisten-checkout-'))
+  const repo = join(root, 'checkout')
+  const remote = join(root, 'remote')
+  const env = { ...process.env, HOME: root, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' }
+  const git = (dir, ...args) => execute('git', ['-C', dir, ...args], { env })
+  const log = join(root, 'published')
+  try {
+    await execute('git', ['init', '-b', 'main', remote], { env })
+    await mkdir(join(remote, 'web/deploy/freebsd'), { recursive: true })
+    await writeFile(join(remote, 'web/deploy/freebsd/deploy-host'),
+      '#!/bin/sh\nset -eu\ncd "$(dirname "$0")/../.."\ntest ! -e extra\ncat input >> "' + log + '"\n')
+    const commit = async (dir, value) => {
+      await writeFile(join(dir, 'web/input'), value)
+      await git(dir, 'add', 'web')
+      await git(dir, 'commit', '-m', value)
+      return (await git(dir, 'rev-parse', 'HEAD')).stdout.trim()
+    }
+    const first = await commit(remote, 'a')
+    await execute('git', ['clone', remote, repo], { env })
+    const script = join(root, 'deploy')
+    const original = (await readFile(new URL('../deploy/freebsd/deploy-from-git', import.meta.url), 'utf8'))
+      .replace(/^repo=.*$/m, 'repo="' + repo + '"').replace(/^source_repo=.*$/m, 'source_repo="' + remote + '"')
+      .replace('$(id -un)', 'daybreak2026').replace(/^PATH=.*$/m, 'PATH="' + process.env.PATH + '"')
+    const run = (...args) => execute('/bin/sh', [script, ...args], { env })
+    await writeFile(script, original)
+    await run('--check', first)
+    await run(first)
+    const next = await commit(remote, 'b')
+    await writeFile(join(repo, 'web/extra'), 'untracked')
+    await run('--check', next)
+    await run(next)
+    await writeFile(join(repo, 'web/input'), 'dirty')
+    for (const mode of [[], ['--check']]) await assert.rejects(run(...mode, next))
+    await git(repo, 'restore', 'web/input')
+    const later = await commit(remote, 'c')
+    await writeFile(script, original.replace('git -C "$repo" archive',
+      'git -C "$repo" switch --detach ' + next + '\ngit -C "$repo" archive'))
+    await assert.rejects(run(later))
+    await git(repo, 'switch', 'main')
+    await writeFile(script, original.replace('check_checkout\n\ngit -c', 'check_checkout\nsleep 1\n\ngit -c'))
+    const running = run('--check', later)
+    for (let i = 0; i < 100; i++) {
+      if ((await readdir(join(repo, '.git'))).includes('navlisten-deploy.lock')) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    await assert.rejects(run('--check', later), /another deployment/)
+    await running
+    await writeFile(script, original)
+    await rm(join(repo, 'web/extra'))
+    const local = await commit(repo, 'local')
+    for (const mode of [[], ['--check']]) await assert.rejects(run(...mode, later))
+    const diverged = await commit(remote, 'd')
+    for (const mode of [[], ['--check']]) await assert.rejects(run(...mode, diverged))
+    assert.equal((await git(repo, 'rev-parse', 'HEAD')).stdout.trim(), local)
+    assert.equal(await readFile(log, 'utf8'), 'ab')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

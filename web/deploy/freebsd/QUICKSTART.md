@@ -7,7 +7,11 @@ served directly by Apache httpd. Routine releases run from `web/` with
 `npm ci`, audits it, runs the full test and semantic static-export checks, and
 copies the generated files locally into `/usr/local/www`.
 
-Use `make deploy-dry` to review the commits and file summary first.
+Use `make deploy-dry` to review the commits and file summary first. Both modes
+lock the checkout and require a clean `main` branch at or behind the approved
+commit. Local commits and divergence stop the operation. The build uses a
+temporary export of the selected commit after a second clean checkout and
+revision check. Local output and untracked files are excluded.
 
 ## Ownership and data boundary
 
@@ -25,6 +29,24 @@ their digest sidecars. The tracked manifest is updated with the site build.
 The setgid directory lets the independent media publisher and the deployment
 account share this narrow path without giving the media account ownership of
 the generated website.
+
+## Administrative entry point
+
+Remove the previous privilege grant for the checkout wrapper before enabling
+deployments. From an administrator-controlled copy of the reviewed release,
+install the helper in a root-owned directory with no build-account write access.
+Never install it from the build account's working tree.
+
+```sh
+install -o root -g wheel -m 0555 web/deploy/freebsd/navlisten-deploy /usr/local/sbin/navlisten-deploy
+```
+
+Restrict the existing deployment account's privilege rule to the command
+`/usr/local/sbin/navlisten-deploy ^(--check )?[0-9a-f]{40}$` and validate the
+policy with `visudo -c`. Check ownership and ACLs of the installed copy and
+its ancestors. Only the installed helper invokes the service configuration
+check. It runs the checkout wrapper, Git, build and mirror as `daybreak2026`.
+Review and reinstall helper updates separately.
 
 ## First conversion
 

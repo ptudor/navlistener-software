@@ -1,0 +1,19 @@
+#!/bin/sh
+# Install a reviewed copy outside the checkout. Only this copy runs as root.
+set -eu
+cd /
+umask 022
+case $# in
+    1) revision=$1 ;;
+    2) [ "$1" = --check ] || exit 64; revision=$2 ;;
+    *) exit 64 ;;
+esac
+[ "${#revision}" -eq 40 ] || exit 64
+case "$revision" in *[!0-9a-f]*) exit 64 ;; esac
+
+/usr/local/bin/sudo -n -u daybreak2026 /usr/bin/env -i \
+    HOME=/home/daybreak2026 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin \
+    /bin/sh /home/daybreak2026/Git/apps/navlistener-software/web/deploy/freebsd/deploy-from-git "$@"
+[ "$1" != --check ] || exit 0
+/usr/bin/env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin \
+    /usr/sbin/service apache24 configtest

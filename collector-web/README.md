@@ -150,5 +150,7 @@ gmake deploy SSH_CONF=/path/to/config SSH_KEY=/path/to/key
 ```
 
 Deployment requires a clean `main` whose exact commit is present on `origin`.
+The preview inspects the destination and reports directory or permission
+changes before simulating the file transfer. Only `deploy` prepares the directory.
 The build is published under `/usr/local/www/navlistener/in/`; `/gnss/` remains
 the separately proxied collector API.

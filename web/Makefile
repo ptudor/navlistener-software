@@ -15,7 +15,6 @@ DEPLOY_DIR = $(SITE_DIR)/web
 HOST       ?= junia
 SSH_CONF   ?=
 SSH_KEY    ?=
-REMOTE_REPO ?= /home/daybreak2026/Git/apps/navlistener-software
 SSH         = ssh -F $(SSH_CONF) -i $(SSH_KEY) -o IdentitiesOnly=yes -o IdentityAgent=none -- $(HOST)
 
 # Board preview images stay out of Git. Run publish-boards on the machine holding
@@ -80,11 +79,11 @@ deploy-ssh-check:
 
 deploy-dry: deploy-source-check deploy-ssh-check
 	@revision=$$(git rev-parse HEAD); \
-		$(SSH) "sudo -n $(REMOTE_REPO)/web/deploy/freebsd/deploy-from-git --check $$revision"
+		$(SSH) "sudo -n /usr/local/sbin/navlisten-deploy --check $$revision"
 
 deploy: deploy-source-check deploy-ssh-check
 	@revision=$$(git rev-parse HEAD); \
-		$(SSH) "sudo -n $(REMOTE_REPO)/web/deploy/freebsd/deploy-from-git $$revision"
+		$(SSH) "sudo -n /usr/local/sbin/navlisten-deploy $$revision"
 
 # oxipng is lossless and rewrites a file only when it gets smaller. Each JPEG is
 # regenerated from its PNG so a new export never leaves a stale copy behind.

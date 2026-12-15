@@ -15,8 +15,8 @@ revision=${1:-}
 repo=/home/daybreak2026/Git/apps/navlistener-software
 source_repo=/git/apps/navlistener-software
 
-[ "$(id -u)" -eq 0 ] || {
-    echo "deploy-from-git: run this script as root" >&2
+[ "$(id -un)" = daybreak2026 ] || {
+    echo "deploy-from-git: run this script as daybreak2026" >&2
     exit 1
 }
 [ "${#revision}" -eq 40 ] || {
@@ -30,33 +30,54 @@ case "$revision" in
         ;;
 esac
 
-as_daybreak()
-{
-    sudo -u daybreak2026 env HOME=/home/daybreak2026 "$@"
-}
-
 [ -d "$repo/.git" ] || {
     echo "deploy-from-git: missing checkout: $repo" >&2
     exit 1
 }
-[ -z "$(as_daybreak git -C "$repo" status --porcelain --untracked-files=no)" ] || {
-    echo "deploy-from-git: tracked changes in $repo; refusing to overwrite them" >&2
+lock="$repo/.git/navlisten-deploy.lock"
+mkdir "$lock" || {
+    echo "deploy-from-git: another deployment holds $lock" >&2
     exit 1
 }
+trap 'rm -rf "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
 
-as_daybreak git -c safe.directory="$source_repo" -C "$repo" fetch --prune origin main
-remote_revision=$(as_daybreak git -C "$repo" rev-parse refs/remotes/origin/main)
+check_checkout()
+{
+    branch=$(git -C "$repo" symbolic-ref --short HEAD)
+    changes=$(git -C "$repo" status --porcelain --untracked-files=no)
+    [ "$branch" = main ] && [ -z "$changes" ] || {
+        echo "deploy-from-git: need a clean main checkout" >&2
+        exit 1
+    }
+}
+check_checkout
+
+git -c safe.directory="$source_repo" -C "$repo" fetch --prune origin main
+remote_revision=$(git -C "$repo" rev-parse refs/remotes/origin/main)
 [ "$remote_revision" = "$revision" ] || {
     echo "deploy-from-git: $revision is not the current origin/main ($remote_revision)" >&2
     exit 1
 }
 
-current_revision=$(as_daybreak git -C "$repo" rev-parse HEAD)
+current_revision=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" merge-base --is-ancestor "$current_revision" "$revision" || {
+    echo "deploy-from-git: local commits are outside the selected revision" >&2
+    exit 1
+}
 printf 'current %s\ntarget  %s\n' "$current_revision" "$revision"
-as_daybreak git -C "$repo" log --oneline "$current_revision..$revision"
-as_daybreak git -C "$repo" diff --stat "$current_revision" "$revision"
+git -C "$repo" log --oneline "$current_revision..$revision"
+git -C "$repo" diff --stat "$current_revision" "$revision"
 
 [ "$mode" = deploy ] || exit 0
 
-as_daybreak git -C "$repo" merge --ff-only "$revision"
-exec /bin/sh "$repo/web/deploy/freebsd/deploy-host"
+git -C "$repo" merge --ff-only "$revision"
+# Export only tracked web inputs, without consulting local build outputs.
+git -C "$repo" archive --format=tar --output="$lock/source.tar" "$revision" web
+tar -xf "$lock/source.tar" -C "$lock"
+check_checkout
+[ "$(git -C "$repo" rev-parse HEAD)" = "$revision" ] || {
+    echo "deploy-from-git: checkout changed before build" >&2
+    exit 1
+}
+/bin/sh "$lock/web/deploy/freebsd/deploy-host"
