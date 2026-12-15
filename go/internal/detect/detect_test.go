@@ -1,6 +1,8 @@
 package detect
 
 import (
+	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -885,5 +887,52 @@ func TestStationOffline(t *testing.T) {
 	d2.TickStationLiveness(t0, dead)
 	if evs := d2.TickStationLiveness(t0.Add(120*time.Second), dead); len(evs) != 0 {
 		t.Fatalf("already-offline first sight fired %+v, want none (seed rule)", evs)
+	}
+}
+
+func TestSampleResetAfterSnapshot(t *testing.T) {
+	for _, mode := range []string{"fixed", "scoped", "panic"} {
+		t.Run(mode, func(t *testing.T) {
+			d, clean := New(time.Minute), New(time.Minute)
+			var generation atomic.Uint64
+			base := time.Unix(10000000, 0)
+			scanned, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() {
+					if (recover() != nil) != (mode == "panic") {
+						t.Error("unexpected panic outcome")
+					}
+				}()
+				events := d.Sample(generation.Load, func(uint64) []Event {
+					old := map[string]int{"station": 1}
+					close(scanned)
+					<-resume
+					d.TickStationLiveness(base, old)
+					if mode == "panic" {
+						panic("interrupted sample")
+					}
+					return []Event{{SV: "obsolete"}}
+				})
+				if len(events) != 0 {
+					t.Errorf("stale publication %v", events)
+				}
+			}()
+			<-scanned
+			generation.Add(1)
+			if mode == "fixed" {
+				d.Reset()
+			}
+			close(resume)
+			<-done
+			for i, age := range []int{4000, 4000, 1, 1, 1} {
+				now := base.Add(time.Duration(i+1) * 40 * time.Second)
+				snapshot := map[string]int{"station": age}
+				got := d.Sample(generation.Load, func(uint64) []Event { return d.TickStationLiveness(now, snapshot) })
+				if want := clean.TickStationLiveness(now, snapshot); !reflect.DeepEqual(got, want) {
+					t.Fatalf("tick %d got %v want %v", i, got, want)
+				}
+			}
+		})
 	}
 }

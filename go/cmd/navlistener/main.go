@@ -1244,60 +1244,62 @@ func detectTick(live *state.Store, det *detect.Detector, writer *eventPipeline, 
 }
 
 func detectEvents(live *state.Store, det *detect.Detector, audienceKey string, reference *orbitref.Catalogue) []detect.Event {
-	now := time.Now()
-	// the live-receiver count gates the per-SV silence classifier — from a
-	// sub-constellation-footprint fleet, "unseen for an hour" is orbital mechanics,
-	// not an outage.
-	// the detector reads the UNFILTERED SBAS view (SBASDetect) so a dark
-	// GEO stays classifiable after the served feed drops it — the sbas_lost event
-	// has no input otherwise. The served /gnss feed keeps using FeedSBAS.
-	svs := live.DecodedSVs(now)
-	events := det.Tick(now, svs, live.SBASDetect(now), live.LiveReceivers(now))
-	events = append(events, det.TickOrbitReference(now, referenceOrbitComparisons(
-		reference, now, svs, live.AlmanacReferencePositions(now)))...)
-	// Station-scoped PNT-defense events (jamming/RF, docs/DEFENSE-PNT.md) share the
-	// debounce state machine and event pipeline, as do the station integrity events
-	// (spoofing_suspected, station_assurance) evaluated from each station's checks.
-	events = append(events, det.TickStations(now, live.FeedStationRF(now))...)
-	events = append(events, det.TickIntegrity(now, live.FeedStationIntegrity(now))...)
-	// Board health (rtc_backup) from each station's latest board report. Board reports
-	// are private, so a public view has none and raises nothing here.
-	events = append(events, det.TickBoards(now, live.FeedBoardHealth(now))...)
-	if audienceKey != "public" {
-		for _, tr := range live.DrainReceiverEvents() {
-			severity := detect.SevWarning
-			if tr.After == "clear" {
-				severity = detect.SevInfo
-			} else if tr.Kind == "receiver_authenticity" || tr.Kind == "receiver_nav_status" || tr.After == "critical" {
-				severity = detect.SevCritical
+	return det.Sample(live.Generation, func(generation uint64) []detect.Event {
+		now := time.Now()
+		// the live-receiver count gates the per-SV silence classifier — from a
+		// sub-constellation-footprint fleet, "unseen for an hour" is orbital mechanics,
+		// not an outage.
+		// the detector reads the UNFILTERED SBAS view (SBASDetect) so a dark
+		// GEO stays classifiable after the served feed drops it — the sbas_lost event
+		// has no input otherwise. The served /gnss feed keeps using FeedSBAS.
+		svs := live.DecodedSVs(now)
+		events := det.Tick(now, svs, live.SBASDetect(now), live.LiveReceivers(now))
+		events = append(events, det.TickOrbitReference(now, referenceOrbitComparisons(
+			reference, now, svs, live.AlmanacReferencePositions(now)))...)
+		// Station-scoped PNT-defense events (jamming/RF, docs/DEFENSE-PNT.md) share the
+		// debounce state machine and event pipeline, as do the station integrity events
+		// (spoofing_suspected, station_assurance) evaluated from each station's checks.
+		events = append(events, det.TickStations(now, live.FeedStationRF(now))...)
+		events = append(events, det.TickIntegrity(now, live.FeedStationIntegrity(now))...)
+		// Board health (rtc_backup) from each station's latest board report. Board reports
+		// are private, so a public view has none and raises nothing here.
+		events = append(events, det.TickBoards(now, live.FeedBoardHealth(now))...)
+		if audienceKey != "public" {
+			for _, tr := range live.DrainReceiverEventsAt(generation) {
+				severity := detect.SevWarning
+				if tr.After == "clear" {
+					severity = detect.SevInfo
+				} else if tr.Kind == "receiver_authenticity" || tr.Kind == "receiver_nav_status" || tr.After == "critical" {
+					severity = detect.SevCritical
+				}
+				events = append(events, detect.Event{Time: tr.Time, SV: tr.Station, Type: tr.Kind, OldValue: tr.Before, NewValue: tr.After,
+					Severity: severity, Message: strings.ReplaceAll(tr.Kind+" · "+tr.After, "_", " "),
+					Params: map[string]any{"station": tr.Station, "detector": "receiver"}})
 			}
-			events = append(events, detect.Event{Time: tr.Time, SV: tr.Station, Type: tr.Kind, OldValue: tr.Before, NewValue: tr.After,
-				Severity: severity, Message: strings.ReplaceAll(tr.Kind+" · "+tr.After, "_", " "),
-				Params: map[string]any{"station": tr.Station, "detector": "receiver"}})
 		}
-	}
-	// Station liveness (station_offline, regression fix/regression fix) reads the unfiltered
-	// per-station age map — retained state, not the staleness-filtered RF view.
-	// Private audiences see every input a station produces, so a station that
-	// keeps reporting only board telemetry or receiver solutions still goes
-	// offline when those stop; public views know only navigation and RF inputs,
-	// exactly as the public observers row does.
-	stationLastSeen := live.StationLastSeen(now)
-	if audienceKey == "public" {
-		stationLastSeen = live.ReceiverLastSeen(now)
-	}
-	capabilityReports := live.FeedCapabilityReports(now)
-	if audienceKey == "public" {
-		// Anonymous/redacted contributors may affect satellite-level public
-		// detection, but the synthetic bucket must never become a station event.
-		delete(stationLastSeen, audience.AnonymousPublicSource)
-		delete(capabilityReports, audience.AnonymousPublicSource)
-	}
-	events = append(events, det.TickStationLiveness(now, stationLastSeen)...)
-	// Capability plausibility: a demonstrated signal gone silent, or a signal the
-	// node's silicon can't produce (docs/INTEGRITY.md §6, CONSTELLATIONS §7).
-	events = append(events, det.TickCapabilities(now, capabilityReports)...)
-	return events
+		// Station liveness (station_offline, regression fix/regression fix) reads the unfiltered
+		// per-station age map — retained state, not the staleness-filtered RF view.
+		// Private audiences see every input a station produces, so a station that
+		// keeps reporting only board telemetry or receiver solutions still goes
+		// offline when those stop; public views know only navigation and RF inputs,
+		// exactly as the public observers row does.
+		stationLastSeen := live.StationLastSeen(now)
+		if audienceKey == "public" {
+			stationLastSeen = live.ReceiverLastSeen(now)
+		}
+		capabilityReports := live.FeedCapabilityReports(now)
+		if audienceKey == "public" {
+			// Anonymous/redacted contributors may affect satellite-level public
+			// detection, but the synthetic bucket must never become a station event.
+			delete(stationLastSeen, audience.AnonymousPublicSource)
+			delete(capabilityReports, audience.AnonymousPublicSource)
+		}
+		events = append(events, det.TickStationLiveness(now, stationLastSeen)...)
+		// Capability plausibility: a demonstrated signal gone silent, or a signal the
+		// node's silicon can't produce (docs/INTEGRITY.md §6, CONSTELLATIONS §7).
+		events = append(events, det.TickCapabilities(now, capabilityReports)...)
+		return events
+	})
 }
 
 // referenceOrbitComparisons evaluates the independent orbit and the receiver's
@@ -1390,11 +1392,10 @@ func scopedDetectLoop(ctx context.Context, registry *audience.Registry, historia
 	tick := time.NewTicker(detectInterval)
 	defer tick.Stop()
 	type scopedState struct {
-		detector   *detect.Detector
-		writer     *eventPipeline
-		done       chan struct{}
-		audience   identity.Audience
-		generation uint64
+		detector *detect.Detector
+		writer   *eventPipeline
+		done     chan struct{}
+		audience identity.Audience
 	}
 	states := make(map[string]*scopedState)
 	for {
@@ -1407,12 +1408,8 @@ func scopedDetectLoop(ctx context.Context, registry *audience.Registry, historia
 				key := view.Audience.Key()
 				scoped := states[key]
 				if scoped == nil {
-					scoped = &scopedState{detector: detect.New(0), audience: view.Audience, generation: view.Store.Generation()}
+					scoped = &scopedState{detector: detect.New(0), audience: view.Audience}
 					states[key] = scoped
-				}
-				if generation := view.Store.Generation(); generation != scoped.generation {
-					scoped.detector.Reset()
-					scoped.generation = generation
 				}
 				policyGeneration, _ := epochs.Current(key)
 				events := detectEventsSafely(view.Store, scoped.detector, key, reference, log)

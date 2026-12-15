@@ -28,7 +28,9 @@ type Event struct {
 // §4). It is safe for one goroutine to call Tick on a cadence; the mutex guards
 // against a concurrent reset.
 type Detector struct {
-	mu sync.Mutex
+	sampleMu         sync.Mutex
+	sampleGeneration uint64
+	mu               sync.Mutex
 	// machines is keyed per (subject, metric) and never shrinks except via Reset
 	// : an SV/station going away leaves its entries in place. This is a
 	// bounded key space (finite SVs × signals × metrics + stations), not an
@@ -226,6 +228,27 @@ func (d *Detector) observe(subject, metric, newState string, now time.Time, gen 
 		m.provisional, m.since = newState, now // start a new pending change
 		return false, ""
 	}
+}
+
+// Sample binds all classifier families, including their input snapshots, to
+// one store generation. Reset can proceed while a snapshot is in progress.
+// Discard obsolete mutations before the next sample, even on a panic.
+func (d *Detector) Sample(generation func() uint64, tick func(uint64) []Event) (events []Event) {
+	d.sampleMu.Lock()
+	defer d.sampleMu.Unlock()
+	start := generation()
+	if d.sampleGeneration != start {
+		d.Reset()
+		d.sampleGeneration = start
+	}
+	defer func() {
+		if end := generation(); end != start {
+			d.Reset()
+			d.sampleGeneration = end
+			events = nil
+		}
+	}()
+	return tick(start)
 }
 
 // Tick classifies the current SV and SBAS metrics, advances every state machine, and

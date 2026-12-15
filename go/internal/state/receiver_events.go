@@ -124,8 +124,16 @@ func (track *receiverTrack) drain(out []ReceiverTransition) []ReceiverTransition
 }
 
 func (s *Store) DrainReceiverEvents() []ReceiverTransition {
+	return s.DrainReceiverEventsAt(s.Generation())
+}
+
+// DrainReceiverEventsAt leaves a newer generation's transitions for its own sample.
+func (s *Store) DrainReceiverEventsAt(generation uint64) []ReceiverTransition {
 	s.rfMu.Lock()
 	defer s.rfMu.Unlock()
+	if s.Generation() != generation {
+		return nil
+	}
 	var out []ReceiverTransition
 	for _, st := range s.rf {
 		out = st.interference.drain(out)
