@@ -287,13 +287,25 @@ func (s *Store) QueryEventEvidence(ctx context.Context, q EvidenceQuery) (EventE
 		return out, err
 	}
 	key := q.Audience.Key()
+	// Internal archival reads have no epoch. For scoped reads, unknown RF
+	// receipt times fail closed. Board received_at is collector-local, and
+	// attention reports also observe the interference sample-time floor.
+	const visible = ` AND ($4::boolean OR
+		(origin = 'rf' AND local_received_at >= $3 AND sample_time >= $3) OR
+		(origin = 'board' AND received_at >= $3 AND
+			(kind <> 'timing' OR NOT (data ? 'attention') OR sample_time >= $3)))`
+	floor := visibilityFloor(q.Since)
 	var raw []byte
 	err := s.pool.QueryRow(ctx, `SELECT e.audience_seq, e.time, e.sv, e.event_type, COALESCE(e.old_value, ''),
 			COALESCE(e.new_value, ''), e.severity, COALESCE(e.message, ''), e.raw,
-			v.window_start, v.window_end, v.captured_at, v.rf_samples, v.board_samples, v.truncated
+			GREATEST(v.window_start,$3), v.window_end, v.captured_at, counts.rf, counts.board, v.truncated
 		FROM event_evidence v
 		JOIN gnss_events e ON e.audience = v.audience AND e.audience_seq = v.audience_seq AND e.time = v.event_time
-		WHERE v.audience = $1 AND v.audience_seq = $2 AND e.time >= $3`, key, q.Seq, visibilityFloor(q.Since)).Scan(
+		CROSS JOIN LATERAL (
+			SELECT count(*) FILTER (WHERE origin='rf') AS rf, count(*) FILTER (WHERE origin='board') AS board
+			FROM event_evidence_samples WHERE audience=$1 AND audience_seq=$2 AND event_time=v.event_time`+visible+`
+		) counts
+		WHERE v.audience = $1 AND v.audience_seq = $2 AND e.time >= $3`, key, q.Seq, floor, q.Since.IsZero()).Scan(
 		&out.Event.ID, &out.Event.Time, &out.Event.SV, &out.Event.Type, &out.Event.OldValue, &out.Event.NewValue,
 		&out.Event.Severity, &out.Event.Message, &raw,
 		&out.WindowStart, &out.WindowEnd, &out.CapturedAt, &out.RFSamples, &out.BoardSamples, &out.Truncated)
@@ -312,13 +324,13 @@ func (s *Store) QueryEventEvidence(ctx context.Context, q EvidenceQuery) (EventE
 	// the page, and the page stops at the shared byte budget with HasMore.
 	rows, err := s.pool.Query(ctx, `SELECT origin, kind, received_at, sample_time, source_session, source_seq,
 			hardware_trust,
-			CASE WHEN octet_length(raw) <= $6 THEN raw END,
-			CASE WHEN octet_length(data::text) <= $6 THEN data END,
+			CASE WHEN octet_length(raw) <= $7 THEN raw END,
+			CASE WHEN octet_length(data::text) <= $7 THEN data END,
 			local_received_at, wall_clock_stamp
 		FROM event_evidence_samples
-		WHERE audience = $1 AND audience_seq = $2 AND event_time = $3
+		WHERE audience = $1 AND audience_seq = $2 AND event_time = $5`+visible+`
 		ORDER BY origin DESC, received_at, ts, source_session COLLATE "C" NULLS FIRST, source_seq NULLS FIRST
-		LIMIT $4 OFFSET $5`, key, q.Seq, out.Event.Time, q.Limit+1, q.Offset, historyMaxSampleBytes)
+		LIMIT $6 OFFSET $8`, key, q.Seq, floor, q.Since.IsZero(), out.Event.Time, q.Limit+1, historyMaxSampleBytes, q.Offset)
 	if err != nil {
 		return out, fmt.Errorf("evidence samples: %w", err)
 	}

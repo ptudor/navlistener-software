@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ptudor/navlistener/internal/config"
 	"github.com/ptudor/navlistener/internal/identity"
 )
 
@@ -282,5 +283,86 @@ func TestInterferenceHistoryPostgres(t *testing.T) {
 	if strings.Contains(fix, "lat_e7") || !strings.Contains(fix, `"fix_type": 3`) || !strings.Contains(fix, `"pos_flags": 1`) ||
 		strings.Contains(status, "since_start_ms") || !strings.Contains(status, `"nav_spoof": 2`) {
 		t.Fatal(fix, status)
+	}
+	q.Limit = 1
+	for _, trust := range []string{"z", "a"} {
+		_, err := s.pool.Exec(ctx, `INSERT INTO observer_samples(ts,received_at,sample_time,source_id,collector_instance_id,organization_id,kind,raw,data,hardware_trust,source_seq)
+		VALUES($1,$1,$1,'tie',$2,'org-a','timing','wire',jsonb_build_object('attention',repeat('a',65000)),$3,-1)`, q.Since, q.CollectorID, trust)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	q.Observer = "tie"
+	for i := 0; i < 6; i++ {
+		q.Offset = i % 2
+		page, err := s.QueryObserverSamples(ctx, q)
+		if err != nil || len(page.Samples) != 1 || page.HasMore != (q.Offset == 0) {
+			t.Fatalf("tie %d %v", i, err)
+		}
+		got := page.Samples[0]
+		if got.HardwareTrust != []string{"a", "z"}[q.Offset] || got.Session != nil || *got.Sequence != "18446744073709551615" {
+			t.Fatalf("bad page %d", i)
+		}
+	}
+	q.Offset = 0
+	for _, col := range []string{"source_session", "hardware_trust"} {
+		for _, table := range []string{"observer_samples", "rf_samples"} {
+			q.Observer = "tie"
+			if table == "rf_samples" {
+				q.Observer = historyQuery().Observer
+			}
+			if _, err := s.pool.Exec(ctx, "UPDATE "+table+" SET "+col+"=repeat('X',257)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.QueryObserverSamples(ctx, q); err == nil {
+				t.Fatalf("accepted %s.%s", table, col)
+			}
+			if _, err := s.pool.Exec(ctx, "UPDATE "+table+" SET "+col+"='fixed'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+}
+
+func TestIntegrationInterferenceClocks(t *testing.T) {
+	ctx := context.Background()
+	s, err := New(ctx, config.Store{DSN: testDSN(t)}, integrationLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := historyQuery()
+	q.Kind = "interference"
+	q.Until = time.Now().UTC().Truncate(time.Microsecond)
+	q.Since = q.Until.Add(-time.Minute)
+	q.CollectorID = fmt.Sprintf("clock-%d", q.Until.UnixNano())
+	inside, outside := q.Until.Add(-100*time.Millisecond), q.Until.Add(time.Millisecond)
+	for i, pair := range [][2]time.Time{{inside, inside}, {inside, outside}, {outside, inside}, {outside, outside}} {
+		processed := q.Until.Add(time.Duration(i)*(-48*time.Hour) + 100*time.Millisecond)
+		args := []any{processed, pair[0], pair[1], q.Observer, q.CollectorID}
+		for _, stmt := range []string{
+			"INSERT INTO rf_samples(ts,received_at,local_received_at,sample_time,source_id,collector_instance_id,organization_id,kind,raw,data) VALUES($1,$2,$2,$3,$4,$5,'org-a','jamming','body','{\"Bands\":[]}')",
+			"INSERT INTO observer_samples(ts,received_at,sample_time,source_id,collector_instance_id,organization_id,kind,raw,data) VALUES($1,$2,$3,$4,$5,'org-a','timing','body','{\"attention\":{}}')",
+		} {
+			if _, err := s.pool.Exec(ctx, stmt, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, want := range []time.Time{inside, outside} {
+		page, err := s.QueryObserverSamples(ctx, q)
+		if err != nil || len(page.Samples) != 2 {
+			t.Fatalf("%v %v", page, err)
+		}
+		for _, sample := range page.Samples {
+			if !sample.ReceivedAt.Equal(want) || !sample.SampleTime.Equal(want) {
+				t.Fatalf("wrong window %+v", sample)
+			}
+		}
+		q.Since = q.Until
+		q.Until = q.Since.Add(time.Minute)
 	}
 }

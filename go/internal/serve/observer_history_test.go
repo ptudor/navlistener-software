@@ -250,3 +250,13 @@ func TestObserverSamplesDatabaseErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryRejectsStuckPage(t *testing.T) {
+	s := sensorTestServer(identity.Audience{Kind: identity.AudienceOrganization, ID: "org-a"}, func(context.Context, store.ObserverSampleQuery) (store.ObserverSamplePage, error) {
+		return store.ObserverSamplePage{HasMore: true}, nil
+	})
+	w := sensorRequest(s, "GET", "observer=x&offset=4", "token", "")
+	if w.Code != 500 || strings.Contains(w.Body.String(), "next_offset") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}

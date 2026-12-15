@@ -145,6 +145,10 @@ func (s *Server) serveObserverSamples(w http.ResponseWriter, r *http.Request) {
 	paginationLimited := false
 	if page.HasMore {
 		next := q.Offset + len(page.Samples)
+		if next <= q.Offset {
+			writeError(w, http.StatusInternalServerError, "sensor history page did not advance")
+			return
+		}
 		if next <= store.ObserverHistoryMaxOffset {
 			nextOffset = &next
 		} else {

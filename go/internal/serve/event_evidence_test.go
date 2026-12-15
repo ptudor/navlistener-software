@@ -126,3 +126,19 @@ func TestEventEvidenceUnavailableWithoutHistorian(t *testing.T) {
 		t.Fatalf("no historian: %d", w.Code)
 	}
 }
+
+func TestEvidenceResetAtEncoding(t *testing.T) {
+	scope := identity.Audience{Kind: identity.AudienceOrganization, ID: "org-a"}
+	s := evidenceTestServer(scope, func(ctx context.Context, q store.EvidenceQuery) (store.EventEvidence, error) {
+		if q.Since.IsZero() {
+			t.Fatal("missing policy epoch")
+		}
+		return store.EventEvidence{Event: store.StoredEvent{Time: q.Since.Add(time.Hour), SV: "private-record"}}, nil
+	})
+	now := s.now()
+	s.now = func() time.Time { s.policyEpochs.Advance([]identity.Audience{scope}, now); return now }
+	w := evidenceRequest(s, "id=1", "token", "")
+	if w.Code != 503 || strings.Contains(w.Body.String(), "private-record") {
+		t.Fatalf("reset delivered %d %s", w.Code, w.Body)
+	}
+}

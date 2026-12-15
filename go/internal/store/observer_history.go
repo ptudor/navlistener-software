@@ -155,10 +155,13 @@ func (s *Store) QueryObserverSamples(ctx context.Context, q ObserverSampleQuery)
 		// Keep source and receipt bounds on both hypertables. Only allowlisted
 		// measurements cross this projection. No raw frames, ephemerides or positions.
 
-		query = `SELECT received_at,sample_time,source_session,source_seq,hardware_trust,
-    CASE WHEN octet_length(body::text)<=$8 THEN body END
+		query = `SELECT received_at,sample_time,
+    CASE WHEN octet_length(source_session)<=256 THEN source_session END,source_seq,
+    CASE WHEN octet_length(hardware_trust)<=32 THEN hardware_trust END,
+    CASE WHEN octet_length(body::text)<=$8 AND
+        (source_session IS NULL OR octet_length(source_session)<=256) THEN body END
    FROM (
-    SELECT local_received_at AS received_at,sample_time,source_session,source_seq,hardware_trust,
+    SELECT local_received_at AS received_at,sample_time,source_session,source_seq,hardware_trust,ts,
       CASE WHEN kind='solution' THEN jsonb_build_object('fix_type',data#>'{pvt,fix_type}',
         'fix_flags',data#>'{pvt,fix_flags}','pos_flags',data#>'{pvt,pos_flags}',
         'satellites',data#>'{pvt,num_sv}','accuracy_mm',data#>'{pvt,h_acc_mm}',
@@ -166,18 +169,19 @@ func (s *Store) QueryObserverSamples(ctx context.Context, q ObserverSampleQuery)
        ELSE jsonb_build_object('rf_status',data->'rf_status','signal_security',data->'signal_security',
             'security_log',data->'security_log','bands',data->'Bands') END AS body
     FROM rf_samples WHERE collector_instance_id=$1 AND source_id=$2 AND $3::text='interference'
-     AND kind IN ('jamming','combined','solution') AND ts >= $4 AND ts <= $5
+     AND kind IN ('jamming','combined','solution')
      AND local_received_at >= $4 AND local_received_at <= $5 AND sample_time >= $4 AND sample_time <= $5
      AND (data ? 'pvt' OR data#>'{status,spoof_state}' IS NOT NULL OR data ? 'rf_status'
           OR data ? 'signal_security' OR data ? 'security_log' OR jsonb_typeof(data->'Bands')='array')` + scope + `
     UNION ALL
-    SELECT received_at,sample_time,source_session,source_seq,hardware_trust,
+    SELECT received_at,sample_time,source_session,source_seq,hardware_trust,ts,
       jsonb_build_object('attention',data->'attention') AS body
     FROM observer_samples WHERE collector_instance_id=$1 AND source_id=$2 AND kind='timing'
-     AND ts >= $4 AND ts <= $5 AND received_at >= $4 AND received_at <= $5
+     AND received_at >= $4 AND received_at <= $5
      AND sample_time >= $4 AND sample_time <= $5 AND data ? 'attention'` + scope + `
     ) readings
-   ORDER BY received_at,sample_time,source_session COLLATE "C",source_seq,body::text COLLATE "C"
+   ORDER BY received_at,sample_time,ts,source_session COLLATE "C" NULLS FIRST,source_seq NULLS FIRST,
+    hardware_trust COLLATE "C",body::text COLLATE "C"
    LIMIT $6 OFFSET $7`
 	}
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -210,6 +214,9 @@ func (s *Store) QueryObserverSamples(ctx context.Context, q ObserverSampleQuery)
 			return ObserverSamplePage{}, fmt.Errorf("observer history encode: %w", err)
 		}
 		if !fits {
+			if len(page.Samples) == 0 {
+				return ObserverSamplePage{}, fmt.Errorf("observer history sample exceeds page budget")
+			}
 			page.HasMore = true
 			break
 		}

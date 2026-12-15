@@ -320,3 +320,47 @@ func TestIntegrationVisibilityFloor(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegrationEvidenceSampleEpoch(t *testing.T) {
+	ctx := context.Background()
+	s, err := New(ctx, config.Store{DSN: testDSN(t)}, integrationLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	at := now.Add(-3 * time.Minute)
+	a := identity.Audience{Kind: identity.AudienceOperator, ID: fmt.Sprintf("sample-%d", now.UnixNano())}
+	old := at.Add(-time.Second)
+	var frames []*NavFrame
+	for i, times := range [][2]time.Time{{old, at}, {at, old}, {at, {}}, {at, at}, {old, old}} {
+		frames = append(frames, &NavFrame{Ts: at, ReceivedAt: times[0], SourceID: "sample", CollectorInstanceID: a.ID, Session: "s", SourceSeq: uint64(i + 1), HasSourceSeq: true, Raw: []byte{1}, RF: &RFSample{LocalReceivedAt: times[1], Kind: "jamming", Data: []byte("{}")}})
+	}
+	frames = append(frames, &NavFrame{Ts: at, ReceivedAt: at, SourceID: "sample", CollectorInstanceID: a.ID, Session: "s", SourceSeq: 6, HasSourceSeq: true, Raw: []byte{2}, Board: &BoardSample{Kind: "timing", SampleTime: &at, Data: []byte("{}")}})
+	if n, err := s.persistAtomicOnce(ctx, frames); err != nil || n != 6 {
+		t.Fatalf("persist %d %v", n, err)
+	}
+	seq, err := s.WriteEvent(ctx, EventRow{Audience: a.Key(), CollectorInstanceID: a.ID, Time: at.Add(time.Minute), SV: "sample", Type: "jamming_detected", DedupeKey: a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.CaptureEventEvidence(ctx, a.ID, now, testEvidencePolicy()); err != nil || n != 1 {
+		t.Fatalf("capture %d %v", n, err)
+	}
+	for _, floor := range []time.Time{old, at} {
+		want := 4
+		if floor == at {
+			want = 1
+		}
+		for offset := 0; offset <= want; offset++ {
+			page, err := s.QueryEventEvidence(ctx, EvidenceQuery{Audience: a, Seq: seq, Since: floor, Limit: 1, Offset: offset})
+			if err != nil || len(page.Samples) != 1 || page.RFSamples != want || page.BoardSamples != 1 || !page.WindowStart.Equal(floor) || page.HasMore != (offset < want) {
+				t.Fatalf("page %d %+v %v", offset, page, err)
+			}
+			r := page.Samples[0]
+			if r.LocalReceivedAt == nil || r.LocalReceivedAt.Before(floor) || r.SampleTime.Before(floor) {
+				t.Fatalf("forbidden sample %+v", r)
+			}
+		}
+	}
+}
