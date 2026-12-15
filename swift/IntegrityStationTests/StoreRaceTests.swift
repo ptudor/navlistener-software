@@ -3,6 +3,10 @@ import Testing
 @testable import IntegrityStation
 
 private actor StoreNetworkState {
+    var liveEvents: Data?
+    func setStream(_ value: String) { liveEvents = Data(value.utf8) }
+    var history: Data?
+    func setHistory(_ value: String) { history = Data(value.utf8) }
     var revoked = false
     var sentEvent = false
     var failPublicObservers = false
@@ -29,6 +33,7 @@ private actor StoreNetworkState {
         if request.url!.path.hasSuffix("/observers"), let observerRows {
             return Data("{\"ok\":true,\"data\":{\"schema\":\"2.0\",\"audience\":\"\(audience)\",\"observers\":\(observerRows)}}".utf8)
         }
+        if request.url!.path.hasSuffix("/api/events"), let history { return history }
         if request.url!.path.hasSuffix("/conditions") {
             conditionRequests += 1
             let entries = conditionValue.map { "[{\"id\":\($0 == "ok" ? 300 : 1),\"time\":\"2026-08-01T00:00:00Z\",\"sv\":\"public-station\",\"type\":\"jamming_detected\",\"new_value\":\"\($0)\",\"severity\":1}]" } ?? "[]"
@@ -36,6 +41,7 @@ private actor StoreNetworkState {
         }
         if request.url!.path.hasSuffix("/gnss/events") {
             if !privateRequest, let cursor = request.value(forHTTPHeaderField: "Last-Event-ID") { publicCursors.append(cursor) }
+            if let liveEvents { return liveEvents }
             if privateRequest && !sentEvent {
                 sentEvent = true
                 return Data("id: 987\nevent: gnss\ndata: {\"id\":987,\"sv\":\"private-station\",\"type\":\"station_offline\",\"new_value\":\"offline\",\"severity\":2}\n\n".utf8)
@@ -80,6 +86,77 @@ struct StoreRaceTests {
     /// what it could or could not write is final.
     private func completed(_ counter: CompletionCounter, atLeast count: Int = 1) async throws {
         #expect(try await eventually { await counter.value >= count })
+    }
+
+    // Empty and populated responses captured from the collector history handler.
+    private func history(_ audience: String, empty: Bool = false) -> String {
+        let body = empty
+            ? #"{"ok":true,"time":"2026-08-01T01:00:00Z","data":{"audience":"public","effective_since":"2026-07-31T01:00:00Z","events":[],"history_limited":false,"schema":"2.0","total":0,"visible_since":"2026-07-30T01:00:00Z"}}"#
+            : #"{"ok":true,"time":"2026-08-01T01:00:00Z","data":{"audience":"public","effective_since":"2026-07-31T01:00:00Z","events":[{"id":17,"time":"2026-08-01T00:59:00Z","sv":"private-station","type":"station_offline","new_value":"offline","severity":2}],"history_limited":false,"schema":"2.0","total":1,"visible_since":"2026-07-30T01:00:00Z"}}"#
+        return body.replacingOccurrences(of: #""public""#, with: "\"\(audience)\"")
+    }
+
+    @Test func historyRestoresMissingEventOnceAndRequiresCurrentAudience() async throws {
+        for key in ["public", "operator:local", "organization:org"] {
+            for empty in [true, false] {
+                let body = Data(history(key, empty: empty).utf8)
+                let page = try JSONDecoder().decode(APIEnvelope<EventsPayload>.self, from: body)
+                #expect(page.data?.audience == key)
+                #expect(page.data?.events?.count == (empty ? 0 : 1))
+            }
+        }
+        let directory = FileManager.default.temporaryDirectory.appending(path: "History.\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory); StoreConnectionProtocol.handler = nil }
+        let network = StoreNetworkState()
+        let store = store(cache: SnapshotCache(directory: directory), network: network)
+        let valid = history("organization:org")
+        await network.setHistory(valid.replacingOccurrences(of: #""audience":"organization:org","#, with: ""))
+        store.start(session: try session(privateAudience: true), stationIDs: ["private-station"])
+        #expect(try await eventually { store.eventStreamMessage != nil && !store.isRefreshing })
+        #expect(!store.events.contains { $0.id == 17 })
+        await network.setHistory(history("operator:local"))
+        await store.refresh()
+        #expect(store.eventStreamMessage != nil)
+        #expect(!store.events.contains { $0.id == 17 })
+        await network.setHistory(valid)
+        await store.refresh()
+        await store.refresh()
+        #expect(store.events.filter { $0.id == 17 }.count == 1)
+        #expect(store.eventStreamMessage == nil)
+        await store.disconnect(clearCachedScope: true)
+    }
+
+    @Test func receiverWarningEdgesRemainHistoryOnly() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "ReceiverEdges.\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory); StoreConnectionProtocol.handler = nil }
+        let network = StoreNetworkState()
+        let store = store(cache: SnapshotCache(directory: directory), network: network)
+        var rows: [String] = []
+        for type in ["receiver_interference", "receiver_authenticity", "receiver_nav_status"] {
+            for value in ["critical", "clear"] {
+                let severity = value == "critical" ? 3 : 1
+                rows.append(#"{"id":\#(rows.count + 1),"sv":"private-station","params":{"station":"private-station"},"type":"\#(type)","new_value":"\#(value)","severity":\#(severity)}"#)
+            }
+        }
+        rows.append(#"{"id":7,"sv":"other","type":"receiver_interference","new_value":"critical","severity":3}"#)
+        rows.append(#"{"id":8,"sv":"G01","type":"eph_aged","severity":2}"#)
+        let live = rows.enumerated().map { "id: \($0.offset + 1)\nevent: gnss\ndata: \($0.element)\n\n" }.joined()
+        await network.setStream(live)
+        store.start(session: try session(privateAudience: true), stationIDs: ["private-station"])
+        #expect(try await eventually { store.events.count == 8 && !store.isRefreshing })
+        let selected = { store.events.filter { $0.stationID == "private-station" } }
+        #expect(selected().count == 6)
+        let page = rows.reversed().joined(separator: ",")
+        await network.setHistory(#"{"ok":true,"data":{"schema":"2.0","audience":"organization:org","events":[\#(page)]}}"#)
+        await store.refresh()
+        #expect(store.events.count == 8)
+        #expect(selected().count == 6)
+        for event in selected() {
+            #expect(event.severityValue == (event.newValue == "clear" ? 1 : 3))
+            #expect(event.isActiveStationCondition == nil)
+        }
+        #expect(store.activeEvents(for: "private-station").isEmpty)
+        await store.disconnect(clearCachedScope: true)
     }
 
     @Test func stationAddRetainsLabelsAndRejectsRetiredAudience() async throws {

@@ -204,6 +204,7 @@ func (s *Server) serveEventsQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeEnvelope(w, now, view.audience, delivery, map[string]any{
 		"schema":          schemaVersion,
+		"audience":        view.audience.Key(),
 		"total":           total,
 		"events":          events,
 		"visible_since":   visibleSince,

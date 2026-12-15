@@ -40,6 +40,9 @@ final class StationStore {
     private var generation: UInt64 = 0
     private var cacheAccess: CacheAccess?
     private var isForeground = false
+    private var refreshingBoard = false
+    private var fullRefreshPending = false
+    private var queuedRefresh: Task<Void, Never>?
 
     private func isCurrent(_ session: ReadSession, generation: UInt64) -> Bool {
         self.generation == generation && activeSession == session && !Task.isCancelled
@@ -141,7 +144,8 @@ final class StationStore {
     private func refreshBoard(session: ReadSession, generation: UInt64) async {
         guard isCurrent(session, generation: generation), !isRefreshing else { return }
         isRefreshing = true
-        defer { if self.generation == generation { isRefreshing = false } }
+        refreshingBoard = true
+        defer { finishBoard(session: session, generation: generation) }
         do {
             try await fetchObservers(session: session, generation: generation)
             guard isCurrent(session, generation: generation) else { return }
@@ -155,10 +159,27 @@ final class StationStore {
         }
     }
 
+    private func finishBoard(session: ReadSession, generation: UInt64) {
+        guard self.generation == generation else { return }
+        refreshingBoard = false
+        guard fullRefreshPending, let access = cacheAccess else {
+            isRefreshing = false
+            return
+        }
+        // Reserve the gate for validation even if the detail view went away
+        // while a foreground or scheduled refresh was waiting.
+        queuedRefresh = Task { [weak self] in
+            guard let self, isCurrent(session, generation: generation) else { return }
+            fullRefreshPending = false
+            isRefreshing = false
+            await refresh(session: session, generation: generation, access: access)
+        }
+    }
+
     @discardableResult
     private func fetchObservers(session: ReadSession, generation: UInt64) async throws -> ObserversSnapshot {
         let envelope = try await feedClient.fetchObservers(session: session)
-        guard isCurrent(session, generation: generation) else { throw CancellationError() }
+        guard isCurrent(session, generation: generation), !fullRefreshPending else { throw CancellationError() }
         guard let payload = envelope.data else { throw FeedError.missingData }
         guard WireSchema.isSupported(payload.schema), payload.audience == session.audience.rawValue
         else { throw FeedError.invalidResponse }
@@ -202,6 +223,10 @@ final class StationStore {
         cacheAccess?.invalidate()
         cacheAccess = nil
         isRefreshing = false
+        refreshingBoard = false
+        fullRefreshPending = false
+        queuedRefresh?.cancel()
+        queuedRefresh = nil
         pollTask?.cancel()
         streamTask?.cancel()
         pollTask = nil
@@ -232,7 +257,11 @@ final class StationStore {
     }
 
     private func refresh(session: ReadSession, generation: UInt64, access: CacheAccess) async {
-        guard isCurrent(session, generation: generation), !isRefreshing else { return }
+        guard isCurrent(session, generation: generation) else { return }
+        if isRefreshing {
+            if refreshingBoard { fullRefreshPending = true }
+            return
+        }
         isRefreshing = true
         defer { if self.generation == generation { isRefreshing = false } }
 

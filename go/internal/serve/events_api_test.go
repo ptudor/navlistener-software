@@ -64,7 +64,7 @@ func TestEventHistoryIsClampedToCurrentPolicyEpoch(t *testing.T) {
 	}
 	// The clamp is reported alongside the rows.
 	data := decodeEnvelope(t, query)
-	if data["history_limited"] != true || data["visible_since"] != transition.Format(time.RFC3339) || data["effective_since"] != transition.Format(time.RFC3339) {
+	if data["audience"] != operator.Key() || data["history_limited"] != true || data["visible_since"] != transition.Format(time.RFC3339) || data["effective_since"] != transition.Format(time.RFC3339) {
 		t.Fatalf("clamped query did not report its boundary: %s", query.Body.String())
 	}
 
@@ -88,7 +88,7 @@ func TestEventHistoryIsClampedToCurrentPolicyEpoch(t *testing.T) {
 	if fe.calls != calls {
 		t.Fatalf("a window entirely before the policy boundary reached the store")
 	}
-	if data["history_limited"] != true || data["total"] != float64(0) || data["visible_since"] != transition.Format(time.RFC3339) {
+	if data["audience"] != operator.Key() || data["history_limited"] != true || data["total"] != float64(0) || data["visible_since"] != transition.Format(time.RFC3339) {
 		t.Fatalf("pre-boundary window not reported as limited and empty: %s", inverted.Body.String())
 	}
 	if events, ok := data["events"].([]any); !ok || len(events) != 0 {
@@ -534,5 +534,37 @@ func TestEventsEndpointsRejectWhenQuerySlotsBusy(t *testing.T) {
 				t.Fatal("served request did not return its slot")
 			}
 		})
+	}
+}
+
+func TestEventHistoryAudience(t *testing.T) {
+	now := time.Date(2026, 8, 1, 1, 0, 0, 0, time.UTC)
+	for _, key := range []string{"public", "operator:local", "organization:org"} {
+		selected, err := identity.ParseAudience(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fe := &fakeEvents{}
+		s := newTestServerForAudience(selected, fe)
+		s.SetPolicyEpochs(audience.NewPolicyEpochs(now.Add(-48 * time.Hour)))
+		s.now = func() time.Time { return now }
+		s.readAuth = fixedReadAuthorizer{"test": {ID: "reader", Revision: "v1", AudienceGrants: []identity.Audience{selected}}}
+		for n := 0; n < 2; n++ {
+			if n > 0 {
+				fe.events = []store.StoredEvent{{ID: 17, SV: "private-station", Type: "station_offline", Time: now.Add(-time.Minute), NewValue: "offline", Severity: 2}}
+				fe.total = n
+			}
+			req := httptest.NewRequest(http.MethodGet, "/gnss/api/events", nil)
+			req.Header.Set("X-GNSS-Audience", key)
+			if key != "public" {
+				req.Header.Set("Authorization", "Bearer test")
+			}
+			rr := httptest.NewRecorder()
+			s.http.Handler.ServeHTTP(rr, req)
+			data := decodeEnvelope(t, rr)
+			if data["audience"] != key || data["total"] != float64(n) || len(data["events"].([]any)) != n {
+				t.Fatalf("history for %s: %s", key, rr.Body.String())
+			}
+		}
 	}
 }
