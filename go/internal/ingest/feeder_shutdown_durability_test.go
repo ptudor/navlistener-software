@@ -104,11 +104,19 @@ func TestNavfeederShutdownDurabilityIsHonest(t *testing.T) {
 			t.Skip("directory permissions do not apply to root, so EACCES cannot be provoked")
 		}
 		ro := filepath.Join(t.TempDir(), "ro")
-		if err := os.Mkdir(ro, 0o500); err != nil {
+		if err := os.Mkdir(ro, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
 		spool := filepath.Join(ro, "spool")
+		// Leave a writable ownership lock so startup succeeds and the
+		// first spill encounters the intended directory permission error.
+		if err := os.WriteFile(spool+".lock", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(ro, 0o500); err != nil {
+			t.Fatal(err)
+		}
 		stderr, code, _, after := runShutdownFlushWith(t, "", syscall.SIGTERM, spool)
 		if code == 0 {
 			t.Fatalf("feeder exited 0 although no spool file could be opened:\n%s", stderr)

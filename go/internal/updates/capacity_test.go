@@ -225,6 +225,17 @@ func TestFullAuditCapacity(t *testing.T) {
 	m.BeginSession(ctx, "second")
 	next := *status
 	next.State = "confirmed"
+	// This fleet has its own synthetic observer. Retire the series its
+	// report creates so subsequent tests see only their own enrollment.
+	t.Cleanup(func() {
+		hardwareTrust.DeleteLabelValues(other.Observer, string(identity.HardwareTrustNone))
+		securityDrift.DeleteLabelValues(other.Observer)
+		trustProfile.DeleteLabelValues(other.Observer, next.Profile)
+		lastReport.DeleteLabelValues(other.Observer)
+		stagedAt.DeleteLabelValues(other.Observer)
+		waitingAt.DeleteLabelValues(other.Observer)
+		adoption.DeleteLabelValues(other.Observer, fmt.Sprint(next.Running))
+	})
 	if err := m.Report(ctx, testOwner(m, ctx), "second", 1, next); err != nil {
 		t.Fatal(err)
 	}
