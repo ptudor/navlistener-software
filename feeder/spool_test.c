@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <assert.h>
+#include <sys/wait.h>
 #include <pthread.h>
 #include <zstd.h>
 static FILE *fault_file;
@@ -335,6 +336,59 @@ static void authority_matrix(void) {
     assert(!numeric_host("192.0.2.10.example"));
 }
 
+static void exclusive_owner(const char *path) {
+    char alias[PATH_MAX], other[PATH_MAX], archive[PATH_MAX];
+    snprintf(alias, sizeof alias, "%s.alias", path);
+    snprintf(other, sizeof other, "%s.other", path);
+    snprintf(archive, sizeof archive, "%s.replay.old", path);
+    int owner = spool_owner(path);
+    assert(owner >= 0);
+    assert(!spool_init(&g_spool, 1, path, 4096));
+    unsigned char record[RECORD_HDR] = {0};
+    for (int i=0; i<4; i++) assert(spool_append(&g_spool,record,sizeof record));
+    assert(g_spool.disk_w && g_spool.disk_max_seq == 3);
+    unsigned char before[1024], after[1024];
+    size_t n = bytes(path, before);
+    assert(!symlink(path, alias));
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(owner);
+        assert(spool_owner(path) < 0 && spool_owner(alias) < 0);
+        assert(spool_owner(other) >= 0);
+        _Exit(0);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    assert(bytes(path, after) == n && !memcmp(before, after, n));
+    assert(!unlink(alias) && !link(path, alias));
+    assert(spool_owner(alias) < 0 && !unlink(alias));
+    assert(!fclose(g_spool.disk_w));
+    free(g_spool.ring[g_spool.head].data);
+    spool_free_stack(&g_spool);
+    close(owner);
+    // Startup before link, between link/unlink, and after unlink.
+    for (int step = 0; step < 3; step++) {
+        fixture(path, 0);
+        n = bytes(path, before);
+        if (step) assert(!link(path, archive));
+        if (step == 2) assert(!unlink(path));
+        owner = spool_owner(path);
+        assert(owner >= 0);
+        struct spool current;
+        assert(!spool_init(&current, 1, path, 4096));
+        spool_recover_all(&current);
+        assert(g_replays && !g_replays->next && g_replays->seq == 3);
+        assert(!strcmp(g_replays->session, "old") && !strcmp(current.session, "fresh"));
+        assert(bytes(archive, after) == n && !memcmp(before, after, n));
+        assert(spool_owner(path) < 0);
+        free_replays();
+        spool_free_stack(&current);
+        assert(!unlink(archive));
+        close(owner);
+    }
+}
+
 static void ack_ceiling(void) {
     assert(spool_init(&g_spool, 128, NULL, 0) == 0);
     unsigned char data[RECORD_HDR] = {0};
@@ -370,6 +424,7 @@ int main(int argc, char **argv) {
     char path[PATH_MAX]; snprintf(path, sizeof path, "%s/spool", argv[1]);
     strcpy(g_session, "fresh"); fault_path = path;
     authority_matrix();
+    exclusive_owner(path);
     ack_ceiling();
     fixture(path, 0);
     fail_open = 1; check_preserved(path, -1); fail_open = 0;

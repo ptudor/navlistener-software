@@ -78,6 +78,7 @@
 #include <sys/types.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <dirent.h>
 #include <netdb.h>
 #include <arpa/inet.h>
@@ -517,6 +518,50 @@ static int sync_parent_dir(const char *path) {
 	return rc;
 }
 
+/* Keep the descriptor open for the life of the process. Never unlink the
+ * lock, including when rotating the live file. Directory aliases resolve
+ * to the same lock. Reject leaf aliases before recovery can truncate them.
+ * The sole valid second link is an interrupted archive of this session. */
+static int spool_owner(const char *path) {
+	char name[PATH_MAX];
+	if (snprintf(name, sizeof name, "%s.lock", path) >= (int)sizeof name) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+	int fd = open(name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0) return -1;
+	struct stat st, other;
+	if (flock(fd, LOCK_EX | LOCK_NB) || fstat(fd, &st)) goto fail;
+	if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size != 0) goto alias;
+	if (lstat(path, &st)) {
+		if (errno == ENOENT) return fd;
+		goto fail;
+	}
+	if (!S_ISREG(st.st_mode)) goto alias;
+	if (st.st_nlink == 1) return fd;
+	if (st.st_nlink == 2) {
+		unsigned char hdr[SPOOL_HDR_LEN];
+		int live = open(path, O_RDONLY | O_NOFOLLOW);
+		if (live < 0) goto fail;
+		ssize_t n = read(live, hdr, sizeof hdr);
+		close(live);
+		if (n == sizeof hdr && !memcmp(hdr, SPOOL_MAGIC, 8) &&
+		    session_charset_ok((char *)hdr + 9, hdr[8]) &&
+		    snprintf(name, sizeof name, "%s.replay.%.*s", path, hdr[8], (char *)hdr + 9) < (int)sizeof name &&
+		    !lstat(name, &other) && other.st_dev == st.st_dev && other.st_ino == st.st_ino)
+			return fd;
+	}
+alias:
+	errno = EINVAL;
+fail:
+	{
+		int e = errno;
+		close(fd);
+		errno = e;
+		return -1;
+	}
+}
+
 /* archive_spool moves the prior run's file to its replay name. Preferred: link + directory
  * fsync before unlink, which keeps the old name recoverable until its replay name is
  * durable (a crash between the two names only causes dedup-safe replay). Filesystems
@@ -537,9 +582,9 @@ static int archive_spool(struct spool *s, const char *dir) {
 			/* A crash between link and unlink leaves both names on one inode: resume. */
 			if (stat(s->path, &a) || stat(archived, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino) return -1;
 		} else if (e == EPERM || e == EOPNOTSUPP || e == ENOTSUP || e == EXDEV || e == EMLINK) {
-			/* rename() would silently replace an existing archive, so refuse one explicitly
-			 * (link() reports that as EEXIST only where links are supported). */
-			if (stat(archived, &b) == 0 || errno != ENOENT) return -1;
+			/* The stable sibling lock excludes competing archivers through
+			 * the existence check and rename, including on linkless volumes. */
+			if (lstat(archived, &b) == 0 || errno != ENOENT) return -1;
 			if (rename(s->path, archived) != 0) return -1;
 			renamed = 1;
 		} else {
@@ -2737,6 +2782,10 @@ int main(int argc, char **argv) {
 		log_msg("failed to initialize the spool (out of memory or locks); retrying in %ds", spool_backoff);
 		sleep(spool_backoff);
 		if ((spool_backoff *= 2) > 30) spool_backoff = 30;
+	}
+	if (o.spool_file && spool_owner(o.spool_file) < 0) {
+		log_msg("cannot exclusively lock spool %s: %s", o.spool_file, strerror(errno));
+		return 2;
 	}
 	spool_recover_all(&g_spool);
 	log_msg("session %s", g_session);
