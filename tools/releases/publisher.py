@@ -83,7 +83,7 @@ class OriginFetcher(FetcherInterface):
             error.close()
             raise DownloadHTTPError("origin request failed", error.code) from error
 
-def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
+def verify_public(origins, bootstrap, paths, firmware=None, *, read=None, channels=None):
     """Prove each path through every origin with a clean TUF client.
 
     A release manifest also proves its image, provenance, licenses, and notes.
@@ -105,7 +105,21 @@ def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
                     updater.download_target(info, str(Path(temporary) / "verified-target"))
                     verified[path] = (Path(temporary) / "verified-target").read_bytes()
                 return verified[path]
-            for path in paths:
+            required = set(paths)
+            for channel, expected in (channels or {}).items():
+                path = f"channels/{channel}.json"
+                choice = json.loads(download(path))
+                if encoded(choice) != encoded(expected):
+                    raise ValueError(f"{channel} differs from its prepared decision")
+                sequence = choice["release_sequence"]
+                manifest = choice["release_manifest"]
+                if manifest != (f"releases/{sequence}.json" if sequence else ""):
+                    raise ValueError(f"{channel} selected an inconsistent release")
+                if manifest:
+                    if json.loads(download(manifest))["release_sequence"] != sequence:
+                        raise ValueError(f"{channel} manifest sequence differs")
+                    required.add(manifest)
+            for path in sorted(required):
                 data = download(path)
                 if path.startswith("releases/"):
                     manifest = json.loads(data)
@@ -123,7 +137,16 @@ def verify_public(origins, bootstrap, paths, firmware=None, *, read=None):
                             raise ValueError("public image uses an unconfigured firmware signing key")
                         verify_image(image, key)
 
-def publish(command, track, files, previous_timestamp, bootstrap, targets, checkpoint=lambda: None, *, read=None, proven=frozenset()):
+def verify_candidate(files, bootstrap, targets, channels):
+    """Use the same clean updater against only the prepared local objects."""
+    def local(base, path):
+        if path not in files:
+            raise urllib.error.HTTPError(base + path, 404, "absent", {}, None)
+        return files[path]
+    verify_public(("https://candidate.invalid/",), bootstrap, targets, read=local, channels=channels)
+
+
+def publish(command, track, files, previous_timestamp, bootstrap, targets, checkpoint=lambda: None, *, read=None, proven=frozenset(), channels=None):
     """Publish a repository, committing with the timestamp, then prove the targets.
 
     An object in proven was uploaded and read back through both hostnames by
@@ -142,9 +165,15 @@ def publish(command, track, files, previous_timestamp, bootstrap, targets, check
         upload(command, track, path, data)
         for origin in origins:
             read(origin, path, data)
+    if channels is not None:
+        # Resolve even previously proven objects at both origins while serving
+        # only the new timestamp from memory. The live pointer is unchanged.
+        def preview(base, path):
+            return files[path] if path == "metadata/timestamp.json" else read(base, path)
+        verify_public(origins, bootstrap, targets, read=preview, channels=channels)
     # Repeatable after a lost receipt: the adapter accepts byte-identical data.
     upload(command, track, "metadata/timestamp.json", files["metadata/timestamp.json"], previous_timestamp)
     checkpoint()
     for origin in origins:
         read(origin, "metadata/timestamp.json", files["metadata/timestamp.json"])
-    verify_public(origins, bootstrap, targets, read=read)
+    verify_public(origins, bootstrap, targets, read=read, channels=channels)

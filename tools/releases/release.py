@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 
 import securesystemslib.exceptions
@@ -22,7 +23,7 @@ from tuf.api.serialization.json import JSONSerializer
 from repository import (Repository, Signers, THRESHOLDS, CHANNELS, OFFLINE_ROLES, RENEWABLE, WARNING_DAYS,
                         atomic, immutable, encoded, digest, init_test_keys, object_path)
 from firmware_signing import board_family, sign_image, verify_image, key_id, keys as firmware_keys
-from publisher import ORIGINS, OriginReader, publish, verify_public
+from publisher import ORIGINS, OriginReader, publish, verify_candidate, verify_public
 
 SOURCE = Path(__file__).resolve().parents[2]
 # The offline ceremonies: the only transactions that may start from a repository
@@ -206,29 +207,60 @@ def require_current(repository, successor):
     lifetime left. Checked before anything leaves this machine.
     """
     expiry = repository.expiry()
-    expired = [role for role in ("timestamp", "snapshot", *CHANNELS) if expiry[role] <= repository.now]
+    expired = [role for role in ("timestamp", "snapshot", *CHANNELS, *OFFLINE_ROLES) if expiry[role] <= repository.now]
     if expired:
         raise ValueError(f"the prepared {', '.join(expired)} metadata expired on "
                          f"{min(expiry[role] for role in expired):%Y-%m-%d}; devices would refuse it. {successor}")
 
+def signer_epoch(keys, threshold):
+    return digest(encoded({"keys": sorted(key.keyid for key in keys), "threshold": threshold}))
+
+
+def journal_authorities(state, bootstrap, profile):
+    """Derive historical timestamp authorities only from the pinned root chain."""
+    metadata = state / "repository/metadata"
+    first = Metadata.from_bytes(bootstrap).signed.version
+    latest = max((int(p.name.split(".")[0]) for p in metadata.glob("*.root.json")), default=first)
+    authorities = {}
+    for root in Repository.authenticated_roots(metadata, bootstrap, profile, latest):
+        role = root.signed.roles["timestamp"]
+        keys = [root.signed.keys[keyid] for keyid in role.keyids]
+        authorities[signer_epoch(keys, role.threshold)] = (keys, role.threshold)
+    return authorities
+
+
 def save_transaction(directory, transaction, signers):
     role = "releases" if directory.name.isdecimal() else "timestamp"
-    envelope = Metadata(Targets(unrecognized_fields={"transaction": transaction}))
-    # Use the appropriate signature adapters, retaining a signed compact record
-    # of the immutable inventory digest rather than copying artifact bytes.
+    fields = {"transaction": transaction, "journal_name": directory.name,
+              "journal_epoch": signer_epoch(signers.keys[role], THRESHOLDS[role])}
+    envelope = Metadata(Targets(unrecognized_fields=fields))
     atomic(directory / "transaction.json", signers.sign(role, envelope), private=True)
 
-def load_transaction(directory, signers):
+
+def load_transaction(directory, signers, history=None):
     role = "releases" if directory.name.isdecimal() else "timestamp"
     envelope = Metadata.from_file(str(directory / "transaction.json"))
-    valid = set()
-    for key in signers.keys[role]:
-        signature = envelope.signatures.get(key.keyid)
-        if signature:
-            key.verify_signature(signature, envelope.signed_bytes); valid.add(key.keyid)
-    if len(valid) < THRESHOLDS[role]:
-        raise ValueError("transaction signature threshold failed")
-    return envelope.signed.unrecognized_fields["transaction"]
+    fields = envelope.signed.unrecognized_fields
+    keys, threshold = signers.keys[role], THRESHOLDS[role]
+    authorities = {signer_epoch(keys, threshold): (keys, threshold)}
+    if role == "timestamp" and history is not None:
+        authorities.update(history)
+    if "journal_epoch" in fields:
+        if fields.get("journal_name") != directory.name or fields["journal_epoch"] not in authorities:
+            raise ValueError("transaction signer epoch or name differs")
+        authorities = {fields["journal_epoch"]: authorities[fields["journal_epoch"]]}
+    # Legacy records lack the epoch field. Never pool signatures across epochs.
+    for keys, threshold in authorities.values():
+        valid = set()
+        for key in keys:
+            signature = envelope.signatures.get(key.keyid)
+            if signature:
+                key.verify_signature(signature, envelope.signed_bytes)
+                valid.add(key.keyid)
+        if len(valid) >= threshold:
+            return fields["transaction"]
+    raise ValueError("transaction signature threshold failed")
+
 
 def inventory(directory):
     return {str(p.relative_to(directory)): digest(p.read_bytes()) for p in sorted(directory.rglob("*")) if p.is_file()}
@@ -438,6 +470,62 @@ def release_build(directory, tx, config, signers):
         tx["image_sha256"] = digest(image); tx["firmware_key_id"] = key; tx["phase"] = "signed"
         save_transaction(directory, tx, signers)
 
+def renew_expired(repository):
+    """Refresh every lapsed role before committing a coordinated renewal."""
+    if "root" in repository.expired_offline():
+        repository.rotate_root()
+    repository.renew(repository.expired_offline())
+    for channel in CHANNELS:
+        if repository.metadata[channel].signed.is_expired(repository.now):
+            repository.metadata_for(channel, copy.deepcopy(repository.metadata[channel].signed))
+
+
+def publication_directory(directory, tx):
+    return directory / tx["recovery"] if "recovery" in tx else directory
+
+
+def recover_expired(directory, tx, config, signers, bootstrap):
+    """Move a frozen decision forward without replacing any signed version."""
+    if tx["phase"] not in ("prepared", "source-pushed", "published"):
+        raise ValueError("only a pending publication can recover an expired candidate")
+    previous = publication_directory(directory, tx)
+    candidate = previous / "candidate"
+    if digest((previous / "inventory.json").read_bytes()) != tx["inventory_sha256"] or (
+            inventory(candidate) != json.loads((previous / "inventory.json").read_bytes())):
+        raise ValueError("expired candidate differs from its signed inventory")
+    active = Signers(Path(tx["new_signers"]), profile=config["track"]) if tx.get("new_signers") else signers
+    held = Repository(candidate, active)
+    held.load(bootstrap, renewing=True)
+    if all(expiry > held.now for expiry in held.expiry().values()):
+        raise ValueError("candidate is current, use ordinary resume")
+    committed = digest((candidate / "metadata/timestamp.json").read_bytes())
+    live = public_timestamp(config["origins"], config["read_origin"])
+    if live != committed and (tx["phase"] == "published" or live != tx.get("previous_timestamp")):
+        raise ValueError("origins do not match the expired transaction or its predecessor")
+    # Checkpoint the successor only after its complete inventory and proof
+    # exist. A crash earlier leaves the original transaction resumable.
+    work = Path(tempfile.mkdtemp(prefix="recovery-", dir=directory))
+    target = work / "candidate"
+    stage_objects(candidate, target)
+    held.directory = target
+    renew_expired(held)
+    held.online()
+    held.publish_local()
+    checked = validate_repository(held, bootstrap)
+    files = {name: (target / name).read_bytes() for name in inventory(target)}
+    verify_candidate(files, bootstrap, proof_targets(checked, frozenset()),
+                     {c: checked.channel_value(c) for c in CHANNELS})
+    index = encoded(inventory(target))
+    immutable(work / "inventory.json", index)
+    immutable(work / "predecessor.json", (directory / "transaction.json").read_bytes())
+    successor = dict(tx, recovery=work.name, inventory_sha256=digest(index),
+                     previous_timestamp=live, recovered_timestamp=committed, restore_objects=True)
+    if tx["phase"] == "published":
+        successor["phase"] = "source-pushed" if "revision" in tx else "prepared"
+    save_transaction(directory, successor, signers)
+    return successor
+
+
 def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
     if prepare_only and ("sequence" not in tx or tx["phase"] not in ("reserved", "built", "signed", "prepared")):
         raise ValueError("local preparation requires an unpublished firmware release")
@@ -445,7 +533,8 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
         prepare_metadata(directory,tx,config,signers,bootstrap)
     if tx["phase"] in ("reserved", "built"):
         release_build(directory, tx, config, signers)
-    candidate = directory / "candidate"
+    publication = publication_directory(directory, tx)
+    candidate = publication / "candidate"
     if tx["phase"] == "signed":
         if digest((directory / "signed-image.bin").read_bytes()) != tx["image_sha256"]:
             raise ValueError("signed image changed")
@@ -485,7 +574,7 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             raise ValueError("interrupted candidate differs from its signed release transaction")
         freeze_candidate(directory, tx, signers)
     if tx["phase"] in ("prepared", "source-pushed", "published"):
-        index_bytes = (directory / "inventory.json").read_bytes()
+        index_bytes = (publication / "inventory.json").read_bytes()
         if digest(index_bytes) != tx["inventory_sha256"]:
             raise ValueError("transaction inventory signature differs")
         index = json.loads(index_bytes); verify_inventory(candidate, index)
@@ -493,12 +582,18 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
         if prepare_only:
             print(f"Signed release {tx['sequence']} prepared at {candidate}")
             return
-        if tx["phase"] == "prepared" and "revision" in tx:
-            # Nothing has left this machine yet, so a candidate that can no longer be
-            # published is refused while it can still be superseded.
-            held = Repository(candidate, signers); held.load(bootstrap)
-            report_lifetimes(held)
-            require_current(held, f"Prepare its successor: release --prepare-only --supersede-prepared {tx['sequence']}")
+        repository = Repository(candidate, signers)
+        repository.load(bootstrap, renewing=True)
+        source_pending = tx["phase"] == "prepared" and "revision" in tx
+        remedy = (f"Prepare its successor: release --prepare-only --supersede-prepared {tx['sequence']}"
+                  if source_pending and not tx.get('source_tag')
+                  else f"Use resume --release {directory.name} --recover-expired")
+        require_current(repository, remedy)
+        files = {name: (candidate / name).read_bytes() for name in index}
+        channels = {channel: repository.channel_value(channel) for channel in CHANNELS}
+        verify_candidate(files, bootstrap, proof_targets(repository, frozenset()), channels)
+        if source_pending:
+            report_lifetimes(repository)
             if "prepared_from_timestamp" in tx:
                 previous = public_timestamp(config["origins"], config["read_origin"])
                 if previous is not None and previous != tx["prepared_from_timestamp"]:
@@ -515,18 +610,23 @@ def finish(directory, tx, config, signers, bootstrap, *, prepare_only=False):
             for remote, refs in pushes:
                 subprocess.run(["git", "push", "--atomic", remote, *refs], cwd=SOURCE, check=True)
             tx["phase"] = "source-pushed"; save_transaction(directory, tx, signers)
-        files = {name: (candidate / name).read_bytes() for name in index}
-        repository = Repository(candidate, signers); repository.load(bootstrap, renewing=tx.get("action") in RENEWALS)
         cache = Path(config["state_dir"]) / "repository"
         # Only the objects this publication adds are sent. A transaction that is
         # past its commit point is here again because verification did not
         # finish, so it sends every object: that restores one the origin lost.
-        proven = frozenset() if tx["phase"] == "published" else proven_objects(cache, files, tx["previous_timestamp"])
+        proven = frozenset() if tx["phase"] == "published" or tx.get("restore_objects") else proven_objects(cache, files, tx["previous_timestamp"])
         targets = proof_targets(repository, proven)
         def committed():
             tx["phase"] = "published"; save_transaction(directory, tx, signers)
-        publish(config["publish_command"], config["track"], files, tx["previous_timestamp"], bootstrap, targets, committed,
-                read=config["read_origin"], proven=proven)
+        try:
+            publish(config["publish_command"], config["track"], files, tx["previous_timestamp"], bootstrap, targets, committed,
+                    read=config["read_origin"], proven=proven, channels=channels)
+        except Exception:
+            # Preview may discover a missing previously proven object.
+            if proven and tx["phase"] != "published":
+                tx["restore_objects"] = True
+                save_transaction(directory, tx, signers)
+            raise
         # Bring the local cache to the verified public commit without changing
         # or deleting historical immutable objects.
         for name in index:
@@ -592,13 +692,15 @@ def prepare_metadata(directory,tx,config,signers,bootstrap):
             else:
                 if tx["release"] in old["withdrawn"]:raise ValueError("withdrawn release cannot be promoted; publish a new release")
                 repository.set_channel(tx["channel"],tx["release"],path,percentage=tx["percent"])
+        if renewing:
+            renew_expired(repository)
         repository.online()
         immutable(bundle_path,encoded({path:base64.b64encode(data).decode() for path,data in repository.files.items()}))
     repository=Repository(candidate,signers)
     repository.files={path:base64.b64decode(value,validate=True) for path,value in json.loads(bundle_path.read_bytes()).items()}
     repository.publish_local()
-    # A rotation may leave targets/releases expired until renew-offline follows it; a renewal must leave nothing expired.
-    validate_repository(repository,bootstrap,renewing=tx["action"]=="rotate-root");freeze_candidate(directory,tx,signers)
+    validate_repository(repository, bootstrap)
+    freeze_candidate(directory, tx, signers)
 
 def license_inventory(source):
     paths = [source/line for line in git("ls-files",cwd=source).splitlines() if Path(line).name.startswith(("LICENSE","COPYING"))]
@@ -619,6 +721,7 @@ def main():
     sub.add_parser("dry-run")
     p = sub.add_parser("resume"); p.add_argument("--release", required=True)
     p.add_argument("--prepare-only", action="store_true", help="finish preparing an unpublished firmware release locally")
+    p.add_argument("--recover-expired", action="store_true", help="renew a frozen expired candidate with higher role versions")
     for name in ("promote", "withdraw", "check"):
         p = sub.add_parser(name); p.add_argument("--release", required=True, type=int)
         if name != "check": p.add_argument("--channel", choices=CHANNELS, required=True)
@@ -672,7 +775,8 @@ def main():
     state = Path(config["state_dir"]); state.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (state / "release.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        transactions = {path.parent.name: load_transaction(path.parent, signers)
+        history = journal_authorities(state, bootstrap, signers.profile)
+        transactions = {path.parent.name: load_transaction(path.parent, signers, history)
                         for path in (state / "transactions").glob("*/transaction.json")}
         superseded = {str(tx["supersedes"]) for tx in transactions.values() if "supersedes" in tx}
         predecessor = getattr(args, "supersede_prepared", None)
@@ -682,7 +786,11 @@ def main():
             if args.release in superseded and (not prepare_only or not (state / "transactions" / args.release / "candidate").is_dir()):
                 raise ValueError("this local candidate was superseded; resume its successor to publish")
             if not args.release or any(c not in "0123456789metadata-" for c in args.release): raise ValueError("invalid transaction name")
-            directory = state / "transactions" / args.release; tx = load_transaction(directory, signers)
+            directory = state / "transactions" / args.release; tx = load_transaction(directory, signers, history)
+            if args.recover_expired:
+                if prepare_only:
+                    raise ValueError("expiry recovery requires publication configuration")
+                tx = recover_expired(directory, tx, config, signers, bootstrap)
             if tx["phase"] == "reserving":
                 if git("rev-parse","HEAD")==tx["parent"]:
                     changed=git("diff","--name-only","HEAD").splitlines()

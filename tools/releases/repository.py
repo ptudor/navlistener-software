@@ -351,6 +351,25 @@ class Repository:
         self.online()
         return value
 
+    @staticmethod
+    def authenticated_roots(metadata, bootstrap, profile, latest):
+        """Authenticate each consecutive handover, including both signing thresholds."""
+        root = Metadata.from_bytes(bootstrap)
+        if root.signed.unrecognized_fields.get("x_navlisten_profile") != profile:
+            raise ValueError("stored repository has the wrong trust profile")
+        root.verify_delegate("root", root)
+        if latest < root.signed.version:
+            raise ValueError("stored root precedes the trusted bootstrap")
+        yield root
+        for version in range(root.signed.version + 1, latest + 1):
+            newer = Metadata.from_file(str(metadata / f"{version}.root.json"))
+            if newer.signed.version != version or newer.signed.unrecognized_fields.get("x_navlisten_profile") != profile:
+                raise ValueError("root rotation version or trust profile differs")
+            root.verify_delegate("root", newer)
+            newer.verify_delegate("root", newer)
+            root = newer
+            yield root
+
     def load(self, bootstrap=None, *, renewing=False):
         """Authenticate the stored repository from the trusted bootstrap root.
 
@@ -370,19 +389,8 @@ class Repository:
         # expired when an operator renews them; expiry is enforced by clients.
         if bootstrap is None:
             raise ValueError("loading a repository requires an explicitly trusted public bootstrap root")
-        root = Metadata.from_bytes(bootstrap)
-        if root.signed.unrecognized_fields.get("x_navlisten_profile") != self.signers.profile:
-            raise ValueError("stored repository has the wrong trust profile")
-        root.verify_delegate("root", root)
-        if roots[-1] < root.signed.version:
-            raise ValueError("stored root precedes the trusted bootstrap")
-        for version in range(root.signed.version + 1, self.metadata["root"].signed.version + 1):
-            newer = Metadata.from_file(str(self.directory / f"metadata/{version}.root.json"))
-            if newer.signed.version != version or newer.signed.unrecognized_fields.get("x_navlisten_profile") != self.signers.profile:
-                raise ValueError("root rotation version or trust profile differs")
-            root.verify_delegate("root", newer)
-            newer.verify_delegate("root", newer)
-            root = newer
+        for root in self.authenticated_roots(self.directory / "metadata", bootstrap, self.signers.profile, roots[-1]):
+            pass
         if root.signed.is_expired(self.now) and not renewing:
             raise ValueError("offline root expired; an offline renewal is required")
         self.metadata["root"] = root

@@ -388,6 +388,44 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(len(stored), 10)
         self.assertEqual(sorted(targets), sorted((base, path) for base in origins for path in stored))
 
+    def test_channel_proof_precedes_timestamp(self):
+        root = Path(tempfile.mkdtemp(dir=self.base))
+        repo = self.repository_with(root / "candidate", self.signers, 31)
+        bootstrap = repo.files["metadata/1.root.json"]
+        repo.set_channel("stable", 0, "", withdrawn=[31])
+        repo.set_channel("canary", 31, "releases/31.json", percentage=0)
+        repo.online()
+        for action in ("hold", "renew", "promote"):
+            if action == "renew":
+                for channel in repository_module.CHANNELS:
+                    repo.metadata_for(channel, copy.deepcopy(repo.metadata[channel].signed))
+            if action == "promote":
+                repo.set_channel("canary", 31, "releases/31.json", percentage=50)
+            repo.online()
+            decisions = {c: repo.channel_value(c) for c in repository_module.CHANNELS}
+            publisher.verify_candidate(repo.files, bootstrap, [], decisions)
+            wrong = copy.deepcopy(decisions)
+            wrong["stable"]["withdrawn"] = []
+            with self.assertRaisesRegex(ValueError, "prepared decision"):
+                publisher.verify_candidate(repo.files, bootstrap, [], wrong)
+        name = next(k for k in repo.files if k.endswith(".stable.json") and k.startswith("targets/channels/")
+                    and json.loads(repo.files[k]) == decisions["stable"])
+        partial = dict(repo.files)
+        del partial[name]
+        publisher.verify_candidate(partial, bootstrap, ["releases/31.json"], {})
+        with self.assertRaises(tuf.api.exceptions.DownloadError):
+            publisher.verify_candidate(partial, bootstrap, [], decisions)
+        origins = publisher.ORIGINS["field"]
+        for missing in (name, next(k for k in repo.files if k.endswith(".navfeeder-esp.bin"))):
+            def read(base, path, expected=None):
+                if path not in repo.files or (base == origins[1] and path == missing):
+                    raise urllib.error.HTTPError(base + path, 404, "absent", {}, None)
+                return repo.files[path]
+            with patch.object(publisher, "upload") as upload, self.assertRaises(tuf.api.exceptions.DownloadError):
+                publisher.publish([], "field", repo.files, "old", bootstrap, [], read=read,
+                                  proven=set(repo.files), channels=decisions)
+            upload.assert_not_called()
+
     def test_proof_follows_the_roles_a_publication_signs(self):
         state = Path(tempfile.mkdtemp(dir=self.base)); cache = state / "repository"; timestamp = "metadata/timestamp.json"
         repository = self.repository_with(cache, self.signers, 31, 32, 33)
@@ -520,6 +558,47 @@ class AdapterTests(unittest.TestCase):
         repo.publish_local()
         return state, repo.files["metadata/1.root.json"], digest(repo.files["metadata/timestamp.json"])
 
+    def test_journal_survives_timestamp_handover(self):
+        state, bootstrap, previous = self.aged_state(0)
+        other = init_test_keys(state / "other")
+        config = copy.deepcopy(self.signers.config)
+        config["roles"]["timestamp"] = json.loads(other.read_bytes())["roles"]["timestamp"]
+        other.write_bytes(encoded(config))
+        successor = Signers(other, profile="test")
+        options = {"state_dir": str(state), "track": "test", "publish_command": [], "read_origin": None}
+        def reload(directory, signers):
+            history = release.journal_authorities(state, bootstrap, signers.profile)
+            return release.load_transaction(directory, signers, history)
+        def commit(*args, **kwargs):
+            args[6]()
+        for version, action, signer in [(3, "refresh-online", self.signers), (4, "rotate-root", self.signers),
+                                         (5, "refresh-online", successor)]:
+            directory = state / "transactions" / f"metadata-{version}"
+            directory.mkdir(parents=True)
+            tx = {"phase": "preparing", "action": action, "previous_timestamp": previous,
+                  "new_signers": str(other) if version == 4 else None}
+            release.save_transaction(directory, tx, signer)
+            release.prepare_metadata(directory, reload(directory, signer), options, signer, bootstrap)
+            if version == 4:
+                def interrupt(*args, **kwargs):
+                    commit(*args)
+                    raise RuntimeError("receipt lost")
+                with patch.object(release, "publish", side_effect=interrupt), self.assertRaises(RuntimeError):
+                    release.finish(directory, reload(directory, signer), options, signer, bootstrap)
+                self.assertEqual(reload(directory, successor)["phase"], "published")
+            with patch.object(release, "publish", side_effect=commit), contextlib.redirect_stdout(io.StringIO()):
+                release.finish(directory, reload(directory, signer), options, signer, bootstrap)
+            previous = digest((state / "repository/metadata/timestamp.json").read_bytes())
+            if version >= 4:
+                with patch.object(release, "configuration", return_value=(options, successor, bootstrap)), \
+                     patch.object(sys, "argv", ["release.py", "dry-run"]), patch.object(release, "clean"), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    release.main()
+        old = state / "transactions/metadata-3/transaction.json"
+        old.write_bytes(old.read_bytes().replace(b"complete", b"prepared"))
+        with self.assertRaises(release.securesystemslib.exceptions.Error):
+            reload(old.parent, successor)
+
     def test_offline_renewal_transactions_start_from_an_expired_repository(self):
         # The transactions use the real clock; this repository's targets and
         # releases expired 35 days ago while root has two years to run.
@@ -534,18 +613,77 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(release.load_transaction(directory, self.signers)["phase"], "prepared")
         checked = Repository(directory / "candidate", self.signers); checked.load(bootstrap)
         self.assertEqual((checked.versions["targets"], checked.versions["releases"], checked.versions["root"]), (2, 3, 1))
-        # Root expired as well: only a rotation starts, and it leaves the other
-        # offline roles for renew-offline to follow, so its candidate check is relaxed.
+        # An expired root and expired roles renew together before the commit.
         state, bootstrap, previous = self.aged_state(800)
         directory = state / "transactions/metadata-3"; directory.mkdir(parents=True)
-        tx = {**tx, "action": "rotate-root", "roles": []}
+        tx = {**tx, "phase": "preparing", "previous_timestamp": previous, "action": "rotate-root", "roles": []}
         release.save_transaction(directory, tx, self.signers)
         release.prepare_metadata(directory, tx, {"state_dir": str(state), "track": "test"}, self.signers, bootstrap)
         self.assertEqual(release.load_transaction(directory, self.signers)["phase"], "prepared")
-        with self.assertRaisesRegex(ValueError, "offline targets expired"):
-            Repository(directory / "candidate", self.signers).load(bootstrap)
-        checked = Repository(directory / "candidate", self.signers); checked.load(bootstrap, renewing=True)
-        self.assertEqual((checked.versions["root"], checked.expired_offline()), (2, ["targets", "releases"]))
+        checked = Repository(directory / "candidate", self.signers)
+        checked.load(bootstrap)
+        self.assertEqual((checked.versions["root"], checked.expired_offline()), (2, []))
+        self.publish_fixture(state, bootstrap, directory, tx)
+        second = state / "transactions/metadata-4"
+        second.mkdir()
+        next_tx = {"action": "refresh-online", "phase": "preparing",
+                   "previous_timestamp": digest((state / "repository/metadata/timestamp.json").read_bytes())}
+        release.save_transaction(second, next_tx, self.signers)
+        self.publish_fixture(state, bootstrap, second, next_tx)
+
+    def publish_fixture(self, state, bootstrap, directory, tx, *, expired=False):
+        hosts = ("https://one.invalid/", "https://two.invalid/")
+        cache = state / "repository"
+        remote = {path: (cache / path).read_bytes() for path in release.inventory(cache)}
+        timestamp = "metadata/timestamp.json"
+        if tx["phase"] == "published":
+            candidate = directory / "candidate"
+            remote.update({path: (candidate / path).read_bytes() for path in release.inventory(candidate)})
+        def read(base, path, expected=None):
+            self.assertIn(base, hosts)
+            if path not in remote:
+                raise urllib.error.HTTPError(base + path, 404, "absent", {}, None)
+            if expected is not None:
+                self.assertEqual(remote[path], expected)
+            return remote[path]
+        def upload(command, track, path, data, previous=None):
+            if path == timestamp:
+                self.assertEqual(previous, digest(remote[path]))
+            elif path in remote:
+                self.assertEqual(remote[path], data)
+            remote[path] = data
+        config = {"state_dir": str(state), "track": "test", "publish_command": [], "read_origin": read, "origins": hosts}
+        with patch.dict(publisher.ORIGINS, {"test": hosts}), patch.object(publisher, "upload", side_effect=upload) as send, \
+                contextlib.redirect_stdout(io.StringIO()):
+            if expired:
+                with self.assertRaisesRegex(ValueError, "recover-expired"):
+                    release.finish(directory, tx, config, self.signers, bootstrap)
+                send.assert_not_called()
+                tx = release.recover_expired(directory, tx, config, self.signers, bootstrap)
+                self.assertTrue((directory / tx["recovery"] / "predecessor.json").is_file())
+                tx = release.load_transaction(directory, self.signers)
+            release.finish(directory, tx, config, self.signers, bootstrap)
+            self.assertEqual(tx["phase"], "complete")
+            self.assertEqual(remote[timestamp], (cache / timestamp).read_bytes())
+
+    def test_expired_metadata_has_verifiable_successor(self):
+        for phase in ("prepared", "published", "source-pushed"):
+            state, bootstrap, previous = self.aged_state(20)
+            directory = state / "transactions/metadata-3"
+            candidate = directory / "candidate"
+            shutil.copytree(state / "repository", candidate)
+            old = Repository(candidate, self.signers, now=datetime.now(timezone.utc) - timedelta(days=19))
+            old.load(bootstrap)
+            old.online()
+            old.publish_local()
+            tx = {"action": "refresh-online", "previous_timestamp": previous}
+            release.freeze_candidate(directory, tx, self.signers)
+            tx["phase"] = phase
+            release.save_transaction(directory, tx, self.signers)
+            self.publish_fixture(state, bootstrap, directory, tx, expired=True)
+            checked = Repository(state / "repository", self.signers)
+            checked.load(bootstrap)
+            self.assertGreater(checked.versions["timestamp"], old.versions["timestamp"])
 
     def test_lifetime_report_warns_ninety_days_before_an_offline_role_expires(self):
         state, bootstrap, _ = self.aged_state(0)

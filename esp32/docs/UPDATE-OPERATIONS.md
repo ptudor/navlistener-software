@@ -287,7 +287,10 @@ publisher reads each of those files back through both hostnames and publishes
 timestamp last. A file that an earlier publication sent and read back is not
 sent again. Origins that hold no timestamp are sent every file.
 
-A clean TUF client then verifies the result through both hostnames. After a
+A clean TUF client resolves all channel decisions and their selected manifests
+locally, then through both hostnames using the proposed timestamp before
+commit. It verifies the published result through both hostnames again,
+including holds, withdrawals and channels without a release. After a
 publication that signs an offline role (`make release`,
 `release-renew-offline`, or `release-rotate-root`) it verifies every release
 the releases role lists. After `release-promote`, `release-withdraw`, or
@@ -295,7 +298,7 @@ the releases role lists. After `release-promote`, `release-withdraw`, or
 releases the channels select. `make release-check RELEASE=N` verifies any one
 listed release at any time.
 
-If that verification fails, the timestamp is already public and the
+If the final verification fails, the timestamp is already public and the
 transaction stays unfinished. Run `make release-resume` with its name. A
 transaction resumed after its timestamp was published sends every repository
 file again, reads each one back, and verifies every listed release. The origin
@@ -402,11 +405,17 @@ the new file before the next command; the old configuration no longer
 satisfies the published root. Devices and the public verifier walk the root
 chain from the root they trust, so the embedded bootstrap root stays as it is.
 
-These two commands are the only ones that start from a repository whose
-offline roles have already expired: rotate root first when it has lapsed, then
-renew the targets or releases role, and include every expired role in the same
-`ROLES`. Everything else refuses until the renewal is published. An expired
-role only stops updates; renewing late harms no device.
+If root has expired, rotate it with the signers for all other expired roles
+available in the same ceremony. Otherwise include every expired offline role
+in `ROLES`. A rotation renews expired targets, releases and channels before
+the timestamp can be published.
+
+If a pending publication expires, run the release tool with
+`resume --release TRANSACTION --recover-expired`. Both origins must agree on
+the candidate timestamp or its recorded predecessor. A recorded commit must
+still be present. The command signs higher versions, retains the previous
+inventory and signed decision, and repeats the full proof. Use ordinary
+resume after an interruption once the successor has been recorded.
 
 ### Building the common field application
 
