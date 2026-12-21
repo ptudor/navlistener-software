@@ -230,6 +230,44 @@ func TestPushSBFRecordsSplitLikeCaptures(t *testing.T) {
 	}
 }
 
+// Regional pages from the P3 (mosaic-G5 guide §4.2.2) remain reconstructible
+// even when the receiver reports a failed broadcast check. The SBF transport
+// CRC covers that flag along with the payload, including unused word bits.
+func TestPushSBFRegionalPages(t *testing.T) {
+	cli, out, _ := streamOnPipe(t, "sbf", NewDurableTracker())
+	var seq uint64
+	for _, page := range []struct {
+		number       uint16
+		svid, source byte
+		words        int
+	}{
+		{4270, 181, 1, 63},  // QZSRawL6D
+		{4271, 181, 2, 63},  // QZSRawL6E
+		{4093, 191, 15, 10}, // NAVICRaw
+	} {
+		for _, passed := range []byte{0, 1} {
+			body := make([]byte, 12+4*page.words)
+			binary.LittleEndian.PutUint32(body, 12000)
+			binary.LittleEndian.PutUint16(body[4:], 2392)
+			body[6], body[7], body[9] = page.svid, passed, page.source
+			for i := 12; i < len(body); i++ {
+				body[i] = byte(i * 7)
+			}
+			block := sbfWrap(page.number, body)
+			seq++
+			if err := wire.WriteFrame(cli, wire.Data, wire.EncodeData(seq, sbfRecord(block))); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case f := <-out:
+				assertSBFFrame(t, f, block)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("missing SBF block %d with broadcast status %d", page.number, passed)
+			}
+		}
+	}
+}
+
 // A record on an sbf session that is not one whole, CRC-valid SBF block under the
 // SBF record type is dropped under its own reason and acked as permanently
 // malformed, so it never wedges the valid records behind it.

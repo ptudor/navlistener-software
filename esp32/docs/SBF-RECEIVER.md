@@ -33,8 +33,8 @@ feed instead of `ubx` (section 7).
 | GPIO16 (UART1 CTS) | `P3_RTS_N` → U43 → `ESP_UART_CTS_N` | nRTS2 | the receiver is ready for data |
 | GPIO13 | `P3_RESET_DRV` → Q1 → `P3_RESET_N` | nRST_IN | high holds the receiver in reset |
 
-The UART runs at 115200 baud, 8N1, the receiver's default (3.2, `setCOMSettings`); at the
-1 Hz output below that is under 40 % of the line. GPIO13 is driven low before the UART starts
+The UART runs at 115200 baud, 8N1, the receiver's default (3.2, `setCOMSettings`).
+The load depends on the signals in view (section 7). GPIO13 goes low before the UART starts
 and stays low except for a recovery pulse. R94 holds the receiver's CTS high, not ready, until
 the UART drives GPIO17.
 
@@ -67,7 +67,16 @@ its reply.
 | `sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1` | the 1 Hz stream |
 | `sso, Res2, COM2, ReceiverSetup, OnChange` | the receiver's identity, every 60 s and on change |
 | `sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB1C+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5+QZSRawL1S, OnChange` | each navigation page as it is decoded (4.2.2), for the collector; a fixed interval would decimate them |
+| `sso, Res3, COM2, +QZSRawL6D, OnChange` | QZSS L6D messages (4270) |
+| `sso, Res3, COM2, +QZSRawL6E, OnChange` | QZSS L6E messages (4271) |
+| `sso, Res3, COM2, +NAVICRaw, OnChange` | NavIC L5 subframes (4093) |
 | `gst` | the satellites it may track, read as the constellation mask |
+
+Each configuration sets the base Res3 list first. The leading `+` adds one block to
+that list (3.1). If the receiver rejects one name, the earlier list stays in place
+and the observer continues with the next command. The three additions follow the
+[mosaic-G5 firmware reference guide v1.0.1, §4.2.2](https://docs.sparkfun.com/SparkFun_GNSS_mosaic-G5_P3/assets/component_documentation/firmware/v1.0.1/mosaic-G5%20Firmware%20v1.0.1%20Reference%20Guide.pdf#page=189).
+Live output of these blocks still needs confirmation at a site with the signals in view.
 
 The settings are RAM-only, as on the u-blox path: nothing is saved to the receiver's boot
 configuration. `Res1` to `Res3` are streams the receiver never saves and resets at boot
@@ -278,11 +287,12 @@ the `sbf` feed, and the collector must be one that knows the format: an older co
 grant of `ubx` alone, refuses the session, and the P3 then sends nothing, its ObserverDetails
 included. Upgrade the collector and grant `sbf` before this firmware reaches a P3.
 
-Every CRC-checked block of the 21 the commands in section 4 request (`sbf_control_forwarded`)
-goes to the spool whole, sync to padding, as one record stamped with the observer's receive
-time, through the same spool and pusher as u-blox records. A record over the inline DATA size
-is written as the frame header and then the record, never cut short, and the pusher copies a
-backlog out of the spool at most 32 KiB at a time. ObserverDetails and the board's other
+The observer forwards all 24 block types requested in section 4 (`sbf_control_forwarded`).
+Each block that passes the SBF CRC goes to the spool whole, from sync to padding, with
+the observer's receive time. It uses the same spool and pusher as u-blox records.
+For a record over the inline DATA size, the pusher writes the frame header followed by
+the complete record. It copies a backlog out of the spool at most 32 KiB at a time.
+ObserverDetails and the board's other
 telemetry go out on the same session as on every board, and the collector's reception
 forecasts run on `sbf` sessions as on `ubx` ones.
 
@@ -290,6 +300,12 @@ The collector checks each block's sync, Length and CRC, and stores it as it stor
 SBF capture: the block number, the eight original header bytes and the body, which rebuild the
 block byte for byte, with the session and sequence that dedup a replay. The collector decodes ReceiverStatus and supported
 navigation messages, including QZSS L1S and BeiDou B-CNAV1 (section 8).
+
+**QZSS L6 and NavIC capture.** The collector keeps each complete SBF block, including
+the receiver's broadcast check result even when that check failed. The outer SBF CRC
+must still pass. L6D and L6E carry 2000 bits each in 63 words, with separate source
+values 1 and 2. NAVICRaw carries a 292-bit L5 subframe in ten words. The collector
+does not yet decode these messages or infer satellite health from them.
 
 **Front-end gains at the collector.** From each ReceiverStatus the collector takes the front
 ends' gains and learns a baseline for each one: the median of its quiet minutes over six
@@ -315,7 +331,9 @@ every satellite that sends it: on a P3 tracking 22 satellites indoors the line c
 2.4 KB/s with every signal on, against about 2.2 KB/s for as many satellites before. The
 PSRAM spool's 4 MiB holds about 15 minutes of this output
 through a collector outage, and the historian keeps every block, about 0.4 GB a day per P3 at
-this rate, under its raw retention.
+this rate, under its raw retention. These estimates exclude the new regional blocks.
+For each satellite, add 272 bytes per second per L6 stream and 60 bytes every 12 seconds
+for NavIC L5 at their natural rates. Check the actual load and congestion at the site.
 
 ## 8. What it does not do yet
 
@@ -334,7 +352,7 @@ this rate, under its raw retention.
   ReceiverStatus blocks, where it keeps their series and a baseline of each gain. They are
   not in ObserverDetails, whose RF fields carry u-blox MON-RF's scales, so the panel and the
   board report do not show them.
-- **Navigation pages of the added signals.** GPS L1C, SBAS L5, BeiDou B2b and QZSS L6 and L1C
+- **Navigation pages of the added signals.** GPS L1C, SBAS L5, BeiDou B2b and QZSS L1C
   are tracked and measured (section 4), and their measurements are in the forwarded
   MeasEpoch. Their navigation page blocks are not in `Res3`'s list, so their messages are not
   forwarded yet.
@@ -356,6 +374,8 @@ this rate, under its raw retention.
 4. **Collector.** The pusher log shows `feed=sbf`, the collector's `nav_frames` gains rows with
    an `sbf_header` for this observer, and each rebuilds with `SBFWire`. Navigation page blocks
    arrive for the signals in view. Look for BDSRawB1C (4218) and QZSRawL1S (4228) when those signals are received.
+   With L6 or NavIC coverage, check for 4270 and 4271 (272 bytes each) or 4093
+   (60 bytes) in the raw capture. A MeasEpoch tracking count alone cannot confirm page output.
 5. **Time.** With an antenna and a fix, the RTC is set from GNSS (RTC-SERVICE.md), and its
    second agrees with the receiver's ReceiverTime. The PPS lamp flashes for a tenth of a
    second each second, and the timing record's GNSS pulse width is near 100 ms.

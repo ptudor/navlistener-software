@@ -17,7 +17,7 @@
 typedef struct {
     bool silent, flow_control, mismatch;
     bool deaf_to_signals; // falls silent at the first snt
-    const char *fail; // the command (first word) answered with an error
+    const char *fail; // command name or exact command line (without CR) answered with an error
     unsigned sent, escapes, resets;
     uint64_t signals, offered, ignored;
     unsigned adds, restarts; // snt commands received, and those that restarted the tracking loops
@@ -47,7 +47,7 @@ static void deliver(sbf_control_t *c, rx_t *rx, const char *text)
     const size_t word = strcspn(command, ",");
     const int added = !strncmp(command, "snt, +", 6) ? sbf_signal_number(command + 6, strlen(command + 6)) : -1;
     if (!strncmp(command, "snt", 3)) rx->adds++;
-    if (rx->fail && strlen(rx->fail) == word && !strncmp(command, rx->fail, word)) {
+    if (rx->fail && ((strlen(rx->fail) == word && !strncmp(command, rx->fail, word)) || !strcmp(command, rx->fail))) {
         snprintf(line, sizeof line, "$R? %s: Invalid command!", command);
         sbf_control_line(c, line);
     } else if (!strncmp(command, "snt", 3) && (added < 0 || !(rx->offered >> added & 1))) {
@@ -160,6 +160,13 @@ static void reply_test(void)
     sbf_control_prompt(&c);
     run(&c, &rx, &esp, &now, 100, 100);
     assert(c.state == SBF_CONTROL_RUNNING && c.command_errors == 1 && esp.cts);
+    // A receiver rejecting L6D still gets L6E, NavIC and the final satellite query.
+    sbf_control_init(&c, true, 0);
+    sbf_control_prompt(&c);
+    rx = (rx_t){.fail = "sso, Res3, COM2, +QZSRawL6D, OnChange"}; esp = (esp_t){0}; now = 0;
+    run(&c, &rx, &esp, &now, 100, 100);
+    assert(c.state == SBF_CONTROL_RUNNING && c.command_errors == 1 && rx.sent == steps);
+    assert(c.supported_known && c.supported == 0xef && !esp.reset_pulses);
     // Refused flow control: CTS stays off.
     sbf_control_init(&c, true, 0);
     sbf_control_prompt(&c);
@@ -176,7 +183,6 @@ static void reply_test(void)
     assert(sbf_control_constellations("SatelliteTracking, none") == 0);
     assert(sbf_control_constellations("+G01+R24") == 0x41 && sbf_control_constellations("COM2") == 0);
     assert(sbf_control_constellations("SatelliteTracking, C05") == 0x08);
-    (void)steps;
 }
 
 static void recovery_test(void)
@@ -419,9 +425,12 @@ static void forwarded_test(void)
         {"GPSRawL2C", 4018}, {"GPSRawL5", 4019}, {"GLORawCA", 4026}, {"GALRawFNAV", 4022},
         {"GALRawINAV", 4023}, {"GEORawL1", 4020}, {"BDSRaw", 4047}, {"BDSRawB2a", 4219},
         {"BDSRawB1C", 4218}, {"QZSRawL1S", 4228}, {"QZSRawL1CA", 4066}, {"QZSRawL2C", 4067}, {"QZSRawL5", 4068},
+        {"QZSRawL6D", 4270}, {"QZSRawL6E", 4271}, {"NAVICRaw", 4093},
     };
     const char *const *list;
     const size_t steps = sbf_control_commands(&list);
+    bool seen[sizeof blocks / sizeof blocks[0]] = {0};
+    bool res3 = false;
     unsigned named = 0;
     for (size_t i = 0; i < steps; i++) {
         if (strncmp(list[i], "sso, ", 5)) continue;
@@ -430,10 +439,25 @@ static void forwarded_test(void)
         assert(end > start && (size_t)(end - start) < sizeof messages);
         memcpy(messages, start, (size_t)(end - start));
         messages[end - start] = 0;
+        const bool raw = strstr(list[i], "sso, Res3, COM2, ") == list[i];
+        const bool append = messages[0] == '+';
+        if (raw) {
+            assert(!strcmp(end, ", OnChange\r"));
+            // Set the base list first. A later replacement would discard earlier pages.
+            assert(append == res3);
+            if (append) assert(!strchr(messages + 1, '+'));
+            res3 = true;
+        }
         for (char *name = strtok(messages, "+"); name; name = strtok(NULL, "+")) {
             size_t k = 0;
             while (k < sizeof blocks / sizeof blocks[0] && strcmp(blocks[k].name, name)) k++;
             assert(k < sizeof blocks / sizeof blocks[0] && sbf_control_forwarded(blocks[k].number));
+            assert(!seen[k]);
+            seen[k] = true;
+            if (blocks[k].number == 4270 || blocks[k].number == 4271 || blocks[k].number == 4093) {
+                // Refusing one regional block must leave the other two and the base list intact.
+                assert(raw && append);
+            }
             named++;
         }
     }

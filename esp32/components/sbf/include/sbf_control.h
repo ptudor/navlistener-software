@@ -13,8 +13,10 @@
 //                                                      every other xPPS setting stays as the receiver has it
 //   sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1
 //   sso, Res2, COM2, ReceiverSetup, OnChange           the receiver's identity, every 60 s
+//   sso, Res3, COM2, ..., OnChange                     raw navigation pages, then separate
+//                                                      additions for QZSRawL6D, QZSRawL6E and NAVICRaw
 //   gst                                                the constellations it may track
-// Res1 and Res2 are the streams the receiver never saves and resets at boot, so the observer's
+// The receiver never saves Res1 through Res3 and resets them at boot, so the observer's
 // output never lands in a saved configuration or in a stream someone set up on another port.
 //
 // Signals. A mosaic-G5 starts with a third of its signals off (GPS L1C, GLONASS L2P and L3,

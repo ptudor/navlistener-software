@@ -14,11 +14,16 @@ static const char *const commands[] = {
     "sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1\r",
     "sso, Res2, COM2, ReceiverSetup, OnChange\r",
     "sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB1C+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5+QZSRawL1S, OnChange\r",
+    // Append one block per command (guide 3.1, setSBFOutput). A receiver that rejects
+    // a name keeps its base stream and can still accept the other additions.
+    "sso, Res3, COM2, +QZSRawL6D, OnChange\r",
+    "sso, Res3, COM2, +QZSRawL6E, OnChange\r",
+    "sso, Res3, COM2, +NAVICRaw, OnChange\r",
     "gst\r",
 };
 enum {
-    STEP_FLOW_CONTROL = 0, STEP_SIGNALS = 2, STEP_MASK_TRACKING = 3, STEP_MASK_PVT = 4, STEP_TRACKING = 10,
-    STEPS = sizeof commands / sizeof commands[0],
+    STEP_FLOW_CONTROL = 0, STEP_SIGNALS = 2, STEP_MASK_TRACKING = 3, STEP_MASK_PVT = 4,
+    STEPS = sizeof commands / sizeof commands[0], STEP_TRACKING = STEPS - 1, // gst
 };
 static const struct { const char *engine; int degrees; } masks[SBF_MASKS] = {
     [SBF_MASK_TRACKING] = {"Tracking", SBF_CONTROL_TRACKING_MASK_DEG},
@@ -46,6 +51,7 @@ bool sbf_control_forwarded(uint16_t number)
     case SBF_GAL_RAW_FNAV: case SBF_GAL_RAW_INAV: case SBF_GEO_RAW_L1: case SBF_BDS_RAW:
     case SBF_BDS_RAW_B1C: case SBF_BDS_RAW_B2A: case SBF_QZS_RAW_L1S:
     case SBF_QZS_RAW_L1CA: case SBF_QZS_RAW_L2C: case SBF_QZS_RAW_L5:
+    case SBF_QZS_RAW_L6D: case SBF_QZS_RAW_L6E: case SBF_NAVIC_RAW:
         return true;
     default:
         return false;

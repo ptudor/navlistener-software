@@ -1,5 +1,9 @@
 # Unreleased
 
+- The ESP32 mosaic-G5 P3 observer now requests and forwards QZSS L6D, QZSS L6E
+  and NavIC L5 navigation messages. The collector preserves the raw Septentrio
+  blocks for replay. Decoding these messages remains future work.
+
 - The collector decodes BeiDou B1C. A u-blox receiver that tracks B1C delivers its B-CNAV1 message
   as three frames, one per subframe, and the collector counted them as `bds_b1c_deferred`.
   It now checks each one (subframe 1 must be an exact codeword and name the receiver's
