@@ -214,7 +214,7 @@ func TestMonitoringScopeForSBF(t *testing.T) {
 	now := time.Now()
 	for _, page := range []ingest.SBFNavigationPage{
 		{System: gnss.GPS, SvID: 33}, {System: gnss.GLONASS, SvID: 25},
-		{System: gnss.SBAS, SvID: 120}, {System: gnss.NavIC, SvID: 1},
+		{System: gnss.SBAS, SvID: 120}, {System: gnss.NavIC, SvID: 15},
 	} {
 		s.recordReception(page.System, page.SvID, page.Signal, "station", now)
 	}

@@ -64,6 +64,7 @@ func (s *Store) Reset() {
 	s.declared = nil
 	clear(s.monitoringRoster)
 	clear(s.receivedSignals)
+	clear(s.regional)
 	// A withdrawn station's satellite counts are its receipts too.
 	s.skyMu.Lock()
 	clear(s.sky)

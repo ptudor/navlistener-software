@@ -26,6 +26,8 @@ func TestSBFNavigationPages(t *testing.T) {
 		{"BeiDou B3I", 4047, 10, 223, 30, gnss.BeiDou, 4, 41}, {"BeiDou B2a", 4219, 18, 245, 14, gnss.BeiDou, 8, 63},
 		{"BeiDou B1C", 4218, 57, 170, 13, gnss.BeiDou, 6, 30}, {"QZSS L1S", 4228, 8, 182, 33, gnss.QZSS, 1, 2},
 		{"QZSS L1CA", 4066, 10, 181, 6, gnss.QZSS, 0, 1}, {"QZSS L1CB", 4066, 10, 183, 38, gnss.QZSS, 12, 3},
+		{"NavIC I01", 4093, 10, 191, 15, gnss.NavIC, 0, 1}, {"NavIC I14", 4093, 10, 222, 15, gnss.NavIC, 0, 14},
+		{"L6D", 4270, 63, 181, 1, gnss.QZSS, SignalL6D, 1}, {"L6E", 4271, 63, 184, 2, gnss.QZSS, SignalL6E, 4},
 		{"QZSS L2", 4067, 10, 187, 7, gnss.QZSS, 4, 7}, {"QZSS L5", 4068, 10, 190, 26, gnss.QZSS, 8, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,6 +52,11 @@ func TestSBFNavigationRejectsUnverifiedPages(t *testing.T) {
 		block, rev, size   int
 		svid, pass, source byte
 	}{
+		{"L6D channel", 4270, 0, 264, 181, 1, 2}, {"L6E channel", 4271, 0, 264, 181, 1, 1},
+		{"L6D short", 4270, 0, 260, 181, 1, 1}, {"L6E flags", 4271, 0, 264, 181, 1, 34},
+		{"L6D parity", 4270, 0, 264, 181, 0, 1}, {"L6E wrong SV", 4271, 0, 264, 191, 1, 2},
+		{"NavIC length", 4093, 0, 48, 191, 1, 15}, {"NavIC flags", 4093, 0, 52, 191, 1, 47},
+		{"NavIC invalid PRN gap", 4093, 0, 52, 198, 1, 15}, {"NavIC CRC", 4093, 0, 52, 191, 0, 15},
 		{"B1C truncated", 4218, 0, 236, 170, 1, 13}, {"B1C reserved source bits", 4218, 0, 240, 170, 1, 45},
 		{"B1C wrong constellation", 4218, 0, 240, 182, 1, 13}, {"B1C unsupported revision", 4218, 1, 240, 170, 1, 13},
 		{"L1S CRC flag", 4228, 0, 44, 182, 0, 33}, {"L1S reserved source bits", 4228, 0, 44, 182, 1, 65},

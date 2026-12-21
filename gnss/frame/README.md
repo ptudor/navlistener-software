@@ -36,7 +36,8 @@ every decoder is fuzzed. It starts hardened, on purpose.
 | `glonass_string.go` | GLONASS L1OF/L2OF strings + almanac | 4 × 32-bit words (85-bit string) | ICD §4.7 Hamming (detect-only) + field range gates |
 | `sbas_l1.go` | SBAS L1 C/A | 8 × 32-bit words (250 bits) | CRC-24Q over 250 bits |
 | `qzss_l1s.go` | QZSS L1S: SLAS and the disaster reports | 8 × 32-bit words (250 bits) | CRC-24Q over 250 bits, preamble, per-type limits |
-| `navic.go` | NavIC (IRNSS) SPS | — | **deferred stub** — see below |
+| `navic.go` | NavIC L5 SPS | 10 words (292 bits) | CRC-24Q, tail, transmitter PRN, time and idle checks |
+| `qzss_l6.go` | QZSS L6D and L6E | 63 words (2000 bits) | Preamble, PRN and all 32 Reed-Solomon syndromes |
 
 ### Tests
 
@@ -46,10 +47,8 @@ every decoder is fuzzed. It starts hardened, on purpose.
 `galileo_has_vectors_test.go`), `beidou_d1_test.go`, `beidou_d1_almanac_test.go`,
 `beidou_bcnav2_test.go`, `beidou_bcnav2_almanac_test.go`, `beidou_bcnav1_test.go`,
 `glonass_string_test.go`, `glonass_almanac_guard_test.go`, `sbas_l1_test.go`,
-`qzss_l1s_test.go`, `navic_test.go`, and `fuzz_test.go` —
-twenty-three fuzz targets covering every exported decoder except the constant-error NavIC stub
-(which parses nothing), the LNAV, I/NAV, D1 and B-CNAV2 almanac payloads inside integrity-valid
-pages, plus the primitives.
+`qzss_l1s_test.go`, `qzss_l6_test.go`, `navic_test.go`, and `fuzz_test.go`.
+The fuzz targets exercise decoders, payloads inside valid frames and the bit primitives.
 
 Imports: the root `gnss` package, `clock`, `kepler`, `glonass`, `physconst`, and `gnsstime`. It is
 the top of the module's dependency graph — everything else imports *into* here.
@@ -729,26 +728,27 @@ satellite (312 comparisons). Every satellite of those masks was selected, so the
 does not tell "the numbers follow the set bits" from "one number per mask position": that
 rule is the ICD's text. No type 0, 51 or 63 was captured.
 
-### NavIC (`navic.go`) — a deferred stub, on purpose
+### QZSS L6 and NavIC L5
 
-`DecodeNavICSPS` exists and always returns `ErrNavICDeferred`. It is **not** wired into the
-collector's dispatch; every NavIC SFRBX is counted under the `navic_deferred` metric label and
-dropped.
+`DecodeQZSSL6` checks the corrected message including the 32 parity octets. It
+converts the dual-basis symbols from IS-QZSS-L6-008 §4.1.3 before evaluating
+the codeword at each root. The header identifies the channel, satellite,
+service, subframe boundary and service alert. For a supported Compact SSR
+message starting at that boundary, it reads the first header and any complete
+subtype 1 mask. It does not assemble or apply multi-page corrections.
 
-This is a tracked deferral, not an oversight, for two reasons stated in the file:
+An independent replay used the [QZSS Strategy Office CLAS data](https://github.com/QZSS-Strategy-Office/claslib/tree/main/data).
+All 10,800 pages of `2023044J.l6d`, `2023044J.l6e` and `2025157U_ch1.l6`
+passed the preamble and parity checks. The two L6D files yielded 240 complete
+mask messages. Files with missing parity cannot be used for this check.
 
-1. **It's a from-scratch signal format.** Unlike QZSS (whose L1 C/A and L2C/L5 reuse the GPS
-   decoders verbatim) or Galileo F/NAV (which existed and just needed dispatch), the IRNSS SPS
-   L5/S NAV frame has its own subframe layout and word set — real multi-day ICD-citation
-   engineering.
-2. **We cannot test it.** NavIC's satellites are below the horizon from our stations, so no
-   receiver in the fleet produces NavIC SFRBX. Implementing an ICD decoder with no real frames to
-   validate against would be untestable guesswork — exactly what the clean-room discipline forbids
-   shipping unmarked.
-
-The stub exists so the future decoder has a named home and so callers can detect the deferral
-explicitly rather than by a bare "unsupported." NavIC coverage is also the motivating case for
-`docs/FEDERATION.md`.
+`DecodeNavICL5` takes SBF 4093 words after Viterbi decoding. It checks the
+CRC over bits 1–286 and the six tail bits. In subframes 1 and 2 it reads the
+clock and orbit parameters or identifies idle data. In subframes 3 and 4 it
+reads the message and transmitter IDs and the fields of messages 5, 7, 9,
+11, 14, 18 and 26 (IRNSS SPS ICD 1.1, figures 13–22). Null and reserved
+messages supply their headers only. `DecodeNavICSPS` retains the validation-only
+signature. Tests use synthetic subframes. Live NavIC validation is outstanding.
 
 ---
 
@@ -793,7 +793,8 @@ metric labels:
 | `ErrHASPages` | A set of HAS pages that cannot recover a message: the wrong number, a repeated or impossible page ID. |
 | `ErrHASMaskUnknown` | A HAS message that names a mask the caller did not supply. The message is intact. |
 | `ErrHASMessage` | A recovered HAS message that is not a well-formed Message Type 1. |
-| `ErrNavICDeferred` | The NavIC decoder is an explicit deferral. |
+| `ErrNavICFormat` | Invalid NavIC subframe structure or transmitter. |
+| `ErrL6Parity`, `ErrL6PRN` | Failed L6 parity or invalid PRN. |
 | `ErrParity` | Declared for the future raw-signal path; **no decoder returns it today.** |
 
 **Unexported** — internal precision, surfaced to callers as decode errors:

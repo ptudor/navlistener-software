@@ -117,6 +117,10 @@ health from that signal's decoded broadcast when available. Otherwise its
 
 Optional fields are absent until known.
 
+The collector exposes checked regional messages for up to 60 seconds on
+the reception rows. Their `health_code` stays 0. They do not enter the
+orbit or integrity calculations.
+
 | Field | Type | Meaning / source |
 |---|---|---|
 | `full_name` | string | human label, e.g. `"GPS-5"`, `"Galileo-14 (E1B)"` |
@@ -124,6 +128,9 @@ Optional fields are absent until known.
 | `gnssid` | int | constellation id (`docs/CONSTELLATIONS.md §0`) |
 | `svid` | int | PRN within constellation — except **QZSS**, which serves the u-blox svId 1–10 (`J03` = svid 3 = PRN 195; PRN = svid + 192). Intentional: see `docs/CONSTELLATIONS.md §3.1` ("svId, not PRN") and the `"J03@0"` example below |
 | `sigid` | int | signal id (0 = the constellation's primary civil signal) |
+| `qzss_l6` | object | SBF-only `J##@64` (L6D) or `J##@65` (L6E). Channel, PRN, service, type ID, header fields, start and service alert. Optional `compact_ssr` holds the first supported 4073 header at a subframe start. Its epoch is seconds of week for subtype 1 or seconds of hour otherwise. Complete subtype 1 masks give the GNSS, satellite, signal and cell selections. |
+| `navic_l5` | object | SBF `I##@0`. Latest checked subframe, next start time in seconds of week, alert, AutoNav and idle status. A non-idle subframe carries `clock`, `orbit` or `message`. Week fields retain the ten transmitted bits. Text is a 25-octet array. |
+| `navic_pair` | object | Matched SF1 clock and SF2 orbit from one receiver session. `received_at` is SF2 reception in Unix seconds. Expires within 48 seconds or on a break in the sequence. |
 | `health_code` | int | §2.2 enum: 0 unknown · 1 OK · 2 not-ok · 3 do-not-use. **Galileo** is derived from the complete per-signal SIS decision, not SHS alone: Healthy → 1; Marginal or Extended Operations Mode → 2; Unhealthy/dummy → 3; a contradictory status combination → 2 with issue level 2. It remains 0 until enough CRC-valid SHS/DVS/SISA evidence has arrived |
 | `health_issue_level` | int | 0 none · 1 warning · 2 error |
 | `health_subcode` | int | raw broadcast health bits (0 when none). **Galileo**: the signal-specific two-bit SHS; use the explicit Galileo fields below for interpretation. **GLONASS**: a packed pair — low 3 bits = the raw Bn word (only its MSB, value 4, is the malfunction flag), bit 3 (value 8) = the GLONASS-M ℓn fast malfunction flag (regression fix; GLO-ICD-5.1 §4.4, Table 5.1) — so a Bn-vs-ℓn disagreement window is visible |
@@ -710,10 +717,9 @@ constellations, events, events/summary, stations, station/{id}, availability, ge
 and `/gnss/health`. When `navlistener` absorbs the serve role these move here unchanged in
 shape; they are read-side conveniences over the same state and DB.
 
-New enrichment endpoints (ours — the Japan/India product surface, `docs/CONSTELLATIONS.md
-§3.2/§4.1`): the QZSS disaster and crisis reports are served in the `l1s` feed (§1.7), and
-`/gnss/api/navic-text` is planned (unavailable until the NavIC decoder lands). Same envelope; message streams,
-not positioning inputs.
+The `l1s` feed (§1.7) serves QZSS disaster and crisis reports. Individual
+NavIC text blocks appear under `navic_l5.message.text` on the satellite row.
+A separate stream of assembled NavIC text messages remains planned.
 
 **Reported history clamp.** `/gnss/api/events` and `/gnss/api/events/summary` clamp the start
 of the requested window to the audience's current policy epoch (§0.1) and say so: `data` carries
@@ -837,7 +843,7 @@ station's satellite count. GLONASS L2OF strings are decoded into the satellite's
 string has carried the health words it serves the satellite's health, which is then its
 own decoded broadcast. The rule is the same for both receiver
 families, so signal and satellite totals do not depend on which receiver heard them.
-The BeiDou B1C and B2a pilot components and NavIC have no check here yet and are still
+The BeiDou B1C and B2a pilot components and NavIC SFRBX have no check here yet and are still
 counted under their decode label only.
 
 ---

@@ -37,7 +37,8 @@ on the signal and input format, and planned extensions are marked in the docs.
 | BeiDou | B1I and B3I D1 and B2a B-CNAV2 decoding and propagation |
 | GLONASS | L1OF/L2OF navigation strings, numerical ephemeris propagation, and almanacs |
 | SBAS | L1 message headers and the message-type-0 “do not use” indication; correction payloads are not decoded |
-| NavIC | Decoder deferred |
+| QZSS augmentation | L1S messages and, from Septentrio SBF, L6D/L6E parity, service headers and complete Compact SSR masks at subframe starts |
+| NavIC | L5 SPS primary and secondary subframes from Septentrio SBF. Tested with synthetic messages. Live validation pending. |
 | Receiver inputs | UBX navigation and receiver telemetry; Septentrio SBF navigation pages and receiver status, with every block kept raw; RTCM capture with raw persistence, pending a central decoder; NTRIP transport |
 | Monitoring | Orbit and clock discontinuities, station liveness, signal capabilities, receiver RF telemetry, stationary received-power history, and station integrity assurance |
 | Hardware trust | Collector-verified `trusted`, `open`, `test` or `none` per session, from a manufacturer-signed commissioning record and a session proof; implemented in the collector and firmware, with on-device key generation awaiting bench validation |

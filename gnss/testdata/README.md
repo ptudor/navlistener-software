@@ -61,7 +61,7 @@ data rather than living only here.
 **NavIC has no independent fixture in this test set.** It shares the Kepler
 propagation code path with GPS-compatible constants (see `gnss/physconst`),
 but that does not independently validate its decoder or signal-specific behavior.
-The NavIC decoder remains deferred.
+NavIC L5 subframe tests currently use synthetic messages.
 
 **SBAS is absent for a different reason** — the library decodes SBAS L1 message headers but has no
 SBAS orbit propagator at all (`physconst.For` returns `ok=false` for it), so there is nothing here

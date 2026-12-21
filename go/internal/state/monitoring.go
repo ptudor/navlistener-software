@@ -27,7 +27,7 @@ type monitoringKey struct {
 // from centrally decoded words, which also feed orbit, health and integrity checks.
 func (s *Store) recordReception(system gnss.GNSSID, sv, signal int, source string, at time.Time) {
 	if at.IsZero() || sv < 1 || !svIDInRange(system, sv) || system == gnss.SBAS ||
-		system == gnss.NavIC || (system == gnss.GLONASS && sv > 24) {
+		(system == gnss.GLONASS && sv > 24) {
 		return
 	}
 	key := monitoringKey{system, sv}

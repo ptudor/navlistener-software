@@ -123,7 +123,7 @@ Being explicit beats a half-model that quietly returns plausible numbers:
 | Model | Status |
 |---|---|
 | GPS/QZSS Klobuchar | **Implemented in full.** |
-| NavIC Klobuchar (NAVIC-SPS-L5S App. H) | **Algorithm verified identical to GPS's and computed by the same `Klobuchar` function** (L5-referred output, IRNSS time base — `docs/MATH.md §7.1`). Not yet fed: the NavIC frame decoder (MT11 carries α/β) is deferred. |
+| NavIC Klobuchar (NAVIC-SPS-L5S App. H) | **Algorithm verified identical to GPS's and computed by the same `Klobuchar` function** (L5-referred output, IRNSS time base — `docs/MATH.md §7.1`). MT11 α/β are decoded but application awaits live validation. |
 | NavIC grid model (MT5/App. D) | **Not implemented** — SBAS-style regional GIVD/GIVEI interpolation, a separate model from Klobuchar. |
 | Galileo NeQuick-G | Coefficients decoded; `EffectiveIonisation` implemented; **profile integration is a documented follow-up.** |
 | BeiDou B1I Klobuchar-shaped model | **Not implemented** — coefficients are decoded in `gnss/frame` (D1 subframe 1) but there is no evaluator. |

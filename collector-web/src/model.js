@@ -150,14 +150,14 @@ export function signalHealth(signal, l5ServiceStatus = GPS_L5_SERVICE_STATUS) {
   return { ...broadcast, preOperational, receptionOnly: false }
 }
 
-// The u-blox signal identifiers the feed serves beside each constellation's
-// primary signal, as `gnssid:sigid`. GPS and QZSS number the two L2C components
-// in opposite orders: GPS 3 is L2 CL and 4 is L2 CM, QZSS 4 is L2 CM and 5 is L2 CL.
+// QZSS 64 and 65 identify SBF L6D and L6E. The other selectors follow
+// u-blox signal IDs. GPS and QZSS number the L2C components in opposite orders.
 const SIGNAL_NAMES = {
   '0:3': 'L2C L', '0:4': 'L2C M', '0:6': 'L5 I', '0:7': 'L5 Q',
   '2:3': 'E5a', '2:5': 'E5b', '2:8': 'E6',
   '3:2': 'B2I', '3:4': 'B3I', '3:6': 'B1C', '3:8': 'B2a',
   '5:1': 'L1S', '5:4': 'L2C M', '5:5': 'L2C L', '5:8': 'L5 I', '5:9': 'L5 Q', '5:12': 'L1 C/B',
+  '5:64': 'L6D', '5:65': 'L6E',
   '6:2': 'L2OF',
 }
 
@@ -173,6 +173,7 @@ const CAPABILITY_NAMES = {
   '2:3': 'E5a', '2:5': 'E5b', '2:8': 'E6',
   '3:2': 'B2I', '3:4': 'B3I', '3:5': 'B1C', '3:8': 'B2a',
   '5:1': 'L1S', '5:4': 'L2C', '5:8': 'L5', '5:12': 'L1 C/B',
+  '5:64': 'L6D', '5:65': 'L6E',
   '6:2': 'L2OF',
 }
 

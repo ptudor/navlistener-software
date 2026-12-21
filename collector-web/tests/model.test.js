@@ -166,7 +166,7 @@ test('satellite filters retain Galileo extended operations as its own condition'
 test('GPS and QZSS CNAV signals use carrier names with distinct components', () => {
   for (const [gnssid, sigid, expected] of [
     [0, 0, 'L1 C/A'], [0, 3, 'L2C L'], [0, 4, 'L2C M'], [0, 6, 'L5 I'], [0, 7, 'L5 Q'],
-    [5, 4, 'L2C M'], [5, 5, 'L2C L'], [5, 8, 'L5 I'], [5, 9, 'L5 Q'], [5, 12, 'L1 C/B'],
+    [5, 4, 'L2C M'], [5, 5, 'L2C L'], [5, 8, 'L5 I'], [5, 9, 'L5 Q'], [5, 12, 'L1 C/B'], [5, 64, 'L6D'], [5, 65, 'L6E'],
     [2, 0, 'E1'], [2, 3, 'E5a'], [2, 5, 'E5b'], [3, 0, 'B1I'], [3, 2, 'B2I'], [3, 4, 'B3I'], [3, 8, 'B2a'],
     [6, 0, 'L1OF'], [6, 2, 'L2OF'], [0, 99, 'Signal 99'],
   ]) assert.equal(signalName({ gnssid, sigid }), expected)
@@ -175,7 +175,7 @@ test('GPS and QZSS CNAV signals use carrier names with distinct components', () 
 test('receiver capabilities name whole signals and report a rate with a unit of time', () => {
   for (const [gnss, sig, expected] of [
     [0, 0, 'L1 C/A'], [0, 3, 'L2C'], [0, 6, 'L5'], [1, 0, 'L1'], [2, 0, 'E1'], [2, 3, 'E5a'], [2, 5, 'E5b'],
-    [3, 0, 'B1I'], [3, 2, 'B2I'], [3, 4, 'B3I'], [3, 8, 'B2a'], [5, 4, 'L2C'], [5, 12, 'L1 C/B'], [6, 0, 'L1OF'], [6, 2, 'L2OF'],
+    [3, 0, 'B1I'], [3, 2, 'B2I'], [3, 4, 'B3I'], [3, 8, 'B2a'], [5, 4, 'L2C'], [5, 12, 'L1 C/B'], [5, 64, 'L6D'], [5, 65, 'L6E'], [6, 0, 'L1OF'], [6, 2, 'L2OF'],
     [7, 0, 'L5'], [0, 99, 'Signal 99'],
   ]) assert.equal(capabilityName({ gnss, sig }), expected)
   const now = 1_800_000_600

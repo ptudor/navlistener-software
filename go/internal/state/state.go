@@ -42,12 +42,15 @@ const (
 	kindHAS
 	kindBCNAV1
 	kindL1S
+	kindL6
+	kindNavIC
 )
 
 var decodeKindLabels = [...]struct{ name, alert string }{
 	{"cnav", "cnav_alert"}, {"sbas", "sbas_alert"}, {"lnav", "lnav_alert"}, {"inav", "inav_alert"},
 	{"fnav", "fnav_alert"}, {"d1", "d1_alert"}, {"bcnav2", "bcnav2_alert"}, {"glo", "glo_alert"},
 	{"has", "has_alert"}, {"bcnav1", "bcnav1_alert"}, {"l1s", "l1s_alert"},
+	{"l6", "l6_alert"}, {"navic_l5", "navic_l5_alert"},
 }
 
 func gnssIDLabel(id gnss.GNSSID) string {
@@ -60,7 +63,7 @@ func gnssIDLabel(id gnss.GNSSID) string {
 func (s *Store) countDecodeFailure(f *ingest.RawFrame, kind decodeKind, err error) {
 	if errors.Is(err, frame.ErrBadCRC) || errors.Is(err, frame.ErrBadPreamble) ||
 		errors.Is(err, frame.ErrBadTLMPreamble) || errors.Is(err, frame.ErrBadBCH) ||
-		errors.Is(err, frame.ErrGLONASSHamming) || errors.Is(err, frame.ErrParity) {
+		errors.Is(err, frame.ErrGLONASSHamming) || errors.Is(err, frame.ErrParity) || errors.Is(err, frame.ErrL6Parity) {
 		if !s.projection {
 			metrics.NavCRCFailTotal.WithLabelValues(gnssIDLabel(f.GnssID), fmt.Sprint(f.SigID), f.Source).Inc()
 		}
@@ -700,6 +703,7 @@ type Store struct {
 
 	generation       storeGeneration
 	monitoringMu     sync.Mutex
+	regional         map[Key]regionalPage                   // same mutex and lifetime as receivedSignals
 	monitoringRoster map[monitoringKey]map[string]time.Time // retained satellite IDs and recent reception-only frames by source
 	receivedSignals  map[Key]time.Time                      // newest verified, undecoded frame or page per signal, retained for the SV TTL
 
@@ -781,6 +785,7 @@ func New(n int) *Store {
 		shards:           make([]*shard, n),
 		monitoringRoster: make(map[monitoringKey]map[string]time.Time),
 		receivedSignals:  make(map[Key]time.Time),
+		regional:         make(map[Key]regionalPage),
 		sbas:             make(map[int]*sbasState),
 		has:              newHASService(),
 		l1s:              newL1SService(),
@@ -969,14 +974,8 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 	case f.GnssID == gnss.QZSS && f.SigID == l1sSignal: // L1S: SLAS and the disaster reports
 		s.applyQZSSL1S(f)
 	case f.GnssID == gnss.NavIC:
-		// NavIC (IRNSS SPS) — STUB / TRACKED DEFERRAL, not decoded.
-		// Unlike Galileo F/NAV (already decoded, this pass just wired dispatch), NavIC's L5 SPS
-		// frame is a from-scratch ICD format AND we have no live NavIC stream to validate a
-		// decoder against — NavIC is below the horizon from our stations, so a real feed must be
-		// sourced in Asia (see navlistener.toml.example). Wiring a decoder we cannot test would
-		// be untestable guesswork, so it stays a stub (gnss/frame/navic.go) until such a source
-		// exists. Counted under its own label so the deferral is visible in /metrics instead of
-		// being hidden in the generic "unsupported" bucket.
+		// SBF 4093 uses a defined contiguous post-FEC layout. A u-blox
+		// SFRBX needs its own independently verified word mapping.
 		if !s.projection {
 			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "navic_deferred").Inc()
 		}
@@ -1204,6 +1203,8 @@ func (s *Store) applySBFNavigation(f *ingest.RawFrame, page ingest.SBFNavigation
 				s.foldBeiDouBCNAV1(&nav)
 			}
 		}
+	case 4270, 4271, 4093:
+		decode = s.applyRegional
 	case 4228: // QZSRawL1S
 		nav.Words, _ = f.SBFNavigationWords()
 		s.applyQZSSL1S(&nav) // records reception after the broadcast CRC check
@@ -3138,6 +3139,7 @@ func (s *Store) Expire(now time.Time, ttl time.Duration) {
 	for key, at := range s.receivedSignals {
 		if now.Sub(at) > ttl {
 			delete(s.receivedSignals, key)
+			delete(s.regional, key)
 		}
 	}
 	for _, seen := range s.monitoringRoster {

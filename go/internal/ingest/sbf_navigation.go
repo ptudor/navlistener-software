@@ -20,6 +20,13 @@ type SBFNavigationPage struct {
 	FreqID int
 }
 
+// L6D and L6E have no SFRBX equivalent. Their collector-only selectors
+// keep the two services separate from the receiver's QZSS ranging bands.
+const (
+	SignalL6D = 64
+	SignalL6E = 65
+)
+
 // The P3 Res3 output, per mosaic-G5 firmware reference 1.0.1 §§4.1.10, 4.2.2.
 // Index by SBF Source and require its specific block and NAVBits array length.
 // Each signal is the u-blox identifier (X20 HPG 2.10, table 4) of the component
@@ -41,6 +48,7 @@ var sbfNavSources = [...]struct {
 	11: {4026, 3, gnss.GLONASS, 2}, // GLORawCA, L2
 	13: {4218, 57, gnss.BeiDou, 6}, // BDSRawB1C
 	14: {4219, 18, gnss.BeiDou, 8}, // BDSRawB2a
+	15: {4093, 10, gnss.NavIC, 0},  // NAVICRaw
 	17: {4023, 8, gnss.Galileo, 0}, // GALRawINAV, E1
 	20: {4022, 8, gnss.Galileo, 3}, // GALRawFNAV, E5a
 	21: {4023, 8, gnss.Galileo, 5}, // GALRawINAV, E5b
@@ -102,6 +110,23 @@ func (f *RawFrame) SBFNavigation() (SBFNavigationPage, bool) {
 		return SBFNavigationPage{}, false
 	}
 	source := body[9]
+	// The L6 source is a channel number local to this pair of blocks.
+	// It is unrelated to the signal-number table. RSCnt counts repaired
+	// symbols in a code that can correct at most 16 unknown errors.
+	if f.MsgType == 4270 || f.MsgType == 4271 {
+		system, sv, ok := sbfSatellite(body[6])
+		if !ok || system != gnss.QZSS || len(body) != 12+63*4 || body[8] > 16 {
+			return SBFNavigationPage{}, false
+		}
+		switch {
+		case f.MsgType == 4270 && source == 1:
+			return SBFNavigationPage{System: system, SvID: sv, Signal: SignalL6D}, true
+		case f.MsgType == 4271 && source == 2:
+			return SBFNavigationPage{System: system, SvID: sv, Signal: SignalL6E}, true
+		default:
+			return SBFNavigationPage{}, false
+		}
+	}
 	switch f.MsgType {
 	case 4017, 4018, 4019, 4020, 4022, 4023, 4026, 4067, 4068:
 		source &= 0x1f // signal in bits 0–4, flags in the upper bits
@@ -129,9 +154,8 @@ func (f *RawFrame) SBFNavigation() (SBFNavigationPage, bool) {
 }
 
 // SBFNavigationWords returns a verified navigation page's bits as the words the
-// collector's decoder for that message takes, which is the layout a u-blox
-// receiver delivers the same broadcast in, so one decoder serves both receiver
-// families. ok is false for a block that is not a verified navigation page and
+// collector's decoder for that message takes. When a u-blox equivalent
+// exists both families share a decoder. ok is false for unverified pages and
 // for SBAS. For the multi-subframe BDSRawB1C use SBFBCNAV1Subframes.
 //
 // NAVBits is a run of little-endian U4s with the first received bit in the top
@@ -174,6 +198,10 @@ func (f *RawFrame) SBFNavigationWords() ([]uint32, bool) {
 		return words, true
 	case 4018, 4019, 4067, 4068: // GPSRawL2C, GPSRawL5, QZSRawL2C, QZSRawL5
 		return read(10), true
+	case 4093: // NAVICRaw, 292 bits
+		return read(10), true
+	case 4270, 4271: // QZSRawL6D/E, 2000 bits including parity
+		return read(63), true
 	case 4026: // GLORawCA
 		return append(read(3), 0), true
 	case 4022, 4228: // GALRawFNAV or the 250-bit QZSRawL1S message

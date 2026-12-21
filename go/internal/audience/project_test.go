@@ -234,3 +234,27 @@ func TestSBFStationSkyRequiresUnrestrictedAttribution(t *testing.T) {
 		}
 	}
 }
+
+func TestRegionalGrants(t *testing.T) {
+	for _, tc := range []struct {
+		block, size, system, signal int
+		sv, source                  byte
+	}{
+		{4270, 264, 5, ingest.SignalL6D, 181, 1}, {4271, 264, 5, ingest.SignalL6E, 181, 2}, {4093, 52, 7, 0, 191, 15},
+	} {
+		f := &ingest.RawFrame{MsgType: tc.block, SBFHeader: make([]byte, 8), Bytes: make([]byte, tc.size),
+			Observer: contextFor(identity.AggregatePublicAttributed, identity.MetadataFull)}
+		f.Bytes[6], f.Bytes[7], f.Bytes[9] = tc.sv, 1, tc.source
+		for _, grant := range []identity.Signal{{GnssID: 0, SigID: 0}, {GnssID: tc.system, SigID: tc.signal ^ 1}, {GnssID: tc.system, SigID: tc.signal}} {
+			f.Observer.Publication.Signals = []identity.Signal{grant}
+			want := grant.GnssID == tc.system && grant.SigID == tc.signal
+			if _, ok := ProjectPublic(f); ok != want {
+				t.Fatalf("%d grant %+v admitted=%t", tc.block, grant, ok)
+			}
+		}
+		f.Observer = contextFor(identity.AggregatePublicAnonymous, identity.MetadataNone)
+		if _, ok := ProjectPublic(f); ok {
+			t.Fatal("anonymous regional page escaped")
+		}
+	}
+}

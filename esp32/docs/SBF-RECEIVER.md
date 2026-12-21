@@ -305,7 +305,10 @@ navigation messages, including QZSS L1S and BeiDou B-CNAV1 (section 8).
 the receiver's broadcast check result even when that check failed. The outer SBF CRC
 must still pass. L6D and L6E carry 2000 bits each in 63 words, with separate source
 values 1 and 2. NAVICRaw carries a 292-bit L5 subframe in ten words. The collector
-does not yet decode these messages or infer satellite health from them.
+checks L6 parity and transmitter identity, and decodes the service header.
+It checks NavIC CRC-24Q and decodes the subframe fields. See the
+[regional satellite fields](../../docs/OUTPUT.md) for the results. They
+do not change the integrity detector or satellite health.
 
 **Front-end gains at the collector.** From each ReceiverStatus the collector takes the front
 ends' gains and learns a baseline for each one: the median of its quiet minutes over six

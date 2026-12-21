@@ -415,8 +415,7 @@ Table 20-X. Two application differences, neither a change of algorithm form:
   `0 ≤ t < 86400` wrap — i.e. the constellation's own TOW, exactly as GPS uses GPS time.
 
 `gnss/iono.Klobuchar` therefore computes the NavIC model as-is: pass IRNSS TOW and read the
-result as **L5** delay. Wiring awaits the deferred NavIC frame decoder (MT11 carries the
-α/β). NavIC additionally broadcasts a regional **grid** iono model for Indian-region L5
+result as **L5** delay. The decoder exposes MT11 α/β. Applying them awaits live validation. NavIC additionally broadcasts a regional **grid** iono model for Indian-region L5
 users (MT5 GIVD/GIVEI over IGPs, algorithm in App. D — SBAS-style IPP interpolation); that
 is a separate model and a separate follow-up, not a Klobuchar variant.
 

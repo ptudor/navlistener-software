@@ -3,7 +3,7 @@
 **Headline:** a self-contained, I/O-free, Apache-2.0 Go module that turns raw broadcast
 navigation frames and a timestamp into satellite positions, clock corrections, and geometry —
 for supported GPS, GLONASS, Galileo, BeiDou, and QZSS signals. It also decodes SBAS L1
-headers and the MT0 health indication; NavIC decoding remains deferred. Every line of math in it is
+headers, the MT0 health indication, QZSS L6 headers and NavIC L5 subframes. Every line of math in it is
 authored from the public Interface Control Documents. It provides the numerical core of `navlistener` and
 it is deliberately its own module, so anything can link it.
 
@@ -137,9 +137,7 @@ This is what UBX-RXM-SFRBX carries, so ingest needs no remap and the feeds emit 
 - `Letter()` returns the RINEX 3.x / IGS letter, or `'?'` for IMES and unknown ids.
 - `String()` returns the lowercase name used for metric labels and per-constellation feed counts.
 - `Valid()` is true for every well-formed constellation id — everything except IMES (never
-  emitted) and out-of-range values. It is id-plausibility, not decode support: NavIC is `Valid`
-  so its frames pass ingest and get counted (`navic_deferred`) even though its decoder is a
-  deferred stub.
+  emitted) and out-of-range values. Receiver and signal determine which decoder applies.
 
 **SV keys in the feeds are `name@sigid`** — `E14@0`, `J03@0`, `E14@3` for the same Galileo SV on
 E5a. Consumers key on the **numeric id** and never parse the letter.
@@ -180,7 +178,7 @@ cycles and no back-edges from a lower layer to a higher one.
 | **BeiDou** | B1I D1 NAV, B2a B-CNAV2 | Kepler + GEO branch | Cross-validated B1I against B2a on real frames. BDT-UTC and BDGIM coefficients decoded. |
 | **GLONASS** | L1OF/L2OF strings + almanac | RK4 (PZ-90) + analytic almanac | Cartesian state, not Kepler. Hamming-checked. |
 | **SBAS** | L1 C/A headers | — | Message type per GEO and the MT 0 "do not use" flag; correction bodies are augmentation payloads, not decoded. |
-| **NavIC** | — | Kepler constants present | **Deferred stub.** From-scratch signal format, and no receiver in the fleet can see NavIC to validate against. See `frame/navic.go`. |
+| **NavIC** | L5 SPS | Kepler constants present | The P3 supplies clock, orbit and secondary messages. Validation uses synthetic subframes. |
 
 Per-signal detail and the "decoded but not yet served" fields are in `frame/README.md` and
 `docs/CONSTELLATIONS.md`.

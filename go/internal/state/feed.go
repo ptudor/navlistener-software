@@ -7,6 +7,7 @@ import (
 
 	"github.com/ptudor/gnss"
 	"github.com/ptudor/gnss/accuracy"
+	"github.com/ptudor/gnss/frame"
 	"github.com/ptudor/gnss/geo"
 	"github.com/ptudor/gnss/gnsstime"
 	"github.com/ptudor/gnss/physconst"
@@ -20,14 +21,18 @@ import (
 
 // FeedSV is one satellite×signal entry in the svs feed (docs/OUTPUT.md §1.1).
 type FeedSV struct {
-	FullName         string `json:"full_name"`
-	Name             string `json:"name"`
-	GnssID           int    `json:"gnssid"`
-	SvID             int    `json:"svid"`
-	SigID            int    `json:"sigid"`
-	HealthCode       int    `json:"health_code"`
-	HealthIssueLevel int    `json:"health_issue_level"`
-	HealthSubcode    int    `json:"health_subcode"`
+	// Last independently checked page. No derived health or detector input.
+	QZSSL6           *frame.QZSSL6   `json:"qzss_l6,omitempty"`
+	NavICL5          *frame.NavICSPS `json:"navic_l5,omitempty"`
+	NavICPair        *NavICPair      `json:"navic_pair,omitempty"`
+	FullName         string          `json:"full_name"`
+	Name             string          `json:"name"`
+	GnssID           int             `json:"gnssid"`
+	SvID             int             `json:"svid"`
+	SigID            int             `json:"sigid"`
+	HealthCode       int             `json:"health_code"`
+	HealthIssueLevel int             `json:"health_issue_level"`
+	HealthSubcode    int             `json:"health_subcode"`
 	// GalileoSHS/DVS preserve the exact signal-specific broadcast inputs. The
 	// derived GalileoSISStatus applies GAL-OS-SDD-1.3 Table 6 across
 	// dummy-message state, SHS, DVS and SISA: healthy, marginal, unhealthy,
@@ -288,6 +293,7 @@ type SBASEntry struct {
 // FeedSVs builds the svs feed as of now (docs/OUTPUT.md §1.1).
 func (s *Store) FeedSVs(now time.Time) map[string]FeedSV {
 	out := s.feedSVs(now, s.receivedSignalTimes())
+	s.includeRegional(out, now)
 	s.mergeStationReception(out, now)
 	return out
 }
@@ -1387,16 +1393,11 @@ func healthFor(g gnss.GNSSID, sig, raw int) (code, level int) {
 			// finding — see regression fix before re-litigating.
 			return 1, 0
 		}
+	case gnss.NavIC:
+		// The two SPS flags are served as broadcast in the clock fields.
+		// Avoid assigning ranging health from a message fragment.
+		return 0, 0
 	default:
-		// NavIC — UNREACHABLE placeholder : the decoder is a tracked
-		// stub (regression fix, gnss/frame/navic.go), nothing ever creates a NavIC
-		// svState, and this GPS-flavored opaque mapping was never ICD-derived.
-		// The IRNSS SPS ICD does NOT define a 6-bit health word: NavIC health
-		// is two ONE-BIT flags — "L5 flag" and "S flag", 1 = "Some or all
-		// navigation data on [that] SPS signal are bad" (NAVIC-SPS-L5S
-		// §6.2.1.6 Table 24). When the decoder lands, replace this arm with a
-		// per-signal Table 24 mapping (the CNAV per-carrier arms above are the
-		// shape to follow); do not let this placeholder go live as-is.
 		if raw == 0 {
 			return 1, 0
 		}

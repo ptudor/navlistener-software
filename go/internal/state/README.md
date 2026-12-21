@@ -108,7 +108,8 @@ One frame in, one fold. The dispatch routes on `(gnssId, sigId)`:
 | QZSS sigId 1 (L1S) | `applyQZSSL1S` | Reception at `J##@1`; the message goes to the L1S state. |
 | GLONASS | `applyGLONASS` | Strings, plus almanac pairs. |
 | SBAS | `applySBAS` | Message-type tracking and MT 0. |
-| NavIC | — | Counted under `navic_deferred` and dropped. |
+| NavIC L5 | SBF 4093 | Clock, orbit and secondary messages. The u-blox mapping remains deferred. |
+| QZSS L6D/E | SBF 4270/4271 | Service and first Compact SSR headers, complete masks, reception and capabilities. |
 
 Two guards run before any decode:
 

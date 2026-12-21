@@ -298,11 +298,8 @@ Corroboration of globally-visible SVs is the *defensive* win. The *offensive* wi
 
 - A `trusted` Tokyo peer is your **only** source of QZSS L1S and disaster messages from a
   European root — a signal `collector-host` cannot hear at all.
-- **This is the concrete unlock for NavIC.** NavIC is a signposted stub today (
-  `gnss/frame/navic.go` → `ErrNavICDeferred`) *precisely because "no receiver in the fleet can
-  see NavIC to validate it."* A directly-peered Indian collector **is** that live NavIC stream —
-  federation is what retires the deferral and lets `DecodeNavICSPS` be finished and validated
-  against real IRNSS SPS frames (`docs/CONSTELLATIONS.md`).
+- An Indian peer can supply live NavIC L5 pages to validate the SPS decoder
+  against local broadcasts (`docs/CONSTELLATIONS.md`).
 - Regional SBAS, per-hemisphere GEO visibility, and multi-station spoofing corroboration
   (`docs/DEFENSE-PNT.md` — a jammer seen by one station and not its neighbor is diagnostic) all
   improve monotonically with peer geographic diversity.
