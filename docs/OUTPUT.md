@@ -88,7 +88,7 @@ Current consumer behaviors, pinned 2026-07-07 (migration facts, not design const
   `https://intsat.space/api/svs.json` and `https://intsat.space/gnss/api/v1.1/almanac`,
   multiplies almanac ECEF by 1000 (`AlmanacEntry.EcefMeters`), tolerates `healthissue` as
   bool-or-int (`FlexibleBoolConverter`), and resolves GLONASS positions from the almanac.
-  Its gnssid table (`Gnss.cs`/`GNSS.swift`) is **wrong at 4 and 7** (`4=NavIC`, `7=KASS`).
+  The Swift and Windows maps now preserve NavIC ID 7 and omit terrestrial IMES (4).
 - **intsat**: `gnss-history-collect` fetches the five galmon feeds via `internal/fetch`
   (upstream `[upstream] base_url`, **currently `http://localhost/api`** — an Apache
   `mod_cache` proxy fronting galmon.eu); its own detector is a galmonmon port; `serve/v11.go`
@@ -1100,16 +1100,16 @@ succeeds; reverting is a config change.
 
 | Consumer | Required change |
 |---|---|
-| **mapintsat** `Gnss.cs` / `GNSS.swift` | Fix the gnssid table: **7 = NavIC, 5 = QZSS, 4 = IMES (never emitted)**. Today it labels `4=NavIC`, `7=KASS` — KASS is an SBAS *provider* (PRN 134 under gnssid 1), not a constellation. Must land before NavIC SVs appear in any feed. |
+| **mapintsat** constellation IDs | Implemented in both map clients. NavIC uses ID 7, QZSS uses 5, and IMES (4) has no orbit. KASS uses SBAS (1). |
 | **mapintsat** `FeedClient`/models | Fetch v2; almanac is metres (drop `EcefMeters`'s ×1000); fields are single-typed (drop `FlexibleBoolConverter`/`FlexibleIntConverter` usage for this feed). |
 | **intsat** collect | Use the v2 feed client; upstream stays one `base_url` config key. |
 | **intsat** detect | Retire the galmonmon-port detector; consume `gnss_events` produced by us. Until then, its thresholds were verified equal to INTEGRITY.md §2 (2026-07-07). |
-| **intsat** model/constants | Add QZSS (5) and NavIC (7) constellation constants and monitored signals (5,0), (7,0); adopt the two new event types (`qzss_health`, `navic_health`). |
+| **intsat** model/constants | QZSS (5) and NavIC (7) now retain their IDs. Remaining detector work includes monitoring (5,0) and (7,0) and handling `qzss_health` and `navic_health`. |
 | **intsat** glonass TLE shim | Retire `internal/glonass` (CelesTrak SGP4 synthesis) — v2 carries real GLONASS positions from broadcast ephemeris/almanac. |
 | **intsat** frontend / v1.1 | The v1.1 tier is intsat's to sunset; `useHealth.js` numbering already matches §2.2 (no change). |
 
-No client parses SV-name letters anywhere (verified — they key on numeric `gnssid` and treat
-names as opaque strings), so the `J`/`I` names flow through with zero client work.
+For event links that only carry an SV name, resolve `J` to 5 and `I` to 7.
+Keep the original signal ID when selecting the source record.
 
 ### Current station conditions and stream reconciliation
 

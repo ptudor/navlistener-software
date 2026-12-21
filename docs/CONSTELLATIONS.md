@@ -35,13 +35,14 @@ natively (no remap on ingest) and which our feeds emit (`docs/OUTPUT.md §0`):
 |---|---|---|---|---|---|---|---|
 | 0 | 1 | 2 | 3 | 4 *(never emitted)* | **5** | 6 | **7** |
 
-- **SV-name letters:** `G` GPS, `S` SBAS, `E` Galileo, `C` BeiDou, `R` GLONASS, **`J` QZSS**,
-  **`I` NavIC** — the RINEX 3.x / IGS letters. No consumer parses letters (verified: clients
-  key on the numeric `gnssid` and treat SV names as opaque map keys), so `J`/`I` names carry
-  zero client work.
-- **Consumer conformance:** mapintsat's `Gnss.cs`/`GNSS.swift` currently mislabel `4 = NavIC`
-  and `7 = KASS` (KASS is an SBAS *provider* on PRN 134 under gnssid 1, not a constellation);
-  that table is fixed per `docs/OUTPUT.md §6.1` before NavIC SVs appear in feeds.
+Use the numeric `gnssid` when present. For events carrying only an SV name, map the
+RINEX prefix explicitly. The prefixes in ID order are `G`, `S`, `E`, `C`, a gap at
+4 for terrestrial IMES, then `J` (QZSS), `R` (GLONASS), and `I` (NavIC).
+For example, `I04` has `gnssid=7` and `svid=4`. KASS uses SBAS (`gnssid=1`, prefix `S`).
+
+Signal numbers depend on the source. For Galileo, the collector emits E5a F/NAV
+at `@3` and E5b I/NAV at `@5`. [Galmon](https://github.com/berthubert/galmon/blob/master/septool.cc#L28-L36)
+uses `@6` and `@5` respectively. The u-blox receiver signal ID 6 denotes E5b Q.
 
 ---
 
