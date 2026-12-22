@@ -688,7 +688,7 @@ or `PRESSURE_BMP580`, which shares its register map and chip ID, where that part
 an INA3221 rail monitor at `0x41` (`POWER_INA3221`) that measures +5V after the input eFuse,
 `3V3_GNSS` and `3V3_SYS` through the board's shunts; each report carries the three
 voltages and currents as tag 16, see
-[the rail monitor tag](../docs/OBSERVER-TELEMETRY.md#zedx20-rail-monitor-tag-16-version-1).
+[the rail monitor tag](../docs/OBSERVER-TELEMETRY.md#ina3221-rail-monitor-tag-16-version-1).
 Both parts sit on `3V3_SENS`; after a power cycle of that rail each is identified and
 configured again at the next sample.
 

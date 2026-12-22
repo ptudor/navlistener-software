@@ -311,6 +311,12 @@ expired sample omits the object. The collector accepts samples under the
 station's current attributed grant and clears them on withdrawal. A sensor
 report cannot create a public receiver or increase its GNSS station count.
 
+For the ZED/X20 and mosaic P3, the `sensor` name identifies the rail for each
+bus voltage, current and shunt voltage reading. The names are
+`INA3221 CH1 (5 V input)`, `INA3221 CH2 (GNSS + antenna)` and
+`INA3221 CH3 (ESP32 + panel logic)`. Other shunt layouts retain the channel
+number alone after `INA3221`.
+
 `rf` holds `rf_trust`, the C/N₀ fit (`cn0_mean_db_hz`, `cn0_elev_resid_var`, `num_sats`)
 and, by the station's receiver, `bands` or `front_ends`. A u-blox band has `block`, `agc`,
 `agc_departure`, `cw_suppress`, `noise_level`, `jam_state` and `ant_status`. A Septentrio

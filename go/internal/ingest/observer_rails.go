@@ -2,11 +2,11 @@ package ingest
 
 import "encoding/binary"
 
-// BoardRails is the ZED/X20's INA3221 rail monitor (tag 16): per channel, the voltage at the
-// load side of the shunt and the voltage across it, each a mean over one 0.42 s averaging
-// cycle, with the board's shunt resistance. Current is shunt voltage over resistance. The
-// X20's channels are +5V after the input eFuse (20 mOhm), 3V3_GNSS after its regulator
-// (50 mOhm; the receiver and the antenna feed) and 3V3_SYS (20 mOhm).
+// BoardRails holds INA3221 readings (tag 16). Each channel reports the shunt
+// resistance and the load-side and shunt voltages averaged over one 0.42 s cycle.
+// The ZED/X20 and mosaic P3 measure +5V after the input eFuse (20 mOhm),
+// 3V3_GNSS (50 mOhm, receiver and antenna feed) and 3V3_SYS (20 mOhm,
+// ESP32 and panel logic), in that order.
 type BoardRails struct {
 	State    string      `json:"state"`
 	Channels []BoardRail `json:"channels"`

@@ -232,6 +232,23 @@ func (s *Store) PublicStation(id string, now time.Time) (config.PublicStation, *
 	return p, last
 }
 
+// The X20 and mosaic P3 share the same tag 16 channel order. Keep the
+// channel number alone for boards with a different shunt layout.
+func railSensorName(channels []ingest.BoardRail, channel int) string {
+	if len(channels) == 3 && channels[0].ShuntMilliohms == 20 &&
+		channels[1].ShuntMilliohms == 50 && channels[2].ShuntMilliohms == 20 {
+		switch channel {
+		case 1:
+			return "INA3221 CH1 (5 V input)"
+		case 2:
+			return "INA3221 CH2 (GNSS + antenna)"
+		case 3:
+			return "INA3221 CH3 (ESP32 + panel logic)"
+		}
+	}
+	return fmt.Sprintf("INA3221 CH%d", channel)
+}
+
 // Only measured environmental and electrical quantities cross the publication boundary.
 // Model names derived from a manifest are selected from known parts.
 func sensorReadings(d *ingest.ObserverDetails) []SensorReading {
@@ -288,7 +305,7 @@ func sensorReadings(d *ingest.ObserverDetails) []SensorReading {
 	}
 	if rails := d.Rails; rails != nil {
 		for _, rail := range rails.Channels {
-			sensor := fmt.Sprintf("INA3221 CH%d", rail.Channel)
+			sensor := railSensorName(rails.Channels, rail.Channel)
 			add(sensor, "bus_voltage", "V", rail.BusVolts)
 			if rail.CurrentAmps != nil {
 				ma := *rail.CurrentAmps * 1000

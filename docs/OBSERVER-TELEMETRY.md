@@ -86,8 +86,8 @@ measurement has changed from the last queued report by at least:
 | Humidity-heater state or run count | Any change |
 | MAX thermocouple | 1 °C; any change in its faults |
 | MAX IMU or magnetometer availability, still/moving state, FIFO overflows or realignments | Any change |
-| ZED/X20 rail voltage | 50 mV |
-| ZED/X20 rail current | 25 mA; any change in the monitor's availability |
+| INA3221 rail voltage | 50 mV |
+| INA3221 rail current | 25 mA or any change in the monitor's availability |
 | Listed barometer part | Any change |
 
 Ordinary change reports have a one-minute minimum interval. Comparing against
@@ -144,9 +144,9 @@ The M9's "no spoofing indicated" state is not proof of authentic reception; see
   chip ID too, so the manifest names the part; tag 15 reports it. Its readings fill
   the environment component's barometer slot. A conversion that fails, as after a
   `3V3_SENS` power cycle, sends the part through identification again.
-- ZED/X20 INA3221 rail monitor at `0x41` (tag 16): continuous 1.1 ms shunt and bus
-  conversions, 64-sample averages, so each reading is the mean of one 0.42 s cycle,
-  taken once the part reports a completed cycle. Bus voltage is measured at the
+- The ZED/X20 and mosaic P3 use an INA3221 at `0x41` (tag 16). It averages 64
+  continuous 1.1 ms shunt and bus conversions per channel. Each reading is the
+  mean of one completed 0.42 s cycle. Bus voltage is measured at the
   load side of each shunt, in 8 mV steps; shunt voltage in 40 µV steps, signed. The
   board's shunts give current: +5V after the input eFuse through 20 mΩ, `3V3_GNSS`
   after its regulator through 50 mΩ (the receiver and the antenna feed), and
@@ -371,7 +371,7 @@ invalid lengths/enums/ranges, and trailing partial TLVs are rejected.
 | 13 motion | 95 | MAX board ICM-45686 and MMC34160PJ summary; layout below |
 | 14 humidity sensor | 2 | version U8 = 1, part U8: not listed=0, HDC2080=1, HDC2022=2, both listed=3 |
 | 15 pressure sensor | 2 | version U8 = 1, part U8 in tag 1's barometer slot: not listed=0, BMP388=1, BMP580=2, BMP581=3, more than one listed=4, BMP384=5 |
-| 16 rails | 27 | ZED/X20 INA3221 rail monitor; layout below |
+| 16 rails | 27 | ZED/X20 and mosaic P3 INA3221 rail monitor |
 | 17 reception | 76 | Current edge assessment against a collector forecast; [layout and rules](RECEPTION.md) |
 | 18 reception event | 76 | A retained local journal transition; never advances the live evaluator |
 | 19 snapshot result | 12 | Version, result status, completed scopes, reserved zero, request ID; [contract](RECEPTION.md#repoll-and-submit) |
@@ -668,7 +668,7 @@ come from RFStatus: jamming is OK without detected interference, and with it war
 holds and critical without one; spoofing is an indication when either authenticity flag is set.
 The receiver never reports multiple indications (3).
 
-## ZED/X20 rail monitor (tag 16, version 1)
+## INA3221 rail monitor (tag 16, version 1)
 
 Each environmental report carries tag 16 when the manifest lists the INA3221
 (`POWER_INA3221`) on a board with rail shunts; other boards omit it. Multi-byte
@@ -683,9 +683,19 @@ fields are big-endian.
 | 5, 13, 21 | I32 each | Channels 1-3 shunt voltage, µV, in 40 µV steps, −163840…163800 |
 | 9, 17, 25 | U16 each | Channels 1-3 shunt resistance, mΩ; 0 marks a channel the board does not use |
 
-Current is shunt voltage divided by resistance (µV / mΩ = mA). On the ZED/X20,
-channel 1 is +5V, channel 2 `3V3_GNSS` and channel 3 `3V3_SYS`. A channel that is not
-valid has zero voltages; its resistance is still reported.
+Current is shunt voltage divided by resistance (µV / mΩ = mA). An invalid
+channel still reports its shunt resistance with both voltages set to zero.
+
+The ZED/X20 and mosaic P3 share the same channel assignments.
+
+| Channel | Rail | What it measures |
+|---|---|---|
+| CH1 | `+5V` | Whole-board input after the eFuse |
+| CH2 | `3V3_GNSS` | GNSS receiver and antenna feed |
+| CH3 | `3V3_SYS` | ESP32 and panel logic |
+
+CH1 includes the loads on CH2 and CH3 as well as the separate sensor supply
+(`3V3_SENS`). The INA3221 has no dedicated channel for that supply.
 
 ## Regulator spreader and Wi-Fi throttle (tag 23, version 1)
 
