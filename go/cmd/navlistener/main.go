@@ -375,6 +375,11 @@ func run() int {
 		return st.ReceptionForecast(site, now)
 	})
 	if pushSrv != nil {
+		for observer, profile := range cfg.Serve.PublicStations {
+			if profile.Sensors {
+				stationManager.RequestInitialSensors(observer)
+			}
+		}
 		pushSrv.SetReception(stationManager)
 		if len(cfg.Attention) > 0 {
 			pushSrv.SetAttention(cfg.Attention.Lease)

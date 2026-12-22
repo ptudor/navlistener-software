@@ -68,12 +68,13 @@ type station struct {
 	lastForecastWarn    time.Time
 }
 type Manager struct {
-	mu       sync.Mutex
-	stations map[string]*station
-	forecast Forecast
-	token    []byte
-	auth     controlauth.Limiter
-	log      *slog.Logger
+	mu             sync.Mutex
+	stations       map[string]*station
+	initialSensors map[string]string // opted-in observer to current session, until the first poll
+	forecast       Forecast
+	token          []byte
+	auth           controlauth.Limiter
+	log            *slog.Logger
 }
 
 // SetLogger directs this manager's log lines; without it they go through
@@ -151,9 +152,24 @@ func (m *Manager) MarkPowerModelSaved(observer string, revision uint64) {
 		s.savedRevision = revision
 	}
 }
+
+// RequestInitialSensors queues one environment poll after collector startup.
+// Sensor publication does not require a surveyed reception site.
+func (m *Manager) RequestInitialSensors(observer string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.initialSensors == nil {
+		m.initialSensors = make(map[string]string)
+	}
+	m.initialSensors[observer] = ""
+}
+
 func (m *Manager) BeginSession(c identity.ObserverContext, session string, version uint8) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, ok := m.initialSensors[c.ObserverID]; ok {
+		m.initialSensors[c.ObserverID] = session
+	}
 	if s := m.stations[c.ObserverID]; s != nil {
 		s.session = session
 		s.receptionVersion = version
@@ -167,10 +183,34 @@ func (m *Manager) BeginSession(c identity.ObserverContext, session string, versi
 		s.availability, s.power = measurementOrder{}, measurementOrder{}
 	}
 }
+
+func snapshotRequest(id uint64, scopes uint8, expires int64) []byte {
+	request := make([]byte, 20)
+	request[0], request[1] = 1, scopes
+	binary.BigEndian.PutUint64(request[4:], id)
+	binary.BigEndian.PutUint64(request[12:], uint64(expires))
+	return request
+}
+
+// Called with m.mu held from the authenticated control poll. The normal
+// check-in covers a missed request, so reconnects never repeat it.
+func (m *Manager) initialSensorRequest(c identity.ObserverContext, session string, now time.Time) []byte {
+	if session == "" || m.initialSensors[c.ObserverID] != session || !c.PublicAttributed() {
+		return nil
+	}
+	delete(m.initialSensors, c.ObserverID)
+	return snapshotRequest(uint64(now.UnixNano()), 1, now.Unix()+30)
+}
+
 func (m *Manager) Pending(c identity.ObserverContext, session string, now time.Time) ([]byte, []byte, []byte) {
 	m.mu.Lock()
 	s := m.stations[c.ObserverID]
-	if s == nil || s.session != session {
+	if s == nil {
+		request := m.initialSensorRequest(c, session, now)
+		m.mu.Unlock()
+		return nil, nil, request
+	}
+	if s.session != session {
 		m.mu.Unlock()
 		return nil, nil, nil
 	}
@@ -222,12 +262,10 @@ func (m *Manager) Pending(c identity.ObserverContext, session string, now time.T
 			}
 		}
 	}
-	if s.request != 0 && s.result == nil && s.expires > now.Unix() {
-		request = make([]byte, 20)
-		request[0] = 1
-		request[1] = s.scopes
-		binary.BigEndian.PutUint64(request[4:], s.request)
-		binary.BigEndian.PutUint64(request[12:], uint64(s.expires))
+	if s.request == 0 {
+		request = m.initialSensorRequest(c, session, now)
+	} else if s.result == nil && s.expires > now.Unix() {
+		request = snapshotRequest(s.request, s.scopes, s.expires)
 	}
 	return forecast, power, request
 }

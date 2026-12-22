@@ -311,11 +311,25 @@ expired sample omits the object. The collector accepts samples under the
 station's current attributed grant and clears them on withdrawal. A sensor
 report cannot create a public receiver or increase its GNSS station count.
 
-For the ZED/X20 and mosaic P3, the `sensor` name identifies the rail for each
-bus voltage, current and shunt voltage reading. The names are
-`INA3221 CH1 (5 V input)`, `INA3221 CH2 (GNSS + antenna)` and
-`INA3221 CH3 (ESP32 + panel logic)`. Other shunt layouts retain the channel
-number alone after `INA3221`.
+INA3221 bus voltage, current and shunt voltage readings include the one-based
+integer `channel`. The collector also supplies a stable `rail` identifier for
+the ZED/X20 and mosaic P3 shunt layout.
+
+| `channel` | `rail` | `sensor` |
+|---|---|---|
+| 1 | `+5V` | INA3221 CH1 (5 V input) |
+| 2 | `3V3_GNSS` | INA3221 CH2 (GNSS + antenna) |
+| 3 | `3V3_SYS` | INA3221 CH3 (ESP32 + panel logic) |
+
+Clients can translate the description using `rail` and display it alongside
+the channel number. Use `sensor` verbatim if either field is missing or
+unrecognized. Other shunt layouts omit `rail`. Other sensor types omit both
+fields.
+
+After startup the collector asks each eligible station for one fresh
+environment sample over its authenticated connection. The public feed
+waits for live measurements and applies the same eleven-minute freshness
+limit even when a station cannot answer that request.
 
 `rf` holds `rf_trust`, the C/N₀ fit (`cn0_mean_db_hz`, `cn0_elev_resid_var`, `num_sats`)
 and, by the station's receiver, `bands` or `front_ends`. A u-blox band has `block`, `agc`,

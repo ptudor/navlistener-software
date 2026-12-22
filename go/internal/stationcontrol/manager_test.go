@@ -33,6 +33,54 @@ func fixture(now time.Time) (*Manager, identity.ObserverContext) {
 	return m, cx
 }
 
+func TestInitialSensorRequest(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, surveyed := range []bool{false, true} {
+		m, c := fixture(now)
+		if !surveyed {
+			c.ObserverID = "unsurveyed"
+		}
+		c.Publication.AggregateUse = identity.AggregatePublicAttributed
+		noRequest := func(session string) {
+			t.Helper()
+			if _, _, r := m.Pending(c, session, now); r != nil {
+				t.Fatalf("unexpected sensor request for %q on %q: %x", c.ObserverID, session, r)
+			}
+		}
+		m.BeginSession(c, "no-profile", 2)
+		noRequest("no-profile")
+		m.RequestInitialSensors(c.ObserverID)
+		c.Publication.AggregateUse = identity.AggregatePublicAnonymous
+		m.BeginSession(c, "anonymous", 2)
+		noRequest("anonymous")
+		c.Publication.AggregateUse = identity.AggregatePublicAttributed
+		m.BeginSession(c, "current", 2)
+		noRequest("anonymous")
+		_, _, r := m.Pending(c, "current", now)
+		if len(r) != 20 || !bytes.Equal(r[:4], []byte{1, 1, 0, 0}) ||
+			binary.BigEndian.Uint64(r[4:]) == 0 || binary.BigEndian.Uint64(r[12:]) != uint64(now.Unix()+30) {
+			t.Fatalf("initial environment poll for %q: %x", c.ObserverID, r)
+		}
+		noRequest("current")
+		m.BeginSession(c, "reconnected", 2)
+		noRequest("reconnected")
+	}
+}
+
+func TestInitialSensorRequestYieldsToOperator(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	m, c := fixture(now)
+	m.RequestInitialSensors(c.ObserverID)
+	c.Publication.AggregateUse = identity.AggregatePublicAttributed
+	m.BeginSession(c, "current", 2)
+	s := m.stations[c.ObserverID]
+	s.request, s.scopes, s.expires = 99, 7, now.Unix()+20
+	_, _, r := m.Pending(c, "current", now)
+	if !bytes.Equal(r, snapshotRequest(99, 7, s.expires)) {
+		t.Fatalf("operator request replaced: %x", r)
+	}
+}
+
 func TestIndependentAlarmAndUnknownRecovery(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	m, cx := fixture(now)

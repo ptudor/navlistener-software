@@ -260,6 +260,14 @@ recovery also requests a bounded receiver/environment snapshot.
 
 ## Repoll and submit
 
+After collector startup, the first authenticated control poll for a station
+with public sensor reporting enabled and a current attributed grant requests
+one environment sample (scope 1). This works without a surveyed reception
+site. The request expires after 30 seconds. The collector sends it once,
+leaves operator requests in place and relies on the next ordinary check-in
+if the station cannot respond. It never restores public readings from private
+history.
+
 `POST /gnss/api/v2/station-snapshot` accepts a separate operator bearer credential
 whose hash is configured above. Read credentials do not authorize commands. This
 endpoint requires HTTPS at the collector's API front and rejects browser Origin

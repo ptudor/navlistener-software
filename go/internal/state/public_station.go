@@ -94,6 +94,8 @@ type SensorReading struct {
 	Quantity string  `json:"quantity"`
 	Value    float64 `json:"value"`
 	Unit     string  `json:"unit"`
+	Channel  int     `json:"channel,omitempty"`
+	Rail     string  `json:"rail,omitempty"`
 }
 
 // ConfigurePublicStations is called on the public projection before the decoder starts.
@@ -234,19 +236,19 @@ func (s *Store) PublicStation(id string, now time.Time) (config.PublicStation, *
 
 // The X20 and mosaic P3 share the same tag 16 channel order. Keep the
 // channel number alone for boards with a different shunt layout.
-func railSensorName(channels []ingest.BoardRail, channel int) string {
+func railSensor(channels []ingest.BoardRail, channel int) (name, rail string) {
 	if len(channels) == 3 && channels[0].ShuntMilliohms == 20 &&
 		channels[1].ShuntMilliohms == 50 && channels[2].ShuntMilliohms == 20 {
 		switch channel {
 		case 1:
-			return "INA3221 CH1 (5 V input)"
+			return "INA3221 CH1 (5 V input)", "+5V"
 		case 2:
-			return "INA3221 CH2 (GNSS + antenna)"
+			return "INA3221 CH2 (GNSS + antenna)", "3V3_GNSS"
 		case 3:
-			return "INA3221 CH3 (ESP32 + panel logic)"
+			return "INA3221 CH3 (ESP32 + panel logic)", "3V3_SYS"
 		}
 	}
-	return fmt.Sprintf("INA3221 CH%d", channel)
+	return fmt.Sprintf("INA3221 CH%d", channel), ""
 }
 
 // Only measured environmental and electrical quantities cross the publication boundary.
@@ -255,12 +257,12 @@ func sensorReadings(d *ingest.ObserverDetails) []SensorReading {
 	var rows []SensorReading
 	add := func(sensor, quantity, unit string, v *float64) {
 		if v != nil && finite(*v) {
-			rows = append(rows, SensorReading{sensor, quantity, *v, unit})
+			rows = append(rows, SensorReading{Sensor: sensor, Quantity: quantity, Value: *v, Unit: unit})
 		}
 	}
 	pressure := func(sensor string, pa *uint32) {
 		if pa != nil {
-			rows = append(rows, SensorReading{sensor, "pressure", float64(*pa) / 100, "hPa"})
+			rows = append(rows, SensorReading{Sensor: sensor, Quantity: "pressure", Value: float64(*pa) / 100, Unit: "hPa"})
 		}
 	}
 	if e := d.Environment; e != nil {
@@ -305,14 +307,21 @@ func sensorReadings(d *ingest.ObserverDetails) []SensorReading {
 	}
 	if rails := d.Rails; rails != nil {
 		for _, rail := range rails.Channels {
-			sensor := railSensorName(rails.Channels, rail.Channel)
-			add(sensor, "bus_voltage", "V", rail.BusVolts)
+			name, id := railSensor(rails.Channels, rail.Channel)
+			addRail := func(quantity, unit string, value float64) {
+				if finite(value) {
+					rows = append(rows, SensorReading{Sensor: name, Channel: rail.Channel, Rail: id,
+						Quantity: quantity, Unit: unit, Value: value})
+				}
+			}
+			if rail.BusVolts != nil {
+				addRail("bus_voltage", "V", *rail.BusVolts)
+			}
 			if rail.CurrentAmps != nil {
-				ma := *rail.CurrentAmps * 1000
-				add(sensor, "current", "mA", &ma)
+				addRail("current", "mA", *rail.CurrentAmps*1000)
 			}
 			if rail.ShuntMicrovolts != nil {
-				rows = append(rows, SensorReading{sensor, "shunt_voltage", float64(*rail.ShuntMicrovolts), "µV"})
+				addRail("shunt_voltage", "µV", float64(*rail.ShuntMicrovolts))
 			}
 		}
 	}

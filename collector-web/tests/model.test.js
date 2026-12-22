@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { capabilityName, duration, framesPerMinute, groupSatellites, hasService, health, isHASSignal, isL1SSignal, l1sService, signalHealth, signalName, skyView, validateEnvelope } from '../src/model.js'
+import { capabilityName, duration, framesPerMinute, groupSatellites, hasService, health, isHASSignal, isL1SSignal, l1sService, sensorName, signalHealth, signalName, skyView, validateEnvelope } from '../src/model.js'
+
+test('rail labels use the reported channel and localized rail, with a verbatim fallback', () => {
+  const t = key => ({
+    'receiver.rails.input': 'Entrée 5 V',
+    'receiver.rails.gnss': 'GNSS + antenne',
+    'receiver.rails.system': 'ESP32 + logique du panneau',
+  })[key]
+  const sensor = 'label from collector'
+  assert.equal(sensorName({ sensor, channel: 1, rail: '+5V' }, t), 'INA3221 CH1 (Entrée 5 V)')
+  assert.equal(sensorName({ sensor, channel: 2, rail: '3V3_GNSS' }, t), 'INA3221 CH2 (GNSS + antenne)')
+  assert.equal(sensorName({ sensor, channel: 3, rail: '3V3_SYS' }, t), 'INA3221 CH3 (ESP32 + logique du panneau)')
+  for (const row of [{}, { channel: 2 }, { channel: 3, rail: 'future' }, { channel: 0, rail: '+5V' }]) {
+    assert.equal(sensorName({ sensor, ...row }, t), sensor)
+  }
+})
 
 test('satellites retain every signal health category and reception age', () => {
   const satellites = groupSatellites({ svs: {

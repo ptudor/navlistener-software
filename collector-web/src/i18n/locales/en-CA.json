@@ -206,6 +206,11 @@
     "measurement": "Measurement",
     "reading": "Reading",
     "waiting_for_sensors": "Waiting for a recent sensor sample.",
+    "rails": {
+      "input": "5 V input",
+      "gnss": "GNSS + antenna",
+      "system": "ESP32 + panel logic"
+    },
     "quantities": {
       "temperature": "Temperature",
       "humidity": "Relative humidity",

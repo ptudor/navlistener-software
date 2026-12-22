@@ -233,6 +233,18 @@ export function groupSatellites(feed, relays = [], l1sRelays = []) {
   return satellites
 }
 
+const railKeys = new Map([
+  ['+5V', 'receiver.rails.input'],
+  ['3V3_GNSS', 'receiver.rails.gnss'],
+  ['3V3_SYS', 'receiver.rails.system'],
+])
+
+export function sensorName({ sensor, rail, channel }, t) {
+  const key = railKeys.get(rail)
+  if (!key || !Number.isInteger(channel) || channel < 1 || channel > 3) return sensor
+  return `INA3221 CH${channel} (${t(key)})`
+}
+
 export function validateEnvelope(key, envelope) {
   const data = envelope?.data
   const time = Date.parse(envelope?.time)
