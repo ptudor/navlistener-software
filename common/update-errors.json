@@ -124,5 +124,11 @@
     "domain": 7,
     "reason": 1,
     "name": "TRIAL_ROLLED_BACK"
+  },
+  {
+    "symbol": "UP_RECEIVER_UNVERIFIED",
+    "domain": 8,
+    "reason": 1,
+    "name": "RECEIVER_VERSION_UNVERIFIED"
   }
 ]

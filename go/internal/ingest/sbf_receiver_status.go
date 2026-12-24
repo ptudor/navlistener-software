@@ -181,7 +181,9 @@ func attachSBFTelemetry(f *RawFrame) string {
 	switch f.MsgType {
 	case SBFPVTGeodeticBlock:
 		rev, ok := f.SBFRevision()
-		if !ok || rev > 2 {
+		// mosaic-G5 1.1.0 adds authentication bits to AlertFlag in
+		// revision 3. The position fields and their offsets are unchanged.
+		if !ok || rev > 3 {
 			return ""
 		}
 		sol, err := decodeSBFPosition(f.Bytes, rev)

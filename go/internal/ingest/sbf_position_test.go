@@ -62,3 +62,35 @@ func TestSBFPositionReplay(t *testing.T) {
 		t.Fatal("accepted NaN")
 	}
 }
+
+func TestSBFPositionRevision3(t *testing.T) {
+	body := make([]byte, 88)
+	binary.LittleEndian.PutUint32(body, 1000)
+	binary.LittleEndian.PutUint16(body[4:], 2400)
+	body[6], body[66], body[76] = 1, 19, 0x60 // Stand-alone, NrSV, both authentication flags.
+	binary.LittleEndian.PutUint16(body[82:], 45)
+	for _, tc := range []struct {
+		revision uint16
+		size     int
+		accept   bool
+	}{{3, 88, true}, {3, 80, false}, {4, 88, false}} {
+		raw := sbfWrap(tc.revision<<13|SBFPVTGeodeticBlock, body[:tc.size])
+		f, err := StoredFrame(StoredInput{Origin: "rf", Kind: "solution", Raw: raw})
+		if !tc.accept {
+			if err == nil {
+				t.Errorf("unexpected solution for %+v", tc)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := f.Solution.PVT
+		if p.NumSV != 19 || p.HAccMM != 450 || p.FixType != 3 || p.FixFlags != FixFlagOK {
+			t.Fatalf("wrong revision 3 position: %+v", p)
+		}
+		if wire, err := f.SBFWire(); err != nil || !bytes.Equal(wire, raw) {
+			t.Fatal("lost revision 3 alert flags", err)
+		}
+	}
+}

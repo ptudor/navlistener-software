@@ -65,20 +65,25 @@ its reply.
 | `scst, usec500` | the receiver time within 0.5 ms of GNSS time once FINETIME is set (2.3), which bounds the time accuracy in section 6 |
 | `spps, , , , , , 100` | a 100 ms xPPS pulse in place of the default 5 ms (3.2, `setPPSParameters`), so the board's PPS lamp and the panel's show each pulse, as they do on the u-blox boards. Only the width is named: the interval, polarity, delay, time scale and sync age stay as the receiver has them, and the pulse's leading edge, which carries the time, does not move |
 | `sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1` | the 1 Hz stream |
-| `sso, Res2, COM2, ReceiverSetup, OnChange` | the receiver's identity, every 60 s and on change |
-| `sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB1C+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5+QZSRawL1S, OnChange` | each navigation page as it is decoded (4.2.2), for the collector; a fixed interval would decimate them |
-| `sso, Res3, COM2, +QZSRawL6D, OnChange` | QZSS L6D messages (4270) |
-| `sso, Res3, COM2, +QZSRawL6E, OnChange` | QZSS L6E messages (4271) |
-| `sso, Res3, COM2, +NAVICRaw, OnChange` | NavIC L5 subframes (4093) |
+| `sso, Res2, COM2, ReceiverSetup, sec60` | the receiver's identity at its natural rate |
+| `sso, Res3, COM2, GPSRawCA, sec1` and one addition per page type | raw satellite navigation pages as they arrive |
 | `Res1` additions, one command per block at 1 Hz | ChannelStatus (4013) and DOP (4001) for the same epoch as PVTGeodetic |
 | `Res4` at five-second intervals | OutputLink (4091), then separate additions for QualityInd (4082), MeasExtra (4000) and GALAuthStatus (4245) |
+| `esoc, COM2, ReceiverSetup` | immediate identity and version, repeated if missing for 75 s |
 | `gst` | the satellites it may track, read as the constellation mask |
 
-Each configuration sets the base Res3 list first. The leading `+` adds one block to
-that list (3.1). If the receiver rejects one name, the earlier list stays in place
-and the observer continues with the next command. The three additions follow the
-[mosaic-G5 firmware reference guide v1.0.1, §4.2.2](https://docs.sparkfun.com/SparkFun_GNSS_mosaic-G5_P3/assets/component_documentation/firmware/v1.0.1/mosaic-G5%20Firmware%20v1.0.1%20Reference%20Guide.pdf#page=189).
-Live output of these blocks still needs confirmation at a site with the signals in view.
+The observer sets the base Res3 stream with GPSRawCA. It adds GPSRawL2C,
+GPSRawL5, GLORawCA, GALRawFNAV, GALRawINAV, GEORawL1, BDSRaw, BDSRawB1C,
+BDSRawB2a, QZSRawL1CA, QZSRawL2C, QZSRawL5, QZSRawL1S, QZSRawL6D,
+QZSRawL6E and NAVICRaw individually. A refused addition leaves the existing
+list intact. The [G5 guide, §3.2.13 and appendix B](https://www.septentrio.com/resources/mosaic-G5+P3/mosaic-G5+Firmware+v1.1.0+Reference+Guide.pdf#page=170)
+specifies that the receiver ignores the interval for these navigation pages
+and ReceiverSetup. Each follows its natural renewal rate. The explicit
+intervals avoid relying on `OnChange` streams during a cold start.
+
+The collector decodes PVTGeodetic through revision 3. That revision adds
+authentication bits to AlertFlag and preserves the position fields.
+The original SBF bytes remain available for replay.
 
 The settings are RAM-only, as on the u-blox path: nothing is saved to the receiver's boot
 configuration. `Res1` to `Res4` are streams the receiver never saves and resets at boot

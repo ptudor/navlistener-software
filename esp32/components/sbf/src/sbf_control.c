@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+static const char setup_once[] = "esoc, COM2, ReceiverSetup\r";
 static const char *const commands[] = {
     "scs, COM2, baud115200, bits8, No, bit1, RTS|CTS\r",
     "sdio, COM2, CMD, SBF\r",
@@ -12,13 +13,28 @@ static const char *const commands[] = {
     "scst, usec500\r",
     "spps, , , , , , 100\r",
     "sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1\r",
-    "sso, Res2, COM2, ReceiverSetup, OnChange\r",
-    "sso, Res3, COM2, GPSRawCA+GPSRawL2C+GPSRawL5+GLORawCA+GALRawFNAV+GALRawINAV+GEORawL1+BDSRaw+BDSRawB1C+BDSRawB2a+QZSRawL1CA+QZSRawL2C+QZSRawL5+QZSRawL1S, OnChange\r",
-    // Append one block per command (guide 3.1, setSBFOutput). A receiver that rejects
-    // a name keeps its base stream and can still accept the other additions.
-    "sso, Res3, COM2, +QZSRawL6D, OnChange\r",
-    "sso, Res3, COM2, +QZSRawL6E, OnChange\r",
-    "sso, Res3, COM2, +NAVICRaw, OnChange\r",
+    // A P3 can restart with only the timed streams active. Use explicit
+    // intervals for all four streams. These non-flexible blocks retain
+    // their natural renewal rates (G5 reference guide 3.2.13, appendix B).
+    "sso, Res2, COM2, ReceiverSetup, sec60\r",
+    // One name per command so an unsupported page cannot suppress others.
+    "sso, Res3, COM2, GPSRawCA, sec1\r",
+    "sso, Res3, COM2, +GPSRawL2C, sec1\r",
+    "sso, Res3, COM2, +GPSRawL5, sec1\r",
+    "sso, Res3, COM2, +GLORawCA, sec1\r",
+    "sso, Res3, COM2, +GALRawFNAV, sec1\r",
+    "sso, Res3, COM2, +GALRawINAV, sec1\r",
+    "sso, Res3, COM2, +GEORawL1, sec1\r",
+    "sso, Res3, COM2, +BDSRaw, sec1\r",
+    "sso, Res3, COM2, +BDSRawB1C, sec1\r",
+    "sso, Res3, COM2, +BDSRawB2a, sec1\r",
+    "sso, Res3, COM2, +QZSRawL1CA, sec1\r",
+    "sso, Res3, COM2, +QZSRawL2C, sec1\r",
+    "sso, Res3, COM2, +QZSRawL5, sec1\r",
+    "sso, Res3, COM2, +QZSRawL1S, sec1\r",
+    "sso, Res3, COM2, +QZSRawL6D, sec1\r",
+    "sso, Res3, COM2, +QZSRawL6E, sec1\r",
+    "sso, Res3, COM2, +NAVICRaw, sec1\r",
     // Match channel decisions and geometry to the fix. Keep the larger, per-signal
     // noise measurements on a slower stream. A refused name leaves the base intact.
     "sso, Res1, COM2, +ChannelStatus, sec1\r",
@@ -27,6 +43,7 @@ static const char *const commands[] = {
     "sso, Res4, COM2, +QualityInd, sec5\r",
     "sso, Res4, COM2, +MeasExtra, sec5\r",
     "sso, Res4, COM2, +GALAuthStatus, sec5\r",
+    setup_once,
     "gst\r",
 };
 enum {
@@ -223,6 +240,7 @@ void sbf_control_prompt(sbf_control_t *c)
 void sbf_control_block(sbf_control_t *c, const uint8_t *block, size_t length, int64_t now)
 {
     c->last_block_ms = now;
+    if (sbf_number(block) == SBF_RECEIVER_SETUP) c->setup_due_ms = now + SBF_CONTROL_SETUP_MS;
     if (c->state == SBF_CONTROL_STARTING) c->deadline = 0;
     uint32_t uptime_s;
     if (sbf_number(block) != SBF_RECEIVER_STATUS || !sbf_receiver_uptime(block, length, &uptime_s)) return;
@@ -274,6 +292,12 @@ sbf_action_t sbf_control_poll(sbf_control_t *c, int64_t now)
         return act(SBF_ACTION_RESET_OFF, NULL);
     case SBF_CONTROL_RUNNING:
         if (now - c->last_block_ms > SBF_CONTROL_SILENCE_MS) configure(c, now);
+        else if (now >= c->setup_due_ms) {
+            // Request only the missing identity. A healthy receiver must
+            // not be reset for an optional query that gets no answer.
+            c->setup_due_ms = now + SBF_CONTROL_SETUP_MS;
+            return act(SBF_ACTION_SEND, setup_once);
+        }
         return act(SBF_ACTION_NONE, NULL);
     case SBF_CONTROL_CONFIGURING:
         break;
@@ -336,6 +360,7 @@ sbf_action_t sbf_control_poll(sbf_control_t *c, int64_t now)
         if (++c->step == STEPS) {
             c->state = SBF_CONTROL_RUNNING;
             c->configurations++;
+            c->setup_due_ms = now + SBF_CONTROL_SETUP_MS;
             c->last_block_ms = now; // SBF has 30 s from here to start
         }
         if (!c->cts_on_due) return act(SBF_ACTION_NONE, NULL);

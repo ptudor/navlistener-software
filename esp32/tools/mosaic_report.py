@@ -15,10 +15,13 @@ SET LOCAL statement_timeout = '20s';
 WITH sample AS (
   SELECT received_at, source_session, msg_type AS block,
     CASE WHEN msg_type=5902 THEN substring(raw from 189 for 20) || substring(raw from 321 for 40)
+         WHEN msg_type=4007 THEN substring(raw from 1 for 8) || substring(raw from 67 for 1)
          ELSE raw END AS body
   FROM nav_frames
   WHERE source_id=:'observer' AND ts >= :'start'::timestamptz AND ts < :'stop'::timestamptz
-    AND msg_type IN (5902,4013,4001,4091)
+    AND (msg_type IN (5902,4013,4001,4091) OR
+         (msg_type=4007 AND octet_length(sbf_header)=8 AND (get_byte(sbf_header,5)>>5)=3
+          AND octet_length(raw)>=88))
   UNION ALL
   SELECT received_at, source_session, 4007,
          substring(raw from 9 for 8) || substring(raw from 75 for 1)
@@ -27,6 +30,7 @@ WITH sample AS (
     AND kind='solution' AND octet_length(raw)>=88
     AND substring(raw from 1 for 2)=decode('2440','hex')
     AND ((get_byte(raw,4)+256*get_byte(raw,5)) & 8191) = 4007
+    AND (get_byte(raw,5)>>5) <= 3
 )
 SELECT received_at, dense_rank() OVER (ORDER BY source_session), block, encode(body,'hex')
 FROM sample WHERE source_session IS NOT NULL ORDER BY received_at;

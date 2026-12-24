@@ -101,7 +101,7 @@ static unsigned p3_maintain(const nvf_update_command_t *cmd) {
         else {
             record.command_pending = false;
             if (!persist()) err = UP_STORAGE;
-            else if (!hooks.mosaic(image, P3_LENGTH)) err = UP_ARTIFACT;
+            else if (!hooks.mosaic(image, P3_LENGTH)) err = UP_RECEIVER_UNVERIFIED;
         }
     }
     esp_partition_munmap(handle);

@@ -45,6 +45,8 @@ func UpdateErrorName(domain, reason uint16) string {
 		return "SAFETY_COMMAND_DEADLINE"
 	case 458753:
 		return "TRIAL_ROLLED_BACK"
+	case 524289:
+		return "RECEIVER_VERSION_UNVERIFIED"
 	default:
 		return "UPDATE_UNKNOWN_ERROR"
 	}

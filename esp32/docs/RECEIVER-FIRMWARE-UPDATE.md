@@ -39,6 +39,13 @@ will fail verification.
    take down the origin copy. After interruption inspect the live version
    before issuing a fresh command. Never resume partway through a SUF.
 
+`RECEIVER_VERSION_UNVERIFIED` means the post-transfer identity check
+did not confirm the target. Build 32 also used `ARTIFACT_BAD_SIGNATURE`
+for this case. If a live P3 already reports 1.1.0, restore its telemetry
+and verify the serial number before closing maintenance. Do not reflash
+on a missing report. The observer requests ReceiverSetup immediately
+after configuration, independently of the recurring stream.
+
 The [receiver reference guide, section 1.20](https://www.septentrio.com/resources/mosaic-G5+P3/mosaic-G5+Firmware+v1.1.0+Reference+Guide.pdf#page=37)
 describes the loader and recovery timeout. An update can clear receiver
 settings. The observer reapplies its volatile COM2 configuration on restart.
@@ -68,7 +75,9 @@ archive. The report omits serial numbers and position coordinates.
 `matched_epochs` counts valid fixes paired with DOP and ChannelStatus in
 the same observer session, GNSS week and millisecond. Compare it with
 `valid_fixes` and `three_counts_agree`. The histogram uses the receiver's
-PVTGeodetic count for matched fixes. `distinct_satellites_used` counts
+PVTGeodetic count for matched fixes. Older collectors stored revision 3
+position blocks in the raw navigation archive. The report also reads those
+blocks and merges identical duplicates. `distinct_satellites_used` counts
 contributors across the whole window. ChannelStatus counts each tracked
 satellite once, in order of priority from used to rejected, waiting for
 ephemeris and unused. The public count of satellites heard uses navigation

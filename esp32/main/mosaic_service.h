@@ -72,7 +72,9 @@ static void service_quiet(int64_t duration)
 static bool service_mosaic(int64_t now)
 {
     if (verify_until_ms) {
-        bool fresh = sbf_setup_ms && sbf_status_known && sbf_ctl.state == SBF_CONTROL_RUNNING;
+        bool fresh = sbf_setup_ms && now - sbf_setup_ms < 150000 &&
+                     sbf_status_known && now - sbf_status_ms < 5000 &&
+                     sbf_ctl.state == SBF_CONTROL_RUNNING;
         if (!fresh && now < verify_until_ms) return false;
         bool ok = fresh && sbf_upgrade_verified(&before_upgrade, &sbf_identity);
         ESP_LOGI(TAG, "P3 upgrade %s -> %s, verified=%d", before_upgrade.version,

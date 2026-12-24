@@ -19,6 +19,7 @@ static size_t consumed, cutoff;
 static int status = 200;
 static bool cancelled, persisted, device_ok, fail_save;
 static unsigned installs;
+static bool unverified;
 static nvf_update_hooks_t hooks;
 static struct { nvf_update_status_t status; bool command_pending; } record;
 static const char checked_host[] = "updates.example.invalid";
@@ -86,7 +87,7 @@ int esp_http_client_read(void *c,char *data,int n) {
 static bool receiver(const uint8_t *b,size_t n) {
     if(!b)return device_ok;
     assert(b==flash+4096 && n==P3_LENGTH && persisted && !record.command_pending);
-    installs++;return true;
+    installs++;return !unverified;
 }
 int main(void) {
     hooks.device.profile=UP_CATALOG_FIELD;hooks.device.hardware_known=true;
@@ -112,6 +113,10 @@ int main(void) {
     cancelled=true;assert(!mosaic_job(&b));cancelled=false;
     fail_save=true;assert(!mosaic_job(&b) && !installs);fail_save=false;
     record.command_pending=true;persisted=false;
-    assert(mosaic_job(&b) && installs==1);
+    unverified=true;
+    assert(!mosaic_job(&b) && record.status.error==UP_RECEIVER_UNVERIFIED && installs==1);
+    assert(!record.command_pending);
+    unverified=false;record.command_pending=true;persisted=false;
+    assert(mosaic_job(&b) && installs==2);
     puts("P3 flash staging, scope, truncation, corruption, expiry and durable handoff passed");
 }

@@ -12,12 +12,12 @@
 //   spps, , , , , , 100                                a 100 ms pulse, long enough for the PPS lamps;
 //                                                      every other xPPS setting stays as the receiver has it
 //   sso, Res1, COM2, PVTGeodetic+ReceiverTime+MeasEpoch+SatVisibility+ReceiverStatus+RFStatus, sec1
-//   sso, Res2, COM2, ReceiverSetup, OnChange           the receiver's identity, every 60 s
-//   sso, Res3, COM2, ..., OnChange                     raw navigation pages, then separate
-//                                                      additions for QZSRawL6D, QZSRawL6E and NAVICRaw
-//   gst                                                the constellations it may track
+//   sso, Res2, COM2, ReceiverSetup, sec60              identity at its renewal rate
+//   sso, Res3, COM2, ..., sec1                         one non-flexible page type per command
 //   sso, Res1 additions: ChannelStatus and DOP at 1 Hz
 //   sso, Res4: OutputLink, QualityInd, MeasExtra and GALAuthStatus every 5 s
+//   esoc, COM2, ReceiverSetup                          immediate identity, repeat if overdue
+//   gst                                                the constellations it may track
 // The receiver never saves Res1 through Res4 and resets them at boot, so the observer's
 // output never lands in a saved configuration or in a stream someone set up on another port.
 //
@@ -64,6 +64,7 @@
 #define SBF_CONTROL_REPLY_MS          3000
 #define SBF_CONTROL_ESCAPE_MS         2000
 #define SBF_CONTROL_TRIES             3
+#define SBF_CONTROL_SETUP_MS          75000
 #define SBF_CONTROL_SILENCE_MS        30000
 #define SBF_CONTROL_RETRY_MS          30000
 #define SBF_CONTROL_STARTUP_MS        3000
@@ -103,7 +104,7 @@ typedef struct {
     bool sent, escaping, escape_next, reply_ok, reply_error, prompt;
     bool cts, cts_off_due, cts_on_due;
     int64_t deadline;
-    int64_t last_block_ms;
+    int64_t last_block_ms, setup_due_ms;
     bool reset_ever;
     int64_t last_reset_ms;
     bool uptime_known;

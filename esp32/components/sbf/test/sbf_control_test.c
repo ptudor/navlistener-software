@@ -89,7 +89,7 @@ static void run(sbf_control_t *c, rx_t *rx, esp_t *esp, int64_t *now, int64_t un
 {
     for (; *now <= until; *now += step) {
         // Several polls per instant, as the reading task polls more often than replies take.
-        for (int polls = 0; polls < 32; polls++) {
+        for (int polls = 0; polls < 64; polls++) {
             sbf_action_t a = sbf_control_poll(c, *now);
             if (a.kind == SBF_ACTION_NONE) continue;
             switch (a.kind) {
@@ -147,6 +147,28 @@ static void configuration_test(void)
     assert(c.state == SBF_CONTROL_RUNNING && rx.sent == steps);
 }
 
+static void identity_test(void)
+{
+    sbf_control_t c;
+    rx_t rx = {0};
+    esp_t esp = {0};
+    int64_t now = 0;
+    sbf_control_init(&c, true, now);
+    sbf_control_prompt(&c);
+    run(&c, &rx, &esp, &now, 100, 100);
+    assert(c.state == SBF_CONTROL_RUNNING);
+    // Keep receiving other blocks while the recurring identity is absent.
+    now = c.setup_due_ms;
+    c.last_block_ms = now;
+    sbf_action_t a = sbf_control_poll(&c, now);
+    assert(a.kind == SBF_ACTION_SEND && !strcmp(a.text, "esoc, COM2, ReceiverSetup\r"));
+    assert(sbf_control_poll(&c, now + 1).kind == SBF_ACTION_NONE);
+    const uint8_t setup[424] = {0x24, 0x40, 0, 0, 0x0e, 0x77, 0xa8, 1};
+    sbf_control_block(&c, setup, sizeof setup, now + 60000);
+    assert(sbf_control_poll(&c, now + SBF_CONTROL_SETUP_MS).kind == SBF_ACTION_NONE);
+    assert(c.state == SBF_CONTROL_RUNNING && c.configurations == 1 && !c.resets);
+}
+
 static void reply_test(void)
 {
     sbf_control_t c;
@@ -163,7 +185,7 @@ static void reply_test(void)
     // A receiver rejecting L6D still gets L6E, NavIC and the final satellite query.
     sbf_control_init(&c, true, 0);
     sbf_control_prompt(&c);
-    rx = (rx_t){.fail = "sso, Res3, COM2, +QZSRawL6D, OnChange"}; esp = (esp_t){0}; now = 0;
+    rx = (rx_t){.fail = "sso, Res3, COM2, +QZSRawL6D, sec1"}; esp = (esp_t){0}; now = 0;
     run(&c, &rx, &esp, &now, 100, 100);
     assert(c.state == SBF_CONTROL_RUNNING && c.command_errors == 1 && rx.sent == steps);
     assert(c.supported_known && c.supported == 0xef && !esp.reset_pulses);
@@ -440,6 +462,7 @@ static void forwarded_test(void)
     const size_t steps = sbf_control_commands(&list);
     bool seen[sizeof blocks / sizeof blocks[0]] = {0};
     bool res3 = false, res4 = false;
+    assert(!strcmp(list[steps - 2], "esoc, COM2, ReceiverSetup\r"));
     unsigned named = 0;
     for (size_t i = 0; i < steps; i++) {
         if (strncmp(list[i], "sso, ", 5)) continue;
@@ -456,10 +479,10 @@ static void forwarded_test(void)
             res4 = true;
         }
         if (raw) {
-            assert(!strcmp(end, ", OnChange\r"));
+            assert(!strcmp(end, ", sec1\r"));
             // Set the base list first. A later replacement would discard earlier pages.
             assert(append == res3);
-            if (append) assert(!strchr(messages + 1, '+'));
+            assert(!strchr(messages + append, '+'));
             res3 = true;
         }
         for (char *name = strtok(messages, "+"); name; name = strtok(NULL, "+")) {
@@ -487,6 +510,7 @@ static void forwarded_test(void)
 int main(void)
 {
     configuration_test();
+    identity_test();
     reply_test();
     recovery_test();
     signals_test();
