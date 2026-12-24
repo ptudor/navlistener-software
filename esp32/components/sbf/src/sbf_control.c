@@ -19,6 +19,14 @@ static const char *const commands[] = {
     "sso, Res3, COM2, +QZSRawL6D, OnChange\r",
     "sso, Res3, COM2, +QZSRawL6E, OnChange\r",
     "sso, Res3, COM2, +NAVICRaw, OnChange\r",
+    // Match channel decisions and geometry to the fix. Keep the larger, per-signal
+    // noise measurements on a slower stream. A refused name leaves the base intact.
+    "sso, Res1, COM2, +ChannelStatus, sec1\r",
+    "sso, Res1, COM2, +DOP, sec1\r",
+    "sso, Res4, COM2, OutputLink, sec5\r",
+    "sso, Res4, COM2, +QualityInd, sec5\r",
+    "sso, Res4, COM2, +MeasExtra, sec5\r",
+    "sso, Res4, COM2, +GALAuthStatus, sec5\r",
     "gst\r",
 };
 enum {
@@ -47,6 +55,8 @@ bool sbf_control_forwarded(uint16_t number)
     switch (number) {
     case SBF_PVT_GEODETIC: case SBF_RECEIVER_TIME: case SBF_MEAS_EPOCH: case SBF_SAT_VISIBILITY:
     case SBF_RECEIVER_STATUS: case SBF_RF_STATUS: case SBF_RECEIVER_SETUP:
+    case SBF_CHANNEL_STATUS: case SBF_DOP: case SBF_MEAS_EXTRA:
+    case SBF_QUALITY_IND: case SBF_OUTPUT_LINK: case SBF_GAL_AUTH_STATUS:
     case SBF_GPS_RAW_CA: case SBF_GPS_RAW_L2C: case SBF_GPS_RAW_L5: case SBF_GLO_RAW_CA:
     case SBF_GAL_RAW_FNAV: case SBF_GAL_RAW_INAV: case SBF_GEO_RAW_L1: case SBF_BDS_RAW:
     case SBF_BDS_RAW_B1C: case SBF_BDS_RAW_B2A: case SBF_QZS_RAW_L1S:

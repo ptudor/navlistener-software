@@ -89,7 +89,7 @@ static void run(sbf_control_t *c, rx_t *rx, esp_t *esp, int64_t *now, int64_t un
 {
     for (; *now <= until; *now += step) {
         // Several polls per instant, as the reading task polls more often than replies take.
-        for (int polls = 0; polls < 16; polls++) {
+        for (int polls = 0; polls < 32; polls++) {
             sbf_action_t a = sbf_control_poll(c, *now);
             if (a.kind == SBF_ACTION_NONE) continue;
             switch (a.kind) {
@@ -167,6 +167,13 @@ static void reply_test(void)
     run(&c, &rx, &esp, &now, 100, 100);
     assert(c.state == SBF_CONTROL_RUNNING && c.command_errors == 1 && rx.sent == steps);
     assert(c.supported_known && c.supported == 0xef && !esp.reset_pulses);
+    // Optional diagnostics may be unavailable under an older firmware or license.
+    sbf_control_init(&c, true, 0);
+    sbf_control_prompt(&c);
+    rx = (rx_t){.fail = "sso, Res4, COM2, +MeasExtra, sec5"}; esp = (esp_t){0}; now = 0;
+    run(&c, &rx, &esp, &now, 100, 100);
+    assert(c.state == SBF_CONTROL_RUNNING && c.command_errors == 1 && rx.sent == steps);
+    assert(c.supported_known && !esp.reset_pulses && esp.cts);
     // Refused flow control: CTS stays off.
     sbf_control_init(&c, true, 0);
     sbf_control_prompt(&c);
@@ -426,11 +433,13 @@ static void forwarded_test(void)
         {"GALRawINAV", 4023}, {"GEORawL1", 4020}, {"BDSRaw", 4047}, {"BDSRawB2a", 4219},
         {"BDSRawB1C", 4218}, {"QZSRawL1S", 4228}, {"QZSRawL1CA", 4066}, {"QZSRawL2C", 4067}, {"QZSRawL5", 4068},
         {"QZSRawL6D", 4270}, {"QZSRawL6E", 4271}, {"NAVICRaw", 4093},
+        {"ChannelStatus", 4013}, {"DOP", 4001}, {"MeasExtra", 4000},
+        {"QualityInd", 4082}, {"OutputLink", 4091}, {"GALAuthStatus", 4245},
     };
     const char *const *list;
     const size_t steps = sbf_control_commands(&list);
     bool seen[sizeof blocks / sizeof blocks[0]] = {0};
-    bool res3 = false;
+    bool res3 = false, res4 = false;
     unsigned named = 0;
     for (size_t i = 0; i < steps; i++) {
         if (strncmp(list[i], "sso, ", 5)) continue;
@@ -441,6 +450,11 @@ static void forwarded_test(void)
         messages[end - start] = 0;
         const bool raw = strstr(list[i], "sso, Res3, COM2, ") == list[i];
         const bool append = messages[0] == '+';
+        if (strstr(list[i], "sso, Res4, COM2, ") == list[i]) {
+            assert(!strcmp(end, ", sec5\r") && append == res4);
+            assert(!strchr(messages + append, '+'));
+            res4 = true;
+        }
         if (raw) {
             assert(!strcmp(end, ", OnChange\r"));
             // Set the base list first. A later replacement would discard earlier pages.
@@ -454,6 +468,10 @@ static void forwarded_test(void)
             assert(k < sizeof blocks / sizeof blocks[0] && sbf_control_forwarded(blocks[k].number));
             assert(!seen[k]);
             seen[k] = true;
+            if (blocks[k].number == 4013 || blocks[k].number == 4001) {
+                assert(strstr(list[i], "sso, Res1, COM2, +") == list[i]);
+                assert(!strcmp(end, ", sec1\r") && !strchr(start + 1, '+'));
+            }
             if (blocks[k].number == 4270 || blocks[k].number == 4271 || blocks[k].number == 4093) {
                 // Refusing one regional block must leave the other two and the base list intact.
                 assert(raw && append);

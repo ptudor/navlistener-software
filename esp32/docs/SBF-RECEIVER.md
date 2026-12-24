@@ -70,6 +70,8 @@ its reply.
 | `sso, Res3, COM2, +QZSRawL6D, OnChange` | QZSS L6D messages (4270) |
 | `sso, Res3, COM2, +QZSRawL6E, OnChange` | QZSS L6E messages (4271) |
 | `sso, Res3, COM2, +NAVICRaw, OnChange` | NavIC L5 subframes (4093) |
+| `Res1` additions, one command per block at 1 Hz | ChannelStatus (4013) and DOP (4001) for the same epoch as PVTGeodetic |
+| `Res4` at five-second intervals | OutputLink (4091), then separate additions for QualityInd (4082), MeasExtra (4000) and GALAuthStatus (4245) |
 | `gst` | the satellites it may track, read as the constellation mask |
 
 Each configuration sets the base Res3 list first. The leading `+` adds one block to
@@ -79,11 +81,20 @@ and the observer continues with the next command. The three additions follow the
 Live output of these blocks still needs confirmation at a site with the signals in view.
 
 The settings are RAM-only, as on the u-blox path: nothing is saved to the receiver's boot
-configuration. `Res1` to `Res3` are streams the receiver never saves and resets at boot
+configuration. `Res1` to `Res4` are streams the receiver never saves and resets at boot
 (3.2, `setSBFOutput`), so the observer's output cannot land in a saved configuration or take
 over a stream someone set up for the receiver's own USB port. A command answered with an
 error is logged and counted, and the configuration carries on; a refused `setCOMSettings`
 leaves CTS ignored.
+
+The collector retains these diagnostic blocks with their original SBF headers. For a
+firmware comparison, record the product and version from ReceiverSetup (5902) before
+maintenance and again after the receiver restarts. The observer build has a separate
+version. Join ChannelStatus to PVTGeodetic by receiver week and time of week. Count
+each satellite with any main-antenna signal marked used once, even when multiple
+frequencies contributed. A rejected signal has a different status from a signal
+waiting for ephemeris. Neither the unused nor the rejected status identifies a
+specific selection rule. Check OutputLink for lost bytes before interpreting gaps.
 
 **Signal tracking.** A mosaic-G5 starts with 20 of the 30 signals `setSignalTracking` names.
 GPS L1C, GLONASS L2P and L3, Galileo E5 AltBOC, SBAS L5, BeiDou B2b and QZSS L6, L1C, L1S and
