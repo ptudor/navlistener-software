@@ -16,7 +16,9 @@
 //   sso, Res3, COM2, ..., OnChange                     raw navigation pages, then separate
 //                                                      additions for QZSRawL6D, QZSRawL6E and NAVICRaw
 //   gst                                                the constellations it may track
-// The receiver never saves Res1 through Res3 and resets them at boot, so the observer's
+//   sso, Res1 additions: ChannelStatus and DOP at 1 Hz
+//   sso, Res4: OutputLink, QualityInd, MeasExtra and GALAuthStatus every 5 s
+// The receiver never saves Res1 through Res4 and resets them at boot, so the observer's
 // output never lands in a saved configuration or in a stream someone set up on another port.
 //
 // Signals. A mosaic-G5 starts with a third of its signals off (GPS L1C, GLONASS L2P and L3,

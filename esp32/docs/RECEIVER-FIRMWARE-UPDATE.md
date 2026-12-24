@@ -1,7 +1,52 @@
-# Receiver firmware updates: bridge mode and our own updater
+# Receiver firmware maintenance
 
-Status: design, not implemented. Nothing in the firmware today puts a u-blox receiver into
-safeboot or writes its flash.
+## mosaic-G5 P3
+
+The field observer supports an operator-initiated upgrade from 1.0.0 to 1.1.0
+on a mosaic-G5 P3. The signed observer pins the regular SUF length and SHA-256.
+The vendor image stays outside the source tree. Obtain the [P3 package from
+Septentrio](https://www.septentrio.com/en/products/gnss-receivers/gnss-receiver-modules/mosaic-G5-P3#resources)
+and extract the regular SUF. The failsafe package has a different purpose and
+will fail verification.
+
+1. Keep the board powered throughout. Preserve receiver settings and record
+   the latest ReceiverSetup (5902), observer release and reception baseline.
+   Plan for several minutes without receiver data and local USB recovery
+   if the module does not restart.
+2. On the authenticated field origin place the 2,951,209-byte image at
+   `targets/receivers/<lowercase SHA-256>.bin` below the catalog base. Check
+   the digest against `p3_digest` in the signed source. An ordinary ESP32
+   update never downloads this file.
+3. Set `receiver_firmware = true` on a dedicated `[[updates.principal]]`
+   with the single intended enrollment grant. The ordinary [update controls](UPDATE-OPERATIONS.md)
+   carry two additional actions. Use the running observer release and its
+   signed channel generation for both. The board must have no staged ESP32 install.
+4. Request `stage-mosaic-1.1.0`. The worker probes a recent live P3 identity,
+   verifies the signed selection, writes in 4 KiB sectors and checks the image
+   in flash. Layout 3 dedicates the first sector of its unmounted spool
+   reservation to an ownership marker. The updater refuses an unrecognized
+   nonempty partition. ESP32 app slots and the RAM observation buffer are
+   independent of this transfer.
+5. Wait for the check to finish without an error. Request
+   `install-mosaic-1.1.0` with a new request ID. The worker repeats the
+   checks, rehashes the flash copy and consumes the command before COM2
+   enters upgrade mode. It requires the loader greeting before sending
+   any binary data. A failed transfer must time out before configuration
+   resumes. The worker never resets the receiver during that interval.
+6. Command acceptance only records receipt. Confirm a fresh ReceiverSetup
+   from the same receiver with version 1.1.0 and a fresh ReceiverStatus.
+   Verify fixes and output statistics, remove the temporary grant and
+   take down the origin copy. After interruption inspect the live version
+   before issuing a fresh command. Never resume partway through a SUF.
+
+The [receiver reference guide, section 1.20](https://www.septentrio.com/resources/mosaic-G5+P3/mosaic-G5+Firmware+v1.1.0+Reference+Guide.pdf#page=37)
+describes the loader and recovery timeout. An update can clear receiver
+settings. The observer reapplies its volatile COM2 configuration on restart.
+
+## u-blox bridge design
+
+The u-blox updater below is a design. The firmware does not put a u-blox
+receiver into safeboot or write its flash.
 
 ## Why
 

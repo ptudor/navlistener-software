@@ -836,7 +836,7 @@ integers are big-endian:
 | Offset | Bytes | Field |
 | ---: | ---: | --- |
 | 0 | 1 | Version, exactly `1` |
-| 1 | 1 | Action: `1` CHECK, `2` STAGE, `3` APPLY, `4` CANCEL |
+| 1 | 1 | Action: `1` CHECK, `2` STAGE, `3` APPLY, `4` CANCEL, `5` stage P3 1.1.0, `6` install P3 1.1.0 |
 | 2 | 2 | Flags; bit 0 is HINT and all other bits are zero |
 | 4 | 8 | Nonzero `command_id` |
 | 12 | 8 | `channel_generation` |
@@ -849,6 +849,11 @@ values nonzero and still pass device signature, eligibility, withdrawal,
 freshness, and safe-reboot checks. CANCEL accepts release zero for the current
 transaction or a nonzero sequence for only that release. An explicit operator
 CHECK works in every mode.
+
+Actions 5 and 6 require a separate receiver firmware grant and a nonzero release
+and generation matching the running observer and its current signed channel.
+The device rejects hints for either action. Neither can be scheduled or replayed
+after a reset. See [P3 maintenance](RECEIVER-FIRMWARE-UPDATE.md).
 
 Command IDs increase monotonically per enrolled device and never wrap. An
 expired command, unknown version or action, invalid flag combination, or zero

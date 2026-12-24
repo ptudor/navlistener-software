@@ -403,6 +403,8 @@ static bool confirm_depth(uint64_t id,uint32_t count) {
     return false;
 }
 #include "update_install.h"
+#include "esp_partition.h"
+#include "update_mosaic.h"
 #include "update_jobs.h"
 static void worker(void *unused) {
     (void)unused;

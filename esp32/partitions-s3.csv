@@ -12,13 +12,9 @@
 #     remains the recovery image. Install the OTA-capable app and rollback
 #     bootloader together over USB for the initial baseline (README.md).
 #
-#  2. The `spool` reservation is 3.25 MiB. docs/PLAN.md
-#     §P-spool names flash wear on a 1.5 MiB partition as the binding constraint
-#     on the deferred spill tier; spreading the same erase load over about 2.17x the
-#     sectors is a direct relaxation of it. This is still a RESERVATION: no
-#     component mounts or writes this partition on either board, so the RAM-only
-#     durability envelope in README.md applies unchanged to the S3. Sizing the
-#     partition does not create reboot durability.
+#  2. On a mosaic-G5 P3, the receiver updater can stage a verified SUF in
+#     the 3.25 MiB spool reservation. It refuses unknown contents. The
+#     observation queue still lives only in RAM. No filesystem is mounted.
 #
 #  3. The final 512 KiB is a separate NVS FIFO diagnostic journal.
 #     Its offset is preserved. Install this table over USB

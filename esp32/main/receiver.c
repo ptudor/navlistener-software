@@ -4,6 +4,7 @@
 #include "ubx_probe.h"
 #include "sbf.h"
 #include "sbf_control.h"
+#include "sbf_upgrade.h"
 #include "sbf_status.h"
 #include "gnf1.h"
 #include <stdio.h>
@@ -598,7 +599,7 @@ static sbf_control_t sbf_ctl;
 static sbf_setup_t sbf_identity;
 static bool sbf_status_known;
 static sbf_rx_status_t sbf_last_status;
-static int64_t sbf_status_ms;
+static int64_t sbf_status_ms, sbf_setup_ms;
 static void sbf_publish(void)
 {
     taskENTER_CRITICAL(&health_lock);
@@ -619,9 +620,10 @@ static void sbf_on_block(const uint8_t *block, size_t length, void *ctx)
         }
     }
     sbf_setup_t setup;
-    static sbf_rx_status_t status; // static: over a hundred bytes, and this task's stack is 4 KiB
-    if (sbf_number(block) == SBF_RECEIVER_SETUP && sbf_receiver_setup(block, length, &setup) &&
-        memcmp(&setup, &sbf_identity, sizeof setup)) {
+    static sbf_rx_status_t status; // static: over a hundred bytes, and keep this off the UART stack
+    if (sbf_number(block) == SBF_RECEIVER_SETUP && sbf_receiver_setup(block, length, &setup)) {
+        sbf_setup_ms = now;
+        if (!memcmp(&setup, &sbf_identity, sizeof setup)) return;
         sbf_identity = setup;
         ESP_LOGI(TAG, "receiver: %s (engine %s), firmware %s, serial %s%s", setup.product[0] ? setup.product : "unnamed",
                  setup.name, setup.version, setup.serial,
@@ -770,6 +772,7 @@ static void sbf_act(int64_t now)
         if (err != ESP_OK) ESP_LOGW(TAG, "receiver action %d failed: %s", a.kind, esp_err_to_name(err));
     }
 }
+#include "mosaic_service.h"
 static void sbf_task(void *arg)
 {
     (void)arg;
@@ -789,6 +792,10 @@ static void sbf_task(void *arg)
         // Each epoch is fresh within a second, so a snapshot request needs no poll.
         atomic_store(&snapshot_requested, false);
         const int64_t now = esp_timer_get_time() / 1000;
+        if (service_mosaic(now)) {
+            configurations = 0;
+            continue;
+        }
         sbf_act(now);
         if (sbf_ctl.configurations != configurations) {
             configurations = sbf_ctl.configurations;
@@ -852,7 +859,7 @@ static esp_err_t sbf_start(const ubx_parser_t *parser)
     if (err == ESP_OK) err = uart_param_config(RX_UART, &cfg);
     if (err == ESP_OK) err = uart_set_pin(RX_UART, RX_PIN_TX, RX_PIN_RX, sbf_pins.rts, sbf_pins.cts);
     if (err != ESP_OK) return err;
-    return xTaskCreate(sbf_task, "rx", 4096, NULL, 7, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreate(sbf_task, "rx", 5120, NULL, 7, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 esp_err_t receiver_start(ubx_parser_t *parser)

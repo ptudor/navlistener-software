@@ -1,7 +1,8 @@
 CC ?= cc
 CFLAGS ?= -O1 -g -Wall -Wextra -Werror -std=c11
 .PHONY: all clean tuf-client
-all: build/update_jobs_test build/policy_test build/download_test build/update_state_test build/update_drain_test
+all: build/mosaic_test build/update_jobs_test build/policy_test build/download_test build/update_state_test build/update_drain_test
+	./build/mosaic_test
 	./build/update_jobs_test
 	./build/policy_test
 	./build/download_test
@@ -10,6 +11,9 @@ all: build/update_jobs_test build/policy_test build/download_test build/update_s
 	python3 ../../../tools/test_ota.py
 	python3 ../../../tools/test_usb_update.py
 	python3 ../../../tools/test_production_profile.py
+build/mosaic_test: mosaic_test.c ../src/update_mosaic.h $(wildcard ../include/*.h)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Istubs -I../include mosaic_test.c -o $@
 build/policy_test: policy_test.c ../src/ota_policy.c ../include/ota_policy.h ../include/nvf_board.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I../include policy_test.c ../src/ota_policy.c -o $@

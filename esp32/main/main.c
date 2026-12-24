@@ -532,7 +532,8 @@ void app_main(void)
 #endif
 
     nvf_update_hooks_t update_hooks={.online=uplink_online,.synced_time=update_synced_time,.durable_link=pusher_durable_connected,
-        .pause=spool_pause_producers,.resume=spool_resume_producers};
+        .pause=spool_pause_producers,.resume=spool_resume_producers,
+        .mosaic=receiver_sbf()?receiver_mosaic_upgrade:NULL};
 #if CONFIG_NVF_BOARD_GNSS_COLOR
     update_hooks.device.hardware_known=manifest.action==HARDWARE_MANIFEST_ACTION_USE && manifest.capabilities_valid && manifest.identity.board_valid;
     update_hooks.device.hardware_revision=manifest.capabilities.revision;

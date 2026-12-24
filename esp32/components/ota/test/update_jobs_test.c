@@ -86,6 +86,12 @@ static bool send_job(job *j){
 #define xQueueSend(q,j,t) send_job(j)
 #include "../src/update_transactions.h"
 #include "../src/update_install.h"
+static unsigned mosaic_calls;
+static bool mosaic_job(const nvf_update_command_t *c) {
+    assert(c->action==UP_P3_STAGE_110 || c->action==UP_P3_INSTALL_110);
+    mosaic_calls++;
+    return true;
+}
 #include "../src/update_jobs.h"
 
 static void restart(void) {
@@ -278,7 +284,32 @@ static void operation_ids(void) {
     assert(enqueue(&stage_job));do_job(&queue[2]);
     assert(latest_operation==stage_job.operation && !strcmp(operation_result,"failed"));
 }
+static void mosaic_commands(void) {
+    for (unsigned a=UP_P3_STAGE_110; a<=UP_P3_INSTALL_110; ++a) {
+        reset();
+        mosaic_calls=0;
+        uint8_t raw[36]={1,(uint8_t)a};
+        raw[11]=11;raw[19]=13;raw[27]=32;raw[35]=1;
+        nvf_update_command_t decoded;
+        assert(nvf_update_decode_command(raw,sizeof raw,&decoded));
+        raw[19]=0;assert(!nvf_update_decode_command(raw,sizeof raw,&decoded));
+        raw[19]=13;raw[3]=1;assert(!nvf_update_decode_command(raw,sizeof raw,&decoded));
+        job j=request();
+        j.command.action=a;
+        assert(nvf_update_accept_command(&record.status,&j.command,now)<0);
+        j.command.release=32;
+        j.command.generation=13;
+        do_job(&j);
+        assert(mosaic_calls==1 && !flash.command_pending);
+        reset();
+        assert(command_save(&record,&j.command,now,&command_storage)==COMMAND_WRITTEN);
+        restart();
+        resume_pending();
+        assert(mosaic_calls==1 && !flash.command_pending);
+    }
+}
 int main(void) {
+    mosaic_commands();
     operation_ids();
     remote_wait();
     freshness();

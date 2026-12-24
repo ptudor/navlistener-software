@@ -39,6 +39,15 @@ static void do_job(job *j) {
         memset(&record.status.staged,0,sizeof record.status.staged);record.staged_address=0;record.status.received=0;record.status.state=UP_IDLE;success=persist();
     } else switch(j->action) {
     case UP_CHECK:success=check();break;
+    case UP_P3_STAGE_110:
+    case UP_P3_INSTALL_110:
+        // Maintenance is one-shot. A reset while a command is pending must
+        // never put a second SUF into the receiver without a new request.
+        if(!j->collector || j->recovered) {
+            record.command_pending=false;
+            failure(UP_SUPERSEDED,false);
+        } else success=mosaic_job(&j->command);
+        break;
     case UP_STAGE:success=stage(j->release,j->collector?&j->command:NULL);break;
     case UP_APPLY:
         if(j->collector) {

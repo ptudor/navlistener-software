@@ -13,6 +13,8 @@ void receiver_set_sbf(const receiver_sbf_pins_t *pins);
 // Whether the Septentrio path was selected: the receiver's blocks then go to the parser's emit
 // callback as GNF1 SBF records, and the pusher announces the sbf feed.
 bool receiver_sbf(void);
+// Called by the authenticated update worker. The SBF task retains UART ownership.
+bool receiver_mosaic_upgrade(const uint8_t *image, size_t length);
 esp_err_t receiver_start(ubx_parser_t *parser);
 bool receiver_alive(void);
 void receiver_status(gnss_status_t *out);

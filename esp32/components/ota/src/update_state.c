@@ -4,14 +4,14 @@
 static uint64_t be64(const uint8_t *p){uint64_t n=0;for(unsigned i=0;i<8;i++)n=(n<<8)|p[i];return n;}
 static void put(uint8_t *p,uint64_t n,unsigned size){for(unsigned i=0;i<size;i++)p[i]=(uint8_t)(n>>(8*(size-1-i)));}
 bool nvf_update_decode_command(const uint8_t *p,size_t length,nvf_update_command_t *out) {
-    if(!p || length!=36 || p[0]!=1 || p[1]<UP_CHECK || p[1]>UP_CANCEL || p[2] || p[3]>1 || (p[3] && p[1]!=UP_CHECK))return false;
+    if(!p || length!=36 || p[0]!=1 || p[1]<UP_CHECK || p[1]>UP_P3_INSTALL_110 || p[2] || p[3]>1 || (p[3] && p[1]!=UP_CHECK))return false;
     *out=(nvf_update_command_t){.action=p[1],.hint=p[3]!=0,.id=be64(p+4),.generation=be64(p+12),.release=be64(p+20),.expires=be64(p+28)};
-    return out->id && out->expires && ((out->action!=UP_STAGE && out->action!=UP_APPLY) || (out->generation && out->release));
+    return out->id && out->expires && ((out->action==UP_CHECK || out->action==UP_CANCEL) || (out->generation && out->release));
 }
 int nvf_update_accept_command(nvf_update_status_t *s,const nvf_update_command_t *c,uint64_t now) {
     if(now<1704067200 || !c->id || c->id<s->last_command || c->expires<=now ||
-       c->action<UP_CHECK || c->action>UP_CANCEL || (c->hint && (c->action!=UP_CHECK || s->mode==UP_MANUAL)) ||
-       ((c->action==UP_STAGE || c->action==UP_APPLY) && (!c->generation || !c->release)))return -1;
+       c->action<UP_CHECK || c->action>UP_P3_INSTALL_110 || (c->hint && (c->action!=UP_CHECK || s->mode==UP_MANUAL)) ||
+       ((c->action!=UP_CHECK && c->action!=UP_CANCEL) && (!c->generation || !c->release)))return -1;
     if(c->id==s->last_command) {
         const nvf_update_command_t *old=&s->command;
         return old->action==c->action && old->hint==c->hint && old->generation==c->generation && old->release==c->release && old->expires==c->expires?0:-1;

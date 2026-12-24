@@ -6,6 +6,9 @@ typedef struct {
     uint64_t (*synced_time)(void); // UTC seconds, zero until synchronized.
     bool (*online)(void);
     bool (*durable_link)(void);
+    // NULL probes the live receiver without interrupting tracking. Only the
+    // signed observer's pinned, reverified P3 image may reach the second call.
+    bool (*mosaic)(const uint8_t *image, size_t length);
     // Pause all producers at a complete record boundary and return the final
     // spool watermark. Resume must work after every timeout/error.
     bool (*pause)(uint64_t *watermark);
