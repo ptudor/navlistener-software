@@ -231,9 +231,10 @@ matched to `feeder/navfeeder.c`. No I/O — pure encode/parse over buffers.
 
 ## P-spool — the flash spill tier *(designed, DEFERRED by decision 2026-07-24)*
 
-**Status: deferred; current firmware uses RAM only on both supported boards.** The reserved
-`spool` partition — 1.5 MiB on the C6's 4 MB flash, 3.25 MiB on the S3's 16 MB — is
-unmounted; every unacked record dies on reboot. That envelope is
+**Observation storage remains in RAM.** Every unacknowledged record is lost
+on reboot. The S3's unmounted 3.25 MiB `spool` partition now supports
+[mosaic-G5 P3 firmware staging](RECEIVER-FIRMWARE-UPDATE.md). A future
+spill tier must account for that use before writing to flash. The current envelope is
 stated to operators in `../README.md` §"Durability envelope", in `components/spool/include/spool.h`,
 and in `partitions.csv` / `partitions-s3.csv`. Until this phase runs, **navfeeder-esp is loss-tolerant-only by
 explicit design** and must not be deployed as the sole witness of anything forensically

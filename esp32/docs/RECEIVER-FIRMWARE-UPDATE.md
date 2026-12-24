@@ -43,6 +43,38 @@ The [receiver reference guide, section 1.20](https://www.septentrio.com/resource
 describes the loader and recovery timeout. An update can clear receiver
 settings. The observer reapplies its volatile COM2 configuration on restart.
 
+### Comparing reception before and after
+
+Run this from the repository root for each stable window. Set `observer` to
+one enrolled observer, `start` and `stop` to UTC timestamps with offsets,
+and `report` to a different private output path for each run. Use a
+read-only database connection with access to the raw retention interval.
+
+```sh
+set -euo pipefail
+umask 077
+python3 esp32/tools/mosaic_report.py --sql |
+  psql -XAtq -v ON_ERROR_STOP=1 -v observer="$observer" -v start="$start" -v stop="$stop" |
+  python3 esp32/tools/mosaic_report.py > "$report"
+```
+
+The interval includes the start and excludes the stop. Allow at least a
+minute for ReceiverSetup and several minutes for a representative sample.
+Check the product, version and timestamps in `receiver_setup`. A missing
+report or a window spanning two versions cannot establish which firmware
+produced a fix. Compare receiver serial numbers separately in the private
+archive. The report omits serial numbers and position coordinates.
+
+`matched_epochs` counts valid fixes paired with DOP and ChannelStatus in
+the same observer session, GNSS week and millisecond. Compare it with
+`valid_fixes` and `three_counts_agree`. The histogram uses the receiver's
+PVTGeodetic count for matched fixes. `distinct_satellites_used` counts
+contributors across the whole window. ChannelStatus counts each tracked
+satellite once, in order of priority from used to rejected, waiting for
+ephemeris and unused. The public count of satellites heard uses navigation
+pages and answers a different question. Check the COM2 byte deltas for
+output congestion. Counter resets and new sessions start new intervals.
+
 ## u-blox bridge design
 
 The u-blox updater below is a design. The firmware does not put a u-blox

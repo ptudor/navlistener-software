@@ -298,7 +298,7 @@ the `sbf` feed, and the collector must be one that knows the format: an older co
 grant of `ubx` alone, refuses the session, and the P3 then sends nothing, its ObserverDetails
 included. Upgrade the collector and grant `sbf` before this firmware reaches a P3.
 
-The observer forwards all 24 block types requested in section 4 (`sbf_control_forwarded`).
+The observer forwards all 30 block types requested in section 4 (`sbf_control_forwarded`).
 Each block that passes the SBF CRC goes to the spool whole, from sync to padding, with
 the observer's receive time. It uses the same spool and pusher as u-blox records.
 For a record over the inline DATA size, the pusher writes the frame header followed by
@@ -336,18 +336,15 @@ once it has held for a day; give the station a new `power_model_epoch` at the co
 have the baselines learned again at once. An antenna unplugged and put back within the day
 needs neither: the gains come back to the baseline they left.
 
-**Line budget.** Estimated from the block sizes in 4.2 for about 45 tracked satellites: the
-1 Hz stream is about 2.7 KB/s, most of it MeasEpoch, and the navigation pages about 1.7 KB/s,
-more where BeiDou's geostationary satellites send a page every 0.6 s. That is under half of
-COM2's 11.5 KB/s at 115200 baud; ReceiverStatus's output-congestion flag, which the observer
-logs, says when it is not. Each added signal (section 4) is 12 more bytes of MeasEpoch for
-every satellite that sends it: on a P3 tracking 22 satellites indoors the line carried about
-2.4 KB/s with every signal on, against about 2.2 KB/s for as many satellites before. The
-PSRAM spool's 4 MiB holds about 15 minutes of this output
-through a collector outage, and the historian keeps every block, about 0.4 GB a day per P3 at
-this rate, under its raw retention. These estimates exclude the new regional blocks.
-For each satellite, add 272 bytes per second per L6 stream and 60 bytes every 12 seconds
-for NavIC L5 at their natural rates. Check the actual load and congestion at the site.
+**Line budget.** At 115200 baud with 8N1 framing, COM2 carries at most
+11,520 bytes/s. A P3 running 1.0.0 with the diagnostic streams enabled
+tracked a median of 28 satellites over six minutes. In 71 five-second
+intervals OutputLink reported 1,348,840 bytes generated and sent, about
+3.8 kB/s. The rate varies with satellite visibility and signal mix. Allow
+272 bytes/s per L6 stream and 60 bytes every 12 seconds per NavIC L5
+satellite at their natural rates. Check the site's OutputLink counters
+and ReceiverStatus congestion flag. Both the record count and byte
+capacity limit the [RAM spool](../README.md#durability-envelope-read-before-deploying-one-as-a-primary-observer).
 
 ## 8. What it does not do yet
 

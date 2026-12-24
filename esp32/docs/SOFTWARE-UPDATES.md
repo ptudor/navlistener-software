@@ -652,9 +652,10 @@ Layout 3 puts the partition table at `0x10000`, leaving room for the secure
 bootloader. Configuration NVS, PHY data, OTA selection and encrypted NVS keys
 move to `0x11000`, `0x17000`, `0x18000` and `0x1a000` respectively. Factory,
 OTA 0 and OTA 1 each occupy 4 MiB, at `0x20000`, `0x420000` and `0x820000`.
-The 128 KiB `update_meta` NVS partition starts at `0xc20000`; the unused spool
-reservation occupies `0xc40000` through `0xf80000` (3.25 MiB). The journal
-remains at `0xf80000`. Earlier layouts require attended USB migration and
+The 128 KiB `update_meta` NVS partition starts at `0xc20000`. The 3.25 MiB
+`spool` partition at `0xc40000` serves as [mosaic-G5 P3 firmware staging
+space](RECEIVER-FIRMWARE-UPDATE.md) on that receiver. No filesystem is
+mounted. The journal remains at `0xf80000`. Earlier layouts require attended USB migration and
 reprovisioning. Image-marker schema 2 prevents older OTA handlers accepting
 these images under the old partition assumptions.
 

@@ -22,6 +22,7 @@ FIRST_BOOT_DIR ?=
 
 .PHONY: host-deps host-test first-boot-flash clean help
 host-test:
+	python3 -B tools/test_mosaic_report.py
 	@$(MAKE) --no-print-directory -C components/hardware_manifest/test check-discovery
 	@set -e; for d in $(TEST_DIRS); do $(MAKE) --no-print-directory -C $$d; done
 

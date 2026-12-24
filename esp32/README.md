@@ -1113,9 +1113,10 @@ See [TIMING.md](docs/TIMING.md) for interpretation and serial-log CSV/chart expo
 
 ## Durability envelope (read before deploying one as a primary observer)
 
-**The spool is RAM-only and non-durable across reboots.** The S3 partition table
-reserves 3.25 MiB for a future flash tier, and `docs/PLAN.md` records its design,
-but no component mounts or writes that partition. Plan for these limits:
+**The observation spool lives in RAM and is lost on reboot.** On the S3 the
+3.25 MiB flash partition labelled `spool` can hold a staged [mosaic-G5 P3
+firmware image](docs/RECEIVER-FIRMWARE-UPDATE.md). Observations never use
+that partition. Plan for these limits:
 
 - **Outage depth has both byte and record limits.** The internal-RAM fallback
   holds up to 1024 records in a 64 KiB payload arena, plus metadata. With PSRAM
