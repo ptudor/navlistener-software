@@ -7,6 +7,13 @@ import (
 	"slices"
 )
 
+// These two commands reference the running observer release and its channel
+// generation. That signed release pins the exact P3 image and source version.
+const (
+	StageMosaic110   = 5
+	InstallMosaic110 = 6
+)
+
 // UpdateCommand is authenticated intent. The device independently checks TUF,
 // eligibility, expiry, command replay and its durable observation watermark.
 type UpdateCommand struct {
@@ -19,8 +26,8 @@ type UpdateCommand struct {
 }
 
 func (c UpdateCommand) Valid() bool {
-	return c.Action >= 1 && c.Action <= 4 && (!c.Hint || c.Action == 1) && c.ID != 0 && c.Expires != 0 &&
-		((c.Action != 2 && c.Action != 3) || (c.Generation != 0 && c.Release != 0))
+	return c.Action >= 1 && c.Action <= InstallMosaic110 && (!c.Hint || c.Action == 1) && c.ID != 0 && c.Expires != 0 &&
+		(c.Action == 1 || c.Action == 4 || (c.Generation != 0 && c.Release != 0))
 }
 func (c UpdateCommand) Encode() ([]byte, error) {
 	if !c.Valid() {

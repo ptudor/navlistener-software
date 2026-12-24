@@ -39,9 +39,10 @@ func device(c identity.ObserverContext) Device {
 }
 
 type Principal struct {
-	ID          string   `toml:"id"`
-	TokenSHA256 string   `toml:"token_sha256"`
-	Devices     []Device `toml:"device"`
+	ReceiverFirmware bool     `toml:"receiver_firmware"`
+	ID               string   `toml:"id"`
+	TokenSHA256      string   `toml:"token_sha256"`
+	Devices          []Device `toml:"device"`
 }
 
 // A single published repository supplies rollout decisions for all field devices.
@@ -484,6 +485,22 @@ func (m *Manager) authorized(token, observer string) (string, Device, bool) {
 	}
 	return "", Device{}, false
 }
+
+// An observer update grant alone must never enable receiver maintenance.
+// Check again on delivery in case an operator revoked a pending grant.
+func (m *Manager) receiverAllowed(actor string, d Device) bool {
+	for _, p := range m.config.Principals {
+		if p.ID == actor && p.ReceiverFirmware {
+			for _, granted := range p.Devices {
+				if granted == d {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (m *Manager) enabled(d Device) bool {
 	for _, p := range m.config.Principals {
 		for _, allowed := range p.Devices {
@@ -592,6 +609,9 @@ func (m *Manager) Pending(context identity.ObserverContext, owner uint64) []byte
 	if owner == 0 || m.owners[d.key()] != owner || m.fault != nil || !ok || !m.enabled(d) || commandState(r, r.Command.ID, uint64(m.now().Unix())) != "requested" {
 		return nil
 	}
+	if r.Command.Action >= wire.StageMosaic110 && !m.receiverAllowed(r.Actor, d) {
+		return nil
+	}
 	bytes, _ := r.Command.Encode()
 	return bytes
 }
@@ -665,6 +685,9 @@ func (m *Manager) Report(context identity.ObserverContext, owner uint64, session
 	return nil
 }
 func (m *Manager) request(actor string, d Device, id string, command wire.UpdateCommand) (Record, error) {
+	if command.Action >= wire.StageMosaic110 && !m.receiverAllowed(actor, d) {
+		return Record{}, errors.New("receiver firmware grant required")
+	}
 	m.commitMu.Lock()
 	defer m.commitMu.Unlock()
 	m.mu.Lock()
@@ -699,6 +722,10 @@ func (m *Manager) request(actor string, d Device, id string, command wire.Update
 		return Record{}, errors.New("a request is still pending; inspect it or cancel")
 	}
 	floor := max(r.Command.ID, r.Status.LastCommand)
+	if command.Action >= wire.StageMosaic110 && (r.Status.Running != command.Release || r.Status.Layout != 3 || r.Status.Staged != 0) {
+		m.mu.Unlock()
+		return Record{}, errors.New("receiver update needs the specified running observer release on layout 3 with no pending observer install")
+	}
 	if floor == math.MaxUint64 {
 		m.mu.Unlock()
 		return Record{}, errors.New("command number exhausted")

@@ -120,7 +120,12 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "request_id must be 32 lowercase hex characters and all five fields are required", 400)
 			return
 		}
-		actions := map[string]uint8{"check": 1, "download": 2, "install": 3, "cancel": 4}
+		actions := map[string]uint8{"check": 1, "download": 2, "install": 3, "cancel": 4,
+			"stage-mosaic-1.1.0": wire.StageMosaic110, "install-mosaic-1.1.0": wire.InstallMosaic110}
+		if actions[values["action"]] >= wire.StageMosaic110 && !m.receiverAllowed(actor, d) {
+			http.Error(w, "receiver firmware grant required", http.StatusForbidden)
+			return
+		}
 		generation, e1 := decimal(values["generation"])
 		release, e2 := decimal(values["release"])
 		if e1 != nil || e2 != nil || actions[values["action"]] == 0 {
