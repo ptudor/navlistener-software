@@ -60,6 +60,7 @@
 #include "observer_time.h"
 #include "network_health.h"
 #include "network_monitor.h"
+#include "wifi_recovery.h"
 #include "esp_timer.h"
 #if CONFIG_NVF_ETHERNET_W5500
 #include "esp_eth.h"
@@ -329,7 +330,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         uplink_set(UPLINK_WIFI, false);
         if (s_wifi_joins) {
             ESP_LOGW(TAG, "wifi disconnected: reason=%u RSSI=%d dBm; reconnecting",ev?ev->reason:0,ev?ev->rssi:127);
-            esp_wifi_connect();
+            wifi_reconnect();
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = data;
@@ -414,6 +415,11 @@ static void network_start(void)
         memcpy(wc.sta.password, g_cfg.wifi_pass, pass_len);
     }
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    // The provisioning record owns the credentials. Recovery targets last
+    // for one association attempt and must never be persisted by the driver.
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
 }

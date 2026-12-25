@@ -930,6 +930,12 @@ then frees the bus: an unprovisioned board's port is tested although its uplink 
 
 ## Network diagnostics
 
+Stations scan all channels on joining and prefer stronger signals. When the
+Wi-Fi queue has waited 120 seconds without acknowledgment progress, the board
+checks the local gateway. A degraded link can trigger a move to another
+access point without rebooting or clearing queued observations. See
+[automatic Wi-Fi recovery](../docs/NETWORK-DIAGNOSTICS.md#automatic-wi-fi-recovery).
+
 ESP32 observers report passive link and collector health in their private board
 metadata: Wi-Fi RSSI, channel, AP identity and disconnect reasons; Ethernet
 carrier, negotiated speed/duplex and autonegotiation; addresses and routing;

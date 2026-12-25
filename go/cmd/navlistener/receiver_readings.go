@@ -67,6 +67,24 @@ func (r *receiverReadings) Collect(ch chan<- prometheus.Metric) {
 		ch <- m
 	}
 }
+
+// Call only after live admission. Retain the last observation across a lost
+// socket. Neither a new handshake nor an old replay proves current delivery.
+func (r *receiverReadings) delivery(f *ingest.RawFrame) {
+	if f.Details != nil {
+		return
+	}
+	at := f.ObservationTime().Truncate(time.Second)
+	k := readingKey{f.Source, "delivery"}
+	r.Lock()
+	defer r.Unlock()
+	if at.After(r.groups[k].at) {
+		point := prometheus.MustNewConstMetric(readingDesc, prometheus.GaugeValue,
+			float64(at.Unix()), f.Source, "delivery_time", "0")
+		r.groups[k] = readingGroup{at: at, ttl: 24 * time.Hour, points: []prometheus.Metric{point}}
+	}
+}
+
 func (r *receiverReadings) observe(f *ingest.RawFrame, authenticityFlag bool) {
 	at := f.ObservationTime()
 	if at.IsZero() {

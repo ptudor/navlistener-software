@@ -1,5 +1,6 @@
 # Sources may follow the configuration; requirements are resolved before it is read.
 set(main_sources "main.c" "receiver.c" "board.c" "commission.c" "observer_tls.c" "reception_runtime.c" "power_history.c" "time_service.c" "network_monitor.c" "observer_oled.c")
+list(APPEND main_sources "wifi_recovery.c")
 if(CONFIG_NVF_ETHERNET_W5500)
     list(APPEND main_sources "ethernet.c" "w5500_spi.c")
 endif()

@@ -78,8 +78,26 @@ wire traffic or retransmissions. Use switch/AP counters when those details are
 needed. IPv4 addresses are included; SSIDs, credentials and packet contents are
 not collected here.
 
-The observer opens no diagnostic connections and performs no scans, pings or
-speed tests. Stable telemetry runs every five minutes; events or a 10 dB RSSI
+## Automatic Wi-Fi recovery
+
+The station scans all channels on joining and ranks matching access points by
+signal. With records queued on Wi-Fi and no advancing acknowledgment for 120
+seconds, it tests the on-link IPv4 gateway with six echo requests. Reconnecting
+to the collector alone does not reset the timer. An empty queue, a new Wi-Fi
+association or advancing acknowledgments reset it. Recovery leaves Ethernet
+and active tunnel connections alone.
+
+With one to three replies the station scans for the configured SSID and
+reassociates. It tries the strongest alternative with the same authentication
+mode and at least −75 dBm once, then falls back to ordinary selection. If none
+qualifies, it rejoins normally. With zero replies, the gateway might be
+filtering echo requests. A move then requires an alternative at least 12 dB
+stronger. Four or more replies leave the association alone. The monitor
+rechecks delivery before disconnecting. A probe can repeat after one minute,
+and a move starts a five-minute cooldown. Capture, the boot session and the
+RAM queue survive the move. A reboot still discards the queue.
+
+Stable telemetry runs every five minutes. Events or a 10 dB RSSI
 change can request a report, limited to once a minute. Reports use a nonblocking
 append with a quarter of spool capacity reserved for navigation and defer under
 pressure. A missing report can therefore reflect queue pressure as well as a

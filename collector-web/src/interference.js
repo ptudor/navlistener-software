@@ -348,6 +348,13 @@ export function incidents(bins) {
   return events.sort((a, b) => b.end - a.end || b.start - a.start)
 }
 
+export function delivery(r, now) {
+  const at = r.delivery_time
+  const known = Number.isFinite(at) && at > 0 && at <= now + 2
+  const age = known ? Math.max(0, Math.floor(now - at)) : null
+  return { age, stale: known && age >= 120, alarm: r.connected === 0 || (known && age >= 120) }
+}
+
 export function bufferLoad(r) {
   return r.queue_fraction != null && (r.buffer_time == null || r.network_time >= r.buffer_time)
     ? r.queue_fraction

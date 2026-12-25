@@ -9,6 +9,7 @@ import {
   classify,
   current,
   dailyFlags,
+  delivery,
   history,
   incidents,
   interference,
@@ -19,6 +20,15 @@ import {
   stationSelector,
   unpack,
 } from '../src/interference.js'
+
+test('observation freshness is independent of an authenticated session', () => {
+  const r = { delivery_time: 100, connected: 1 }
+  assert.deepEqual(delivery(r, 219), { age: 119, stale: false, alarm: false })
+  assert.deepEqual(delivery(r, 220), { age: 120, stale: true, alarm: true })
+  assert.equal(delivery({ ...r, connected: 0 }, 101).alarm, true)
+  assert.equal(delivery({ connected: 1 }, 220).age, null)
+  assert.equal(delivery({ delivery_time: 999 }, 220).age, null)
+})
 
 function counter(measurement, state, values) {
   return { metric: { measurement, state }, values }

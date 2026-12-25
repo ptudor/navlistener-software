@@ -16,6 +16,12 @@ Open `/in/#interference` with an active same-origin Grafana session. The
 browser queries Prometheus through Grafana. Public collector data supplies
 display names when available. The static export contains no credentials.
 
+The receiver selector shows the session and the age of the most recent live
+receiver observation separately. A warning appears above it on disconnect or
+after 120 seconds without fresh observations, even during an authenticated
+replay. A missing timestamp shows as unknown. For a desktop warning without
+an open dashboard, see the [macOS monitor](../tools/uplink-watch/README.md).
+
 The current cards show the latest fresh readings. A canceled RF band means
 the receiver reports mitigation. The lamp reflects the device's attention
 policy. NAV-STATUS and SEC-SIG have separate reporting rates and warning

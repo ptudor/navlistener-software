@@ -1,5 +1,11 @@
 # Unreleased
 
+- ESP32 observers check the local Wi-Fi path after 120 seconds of queued data
+  without acknowledgment progress. A failing link can trigger reassociation
+  with another access point while the receiver keeps collecting observations.
+  The operator dashboard now shows the age of live observations independently
+  of the collector session.
+
 - The ESP32 mosaic-G5 P3 observer now requests and forwards QZSS L6D, QZSS L6E
   and NavIC L5 navigation messages. The collector preserves the raw Septentrio
   blocks for replay. It verifies L6 parity and decodes service headers and

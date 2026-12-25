@@ -9,6 +9,7 @@ import {
   classify,
   current,
   dailyFlags,
+  delivery,
   dashboard,
   history,
   incidents,
@@ -97,6 +98,14 @@ const seconds = (n) => {
 }
 const sessionText = (r) =>
   r.connected == null ? 'Session unknown' : r.connected > 0 ? 'Connected' : 'Disconnected'
+const deliveryText = (r) => {
+  const { age, stale } = delivery(r, clock.value)
+  if (age == null) return 'Observation age unknown'
+  return (stale ? 'Stale data · ' : 'Last data · ') + seconds(age) + ' ago'
+}
+const uplinkAlarms = computed(() =>
+  [...stations.value].filter(([, r]) => delivery(r, clock.value).alarm),
+)
 const loadText = (r) => format(bufferLoad(r) * 100, '%', 1)
 const rows = [
   ['rf', 'Interference'],
@@ -321,6 +330,12 @@ const traces = computed(() => {
       </p>
     </div>
     <template v-else>
+      <div v-if="uplinkAlarms.length" class="rf-alert" role="alert">
+        <strong>Receiver delivery interrupted</strong>
+        <div v-for="[id, r] in uplinkAlarms" :key="id">
+          {{ title(id) }} · {{ sessionText(r) }} · {{ deliveryText(r) }}
+        </div>
+      </div>
       <div class="rf-switch" aria-label="Choose receiver">
         <button
           v-for="[id, r] in stations"
@@ -331,6 +346,7 @@ const traces = computed(() => {
         >
           <span>{{ title(id) }}</span>
           <small :class="{ danger: r.connected === 0 }">{{ sessionText(r) }}</small>
+          <small :class="{ danger: delivery(r, clock).stale }">{{ deliveryText(r) }}</small>
           <small v-if="r.network_time">{{ stationPath(r) }}</small
           ><small :class="mode(r)">● {{ lampText(r) }}{{ r.panel === 0 ? ' · virtual' : '' }}</small
           ><small v-if="authenticity(r, clock).flagged" class="danger">Authenticity warning now</small>

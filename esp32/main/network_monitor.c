@@ -1,5 +1,6 @@
 #include "network_monitor.h"
 #include "network_health.h"
+#include "wifi_recovery.h"
 #include "sdkconfig.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -76,6 +77,7 @@ static void monitor(void *arg)
             next_sample=now+10000;
         }
         network_health_read(&report);now=esp_timer_get_time()/1000;
+        wifi_recovery_poll(&report, now);
         if(network_health_due(&policy,&report,now)){
             memset(body,0,27);body[0]=1;body[1]=policy.sent ? (report.event_total!=policy.events?2:4) : 1;
             gnf1_be64(body+2,now);body[24]=NH_TAG;gnf1_be16(body+25,NH_WIRE_SIZE);
@@ -99,6 +101,6 @@ static void monitor(void *arg)
 void network_monitor_start(uint64_t (*utc_ns)(void))
 {
     clock_ns=utc_ns;
-    if(xTaskCreate(monitor,"net-health",4096,NULL,2,NULL)!=pdPASS)
+    if(xTaskCreate(monitor,"net-health",5120,NULL,2,NULL)!=pdPASS)
         ESP_LOGW("network","diagnostics task unavailable");
 }

@@ -917,6 +917,7 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 			return
 		}
 		lastFrame.Store(now.UnixNano())
+		readings.delivery(f)
 		if stations != nil && f.RF != nil && len(f.RF.Sats) != 0 {
 			observations := make([]reception.PowerObservation, 0, len(f.RF.Sats))
 			for _, sat := range f.RF.Sats {

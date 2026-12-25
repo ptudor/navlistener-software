@@ -7,7 +7,8 @@ INCLUDES := -I.. -Istubs -I../../components/journal/test/mocks -I../../component
 # are not xtensa figures, but a change that puts that scratch back on the stack fails here.
 STACK_LIMIT_reception_poll := 4096
 .PHONY: all clean
-all: build/reception_runtime_test build/power_history_test build/w5500_spi_test build/reception_runtime.su
+all: build/reception_runtime_test build/power_history_test build/w5500_spi_test build/reception_runtime.su build/wifi_recovery_test
+	./build/wifi_recovery_test
 	./build/reception_runtime_test
 	./build/power_history_test
 	./build/w5500_spi_test
@@ -20,6 +21,9 @@ all: build/reception_runtime_test build/power_history_test build/w5500_spi_test 
 build/reception_runtime_test: reception_runtime_test.c ../reception_runtime.c ../reception_runtime.h ../power_history.c ../power_history.h ../../../common/reception.h ../../../common/reception_power.h ../../components/ubx/src/gnss_status.c ../../components/pusher/include/pusher.h $(wildcard stubs/*.h stubs/freertos/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) $< ../power_history.c ../../components/ubx/src/gnss_status.c ../../components/gnf1/src/gnf1.c -lm -o $@
+build/wifi_recovery_test: wifi_recovery_test.c ../wifi_recovery.h ../../components/network_health/include/network_health.h ../../../common/network_health.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I.. -I../../components/network_health/include $< -o $@
 build/power_history_test: power_history_test.c ../power_history.c ../power_history.h ../../../common/reception_power.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) $< ../power_history.c -lm -o $@

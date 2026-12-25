@@ -10,6 +10,26 @@ import (
 	"github.com/ptudor/navlistener/internal/ingest"
 )
 
+func TestDeliveryUsesNewestReceiverObservation(t *testing.T) {
+	r := &receiverReadings{groups: make(map[readingKey]readingGroup)}
+	at := time.Now().Truncate(time.Second)
+	f := &ingest.RawFrame{Source: "roof", Recv: at, RecvStamped: true, RecvLocal: at.Add(time.Second)}
+	r.delivery(f)
+	f.Recv = at.Add(-time.Second)
+	r.delivery(f)
+	f.Recv = at.Add(time.Second)
+	f.Details = &ingest.ObserverDetails{}
+	r.delivery(f)
+	points := r.snapshot(at.Add(120 * time.Second))
+	var m dto.Metric
+	if len(points) != 1 || points[0].Write(&m) != nil || m.GetGauge().GetValue() != float64(at.Unix()) {
+		t.Fatalf("wrong last delivery: %v", points)
+	}
+	if len(r.snapshot(at.Add(25*time.Hour))) > 0 {
+		t.Fatal("abandoned station retained")
+	}
+}
+
 func TestSecurityLogSnapshots(t *testing.T) {
 	r := &receiverReadings{groups: make(map[readingKey]readingGroup)}
 	registry := prometheus.NewPedanticRegistry()

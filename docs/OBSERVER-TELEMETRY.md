@@ -18,9 +18,10 @@ independent absolute UTC comparison. See [RTC service](../esp32/docs/RTC-SERVICE
 
 ### Network diagnostics (tag 22, version 1)
 
-Network health uses its own low-priority ObserverDetails report. It observes the
-existing links and collector traffic, with no scans, pings, speed tests or extra
-connections. The producer samples link attributes every ten seconds, reports
+Network health uses its own low-priority ObserverDetails report. Ordinary
+reporting is passive. [Wi-Fi recovery](NETWORK-DIAGNOSTICS.md#automatic-wi-fi-recovery)
+can test the local gateway and rescan after a delivery stall.
+The producer samples link attributes every ten seconds, reports
 every five minutes when stable, and coalesces changes to at most one report per
 minute. The first report waits fifteen seconds for startup. Counters and the
 eight most recent events survive reconnections within a boot. They are scoped
