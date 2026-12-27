@@ -129,7 +129,7 @@ orbit or integrity calculations.
 | `svid` | int | PRN within constellation — except **QZSS**, which serves the u-blox svId 1–10 (`J03` = svid 3 = PRN 195; PRN = svid + 192). Intentional: see `docs/CONSTELLATIONS.md §3.1` ("svId, not PRN") and the `"J03@0"` example below |
 | `sigid` | int | signal id (0 = the constellation's primary civil signal) |
 | `qzss_l6` | object | SBF-only `J##@64` (L6D) or `J##@65` (L6E). Channel, PRN, service, type ID, header fields, start and service alert. Optional `compact_ssr` holds the first supported 4073 header at a subframe start. Its epoch is seconds of week for subtype 1 or seconds of hour otherwise. Complete subtype 1 masks give the GNSS, satellite, signal and cell selections. |
-| `navic_l5` | object | SBF `I##@0`. Latest checked subframe, next start time in seconds of week, alert, AutoNav and idle status. A non-idle subframe carries `clock`, `orbit` or `message`. Week fields retain the ten transmitted bits. Text is a 25-octet array. |
+| `navic_l5` | object | UBX and SBF `I##@0`. Latest checked subframe, next start time in seconds of week, alert, AutoNav and idle status. A non-idle subframe carries `clock`, `orbit` or `message`. Week fields retain the ten transmitted bits. Text is a 25-octet array. |
 | `navic_pair` | object | Matched SF1 clock and SF2 orbit from one receiver session. `received_at` is SF2 reception in Unix seconds. Expires within 48 seconds or on a break in the sequence. |
 | `health_code` | int | §2.2 enum: 0 unknown · 1 OK · 2 not-ok · 3 do-not-use. **Galileo** is derived from the complete per-signal SIS decision, not SHS alone: Healthy → 1; Marginal or Extended Operations Mode → 2; Unhealthy/dummy → 3; a contradictory status combination → 2 with issue level 2. It remains 0 until enough CRC-valid SHS/DVS/SISA evidence has arrived |
 | `health_issue_level` | int | 0 none · 1 warning · 2 error |
@@ -863,8 +863,8 @@ station's satellite count. GLONASS L2OF strings are decoded into the satellite's
 string has carried the health words it serves the satellite's health, which is then its
 own decoded broadcast. The rule is the same for both receiver
 families, so signal and satellite totals do not depend on which receiver heard them.
-The BeiDou B1C and B2a pilot components and NavIC SFRBX have no check here yet and are still
-counted under their decode label only.
+The BeiDou B1C and B2a pilot components are still counted under their decode label only.
+NavIC L5 uses the same broadcast CRC, tail, time and transmitting PRN checks for UBX and SBF.
 
 ---
 

@@ -1,5 +1,10 @@
 # Unreleased
 
+- The collector now decodes NavIC L5 from ZED-X20P RXM-SFRBX and existing
+  GNF1 word records. It uses the same checks, clock and orbit pairing, and
+  secondary messages as the mosaic-G5 P3 path. Tests cover synthetic
+  subframes on both transports. Live NavIC validation remains pending.
+
 - ZED-X20P and mosaic-G5 P3 observers can share a read-only TCP stream
   with one computer on a trusted LAN. The USB console command `rf mirror`
   controls access. Recording defaults to off. The X20 adds RAWX observations

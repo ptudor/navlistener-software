@@ -973,11 +973,14 @@ func (s *Store) Apply(f *ingest.RawFrame) {
 		s.applySBAS(f)
 	case f.GnssID == gnss.QZSS && f.SigID == l1sSignal: // L1S: SLAS and the disaster reports
 		s.applyQZSSL1S(f)
-	case f.GnssID == gnss.NavIC:
-		// SBF 4093 uses a defined contiguous post-FEC layout. A u-blox
-		// SFRBX needs its own independently verified word mapping.
-		if !s.projection {
-			metrics.DecodeErrorsTotal.WithLabelValues(gnssIDLabel(f.GnssID), "navic_deferred").Inc()
+	case f.GnssID == gnss.NavIC && f.SigID == 0:
+		// ZED-X20P UBX-RXM-SFRBX (7,0): ten numeric words, first bit
+		// at the MSB of word 1. Both ingest paths already removed their
+		// transport byte order. DecodeNavICL5 checks the exact length,
+		// broadcast CRC and tail before this can count as reception.
+		at := f.ObservationTime()
+		if f.Source != "" && !at.IsZero() && s.applyRegional(f) {
+			s.recordReception(f.GnssID, f.SvID, f.SigID, f.Source, at)
 		}
 	default:
 		if !s.projection {
@@ -2389,8 +2392,8 @@ func (s *Store) applyGLONASS(f *ingest.RawFrame) (accepted bool) {
 	// cold-start norm) interleave strings 1/2/3 within the 8 s frame window and
 	// can assemble a cross-SV chimera state vector that the regression fix guard cannot
 	// catch (it bounds time, not identity — and identity is exactly what svId
-	// 255 has erased). Park such frames under their own metric label (the
-	// regression fix/navic_deferred idiom); recovering them by decoding string 4's
+	// 255 has erased). Park such frames under their own metric label.
+	// Recovering them by decoding string 4's
 	// broadcast slot `n` (Table 4.6 bits 11–15) is a possible future
 	// enhancement, not attempted here.
 	if f.SvID < 1 || f.SvID > 24 {

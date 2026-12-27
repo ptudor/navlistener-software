@@ -20,7 +20,7 @@ import (
 
 // RawFrame is one receiver record, tagged with enough context to dispatch a
 // broadcast navigation frame or route private receiver telemetry. Word-oriented frames (GPS/QZSS/
-// BeiDou/GLONASS/SBAS from UBX) carry Words; byte-oriented content (RTCM messages
+// BeiDou/GLONASS/SBAS/NavIC from UBX) carry Words; byte-oriented content (RTCM messages
 // and SBF blocks) carries Bytes. SBF navigation pages are decoded from their
 // bits (SBFNavigationWords), MeasEpoch supplies measurement time, and
 // ReceiverStatus supplies RF.
@@ -318,7 +318,7 @@ func (f *RawFrame) NavType() int {
 		}
 		return 0
 	case gnss.NavIC:
-		return 0 // NavIC L5 currently uses the SBF transport only
+		return 0 // deployed GNF1 senders use type zero for NavIC L5 (7,0)
 	case gnss.SBAS:
 		if f.SigID == 0 {
 			return 0x70 // SbasL1

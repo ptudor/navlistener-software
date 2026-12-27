@@ -22,7 +22,7 @@ func TestReceiverMetricsIndependentOfAudienceGrants(t *testing.T) {
 		return []float64{
 			testutil.ToFloat64(metrics.DecodeTotal.WithLabelValues("0", "cnav")),
 			testutil.ToFloat64(metrics.NavCRCFailTotal.WithLabelValues("0", "3", "metric-observer")),
-			testutil.ToFloat64(metrics.DecodeErrorsTotal.WithLabelValues("7", "navic_deferred")),
+			testutil.ToFloat64(metrics.DecodeErrorsTotal.WithLabelValues("7", "navic_l5")),
 			testutil.ToFloat64(metrics.CapturedOnlyTotal.WithLabelValues("metric-observer", "byte_frame")),
 			testutil.ToFloat64(metrics.RawObsInvalidTotal.WithLabelValues("metric-observer", "state_validation")),
 		}
@@ -43,9 +43,10 @@ func TestReceiverMetricsIndependentOfAudienceGrants(t *testing.T) {
 		bad := *good
 		bad.Words = append([]uint32(nil), good.Words...)
 		bad.Words[3] ^= 1
-		unsupported := *good
-		unsupported.GnssID = gnss.NavIC
-		unsupported.SigID = 0
+		malformed := *good
+		malformed.GnssID = gnss.NavIC
+		malformed.SigID = 0
+		malformed.Words = []uint32{0}
 		captured := *good
 		captured.Words = nil
 		captured.Bytes = []byte{1, 2, 3}
@@ -54,7 +55,7 @@ func TestReceiverMetricsIndependentOfAudienceGrants(t *testing.T) {
 		invalidObs.Words = nil
 		invalidObs.Obs = &ingest.RawObs{}
 		frames := make(chan *ingest.RawFrame, 5)
-		for _, f := range []*ingest.RawFrame{good, &bad, &unsupported, &captured, &invalidObs} {
+		for _, f := range []*ingest.RawFrame{good, &bad, &malformed, &captured, &invalidObs} {
 			frames <- f
 		}
 		close(frames)

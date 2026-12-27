@@ -153,7 +153,8 @@ func DecodeNavICSPS(words []uint32) error {
 	return err
 }
 
-// DecodeNavICL5 expects ten MSB-first NAVBits words (SBF 4093). The CRC
+// DecodeNavICL5 expects ten MSB-first words from NAVICRaw (SBF 4093)
+// or ZED-X20P RXM-SFRBX (7,0). See docs/CONSTELLATIONS.md §4.1. The CRC
 // covers 262 source bits followed by its 24 check bits. Six terminating
 // zeros are part of the subframe. The other 28 bits are receiver padding.
 func DecodeNavICL5(words []uint32) (*NavICSPS, error) {

@@ -81,13 +81,13 @@ func TestCNAVAndNavICStateDispatch(t *testing.T) {
 	}
 
 	s := New(2)
-	deferred := metrics.DecodeErrorsTotal.WithLabelValues(fmt.Sprint(int(gnss.NavIC)), "navic_deferred")
-	before := testutil.ToFloat64(deferred)
+	malformed := metrics.DecodeErrorsTotal.WithLabelValues(fmt.Sprint(int(gnss.NavIC)), "navic_l5")
+	before := testutil.ToFloat64(malformed)
 	s.Apply(&ingest.RawFrame{Source: "navic", GnssID: gnss.NavIC, SvID: 1, SigID: 0, Recv: now, Words: []uint32{0}})
-	if got := testutil.ToFloat64(deferred) - before; got != 1 {
-		t.Fatalf("navic_deferred delta = %v, want 1", got)
+	if got := testutil.ToFloat64(malformed) - before; got != 1 {
+		t.Fatalf("navic_l5 delta = %v, want 1", got)
 	}
 	if len(s.FeedSVs(now)) != 0 || len(s.FeedStationCapabilities(now)["navic"]) != 0 {
-		t.Fatal("deferred NavIC frame mutated state or capability")
+		t.Fatal("malformed NavIC frame mutated state or capability")
 	}
 }

@@ -742,7 +742,8 @@ All 10,800 pages of `2023044J.l6d`, `2023044J.l6e` and `2025157U_ch1.l6`
 passed the preamble and parity checks. The two L6D files yielded 240 complete
 mask messages. Files with missing parity cannot be used for this check.
 
-`DecodeNavICL5` takes SBF 4093 words after Viterbi decoding. It checks the
+`DecodeNavICL5` takes ten MSB-first words from SBF 4093 or ZED-X20P RXM-SFRBX
+(7,0) after Viterbi decoding. It ignores 28 trailing padding bits and checks the
 CRC over bits 1–286 and the six tail bits. In subframes 1 and 2 it reads the
 clock and orbit parameters or identifies idle data. In subframes 3 and 4 it
 reads the message and transmitter IDs and the fields of messages 5, 7, 9,

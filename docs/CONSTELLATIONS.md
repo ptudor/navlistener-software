@@ -63,7 +63,7 @@ where §2.2 marks its block decoded.
 | **BeiDou** | 3 | C | **D1** NAV (MEO/IGSO, subframes 1–5); **D2** NAV (GEO); **B-CNAV1** (B1C); **B-CNAV2** (B2a); **B-CNAV3** (B2b) | B1I 1561.098, B1C 1575.42, B2a 1176.45, B2b 1207.14, B3I 1268.52 MHz | BDS-SIS-ICD-B1I 3.0 (2019); -B1C 1.0 (2017); -B2a 1.0 (2017); -B2b 1.0 (2020) | D1 (B1I, and subframes 1–3 on B3I), B-CNAV1 (B1C, from u-blox and Septentrio) and B-CNAV2 (B2a) shipped, including D1 and midi almanacs; **D2/B-CNAV3 planned** |
 | **GLONASS** | 6 | R | L1OF/L2OF **strings 1–15** (eph strings 1–4, time string 5, almanac 6–15) | L1 ~1602+k·0.5625, L2 ~1246+k·0.4375 MHz (FDMA, k=−7..+6); L3OC 1202.025 (CDMA, future) | GLONASS ICD Ed. 5.1 (2008, FDMA); GLONASS ICD CDMA Gen. Desc. Ed. 1.0 (L3OC) | **L1OF/L2OF implemented**, including almanacs; L3OC planned |
 | **QZSS** 🇯🇵 | 5 | J | L1 C/A **LNAV** (GPS-compatible); L2C/L5 **CNAV**; L1C **CNAV-2**; **L1S** (SLAS, DC Report and DCX); **L6** (L6D/L6E CLAS/MADOCA) | L1 1575.42, L2 1227.60, L5 1176.45, L1S 1575.42, L6 1278.75 MHz | IS-QZSS-PNT-005 (2023); IS-QZSS-L1S-009; IS-QZSS-DCR-017; IS-QZSS-DCX-004; IS-QZSS-L6-008 | LNAV/CNAV validation shipped, including LNAV almanacs; **L1S from u-blox and Septentrio** supplies SLAS corrections, JMA report bodies and DCX reports in the `l1s` feed (`docs/OUTPUT.md §1.7`); **L6D/L6E framing and service headers on the P3**, CNAV-2 planned |
-| **NavIC/IRNSS** 🇮🇳 | 7 | I | L5/S **SPS NAV** (master frame, subframes 1–4); **L1 SPS** NAV (NVS-01 onward) | L5 1176.45, S 2492.028, **L1 1575.42** (NVS-01+) MHz | IRNSS SPS ICD Version 1.1 (Aug 2017); NavIC L1 SPS ICD 1.0 (2023) | **L5 subframes decoded from SBF**, live confirmation pending |
+| **NavIC/IRNSS** 🇮🇳 | 7 | I | L5/S **SPS NAV** (master frame, subframes 1–4); **L1 SPS** NAV (NVS-01 onward) | L5 1176.45, S 2492.028, **L1 1575.42** (NVS-01+) MHz | IRNSS SPS ICD Version 1.1 (Aug 2017); NavIC L1 SPS ICD 1.0 (2023) | **L5 subframes decoded from UBX and SBF**, live confirmation pending |
 | **SBAS** | 1 | S | L1 C/A **MT 0–63** (integrity, fast/long corrections, iono grid, almanac) | L1 1575.42, L5 1176.45 (DFMC, future) MHz | RTCA DO-229 (MOPS, D/E); ICAO Annex 10 SARPs; SBAS L5 DFMC ICD (L5) | **L1 headers, CRC, and MT0 health implemented**; correction payloads and L5 DFMC planned |
 
 SBAS providers we name and geo-fence for coverage (the `sbas` feed, `docs/OUTPUT.md §1.5`): **WAAS**
@@ -117,8 +117,8 @@ freqId` (GLONASS FDMA channel, `k = freqId − 7`), `numWords`, and `numWords` l
    integrity failures. Thus a GNF1 push has a central bit-level integrity gate for every
    shipped decoder. Every Kepler-family epoch field (toe, toc, t0e, t0c, the CNAV and Galileo
    TOW counts) must also lie inside the week; the bit fields code values past it that the
-   half-week age wrap would alias into a plausible age. BeiDou D2 and NavIC SFRBX
-   decoding remain pending. See §2.2 for NavIC L5 via SBF.
+   half-week age wrap would alias into a plausible age. BeiDou D2 decoding remains pending.
+   See §4.1 for NavIC L5 via UBX and SBF.
 3. **Dispatches** on `(gnssId, sigId)` to the constellation decoder, which extracts the ICD
    parameter set (§below) and hands it to the ephemeris store.
 
@@ -149,7 +149,7 @@ table):
 | **5 QZSS** | 8,9 | L5 I/Q | `QzsCnav` |
 | 6 GLO | 0 | L1 OF | `GloNav` |
 | 6 GLO | 2 | L2 OF | `GloNav` |
-| **7 NavIC** | 0 | L5 A | SFRBX mapping pending. SBF 4093 uses the SBF transport type. |
+| **7 NavIC** | 0 | L5 A | SFRBX (ten words) and SBF 4093 share the L5 decoder. |
 | **7 NavIC** | — | L1 (NVS-01+; no u-blox support yet — SBF only) | `NavicL1Nav` |
 | 1 SBAS | 0 | L1 C/A | `SbasL1` |
 
@@ -360,8 +360,18 @@ the new L1 signal on NVS-01 and later spacecraft.
 - **Master frame = 2400 symbols**, split into **4 subframes of 600 symbols each**: a
   **16-symbol sync word** followed by **584 symbols** of rate-1/2 convolutionally coded +
   interleaved data carrying a **292-bit subframe payload** (which includes the 6 tail bits);
-  Septentrio SBF 4093 carries the 292 bits after de-interleaving and Viterbi decoding.
-  The receiver must report a passing CRC. The collector checks the CRC-24Q
+  the receiver removes the channel coding before reporting navigation bits.
+- **Receiver formats.** Septentrio NAVICRaw (4093) requires a passing receiver
+  CRC flag. The [ZED-X20P integration manual](https://content.u-blox.com/sites/default/files/documents/ZED-X20P_IntegrationManual_UBXDOC-963802114-12901.pdf#page=73)
+  (§3.18.1, Table 59) identifies NavIC L5 A as RXM-SFRBX (7,0) with ten
+  words every 12 seconds. It specifies receiver parity checks. For placement
+  within those words, the [independent IRNSS format description](https://www.semuconsulting.com/pygnssutils/_modules/pygnssutils/rawnav_reader.html)
+  places 28 padding bits at the end. The collector takes the first 292 bits
+  MSB first, after reading the words little-endian from UBX or big-endian
+  from GNF1. Existing type-zero GNF1 records retain the signal IDs and work
+  without a firmware change. Tests use synthetic subframes. Confirmation
+  against live L5 A recordings from both receivers is still pending.
+- **Broadcast checks.** The collector checks the CRC-24Q
   over 262 data bits plus 24 check bits and requires six zero tail bits.
 - **Subframes 1 and 2** supply clock, accuracy, L5 and S flags, harmonic
   corrections and orbit parameters. A pair requires the same satellite,
@@ -486,7 +496,7 @@ use §1, §2.1 and §2.2 for current coverage.
 | **0x52** | **`QzsCnav2` (reserved/planned)** | **QZSS L1C CNAV-2** | subframe 2 + TOI | raw capture only |
 | **0x53** | **`QzsL1s`** | **QZSS L1S SLAS / DC-report** | 250-bit message in eight words | UBX (5,1); SBF 4228 planned |
 | **0x54** | **`QzsL6` (reserved/planned)** | **QZSS L6D/L6E CLAS/MADOCA** | 2000-bit frame | SBF transport, decoded header |
-| **0x60** | **`NavicNav` (reserved/planned)** | **NavIC L5/S SPS NAV** | 292-bit subframe (post-FEC) | SBF transport for L5 |
+| **0x60** | **`NavicNav` (reserved/planned)** | **NavIC L5/S SPS NAV** | 292-bit subframe (post-FEC) | Current L5 records use GNF1 type zero or SBF 4093 |
 | **0x61** | **`NavicL1Nav` (reserved/planned)** | **NavIC L1 SPS NAV** | frame (post-FEC) | raw capture only; not emitted as supported |
 | 0x70 | `SbasL1` | SBAS L1 C/A | 250-bit block | UBX (1,0) / SBF 4020 |
 | 0x71 | `SbasL5` (reserved/planned) | SBAS L5 DFMC | 250-bit block | SBF 4021 |

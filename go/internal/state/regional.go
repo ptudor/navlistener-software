@@ -3,6 +3,7 @@ package state
 import (
 	"time"
 
+	"github.com/ptudor/gnss"
 	"github.com/ptudor/gnss/frame"
 	"github.com/ptudor/navlistener/internal/ingest"
 	"github.com/ptudor/navlistener/internal/metrics"
@@ -27,19 +28,21 @@ type regionalPage struct {
 }
 
 // A page is evidence only after both the receiver and the independent
-// broadcast checks pass. Keep the original SBF header in the historian.
+// broadcast checks pass. Dispatch on the normalized signal so the same
+// checks apply to SFRBX, the original GNF1 type-zero records and SBF. Keep
+// the historian's native words or block and header unchanged.
 func (s *Store) applyRegional(f *ingest.RawFrame) bool {
 	p := regionalPage{source: f.Source, session: f.Session, at: f.ObservationTime()}
 	var err error
 	var kind decodeKind
-	switch f.MsgType {
-	case 4270, 4271:
+	switch {
+	case f.GnssID == gnss.QZSS && (f.MsgType == 4270 || f.MsgType == 4271):
 		kind = kindL6
 		p.l6, err = frame.DecodeQZSSL6(f.Words)
 		if err == nil && (p.l6.SV != f.SvID || (p.l6.Channel == "L6D") != (f.SigID == ingest.SignalL6D)) {
 			err = frame.ErrL6PRN
 		}
-	case 4093:
+	case f.GnssID == gnss.NavIC && f.SigID == 0:
 		kind = kindNavIC
 		p.navic, err = frame.DecodeNavICL5(f.Words)
 		if err == nil && p.navic.Message != nil && p.navic.Message.PRN != f.SvID {
