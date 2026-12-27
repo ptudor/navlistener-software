@@ -1,5 +1,6 @@
 // UART discovery is independent of EEPROM presence and network provisioning.
 #include "receiver.h"
+#include "receiver_mirror.h"
 #include "receiver_settings.h"
 #include "ubx_probe.h"
 #include "sbf.h"
@@ -57,8 +58,7 @@ bool receiver_request_rf_survey(void)
     atomic_store(&rf_requested, true);
     return true;
 }
-// Whether the listed receiver has the internal LNA mode a unit is set to: the ZED-X20P.
-static bool has_lna_setting(void) { return !sbf_mode && module && !strcmp(module, "ZED-X20P"); }
+bool receiver_x20(void) { return !sbf_mode && module && !strcmp(module, "ZED-X20P"); }
 static bool version_seen, expected_model, unique_id_logged;
 static int cfg_ack;
 // The setting whose CFG-VALGET answer is awaited, and the answer: the receiver holds it, holds
@@ -74,9 +74,14 @@ static int cfg_read;
 enum { LNA_PENDING, LNA_CONFIRMED, LNA_UNCONFIRMED };
 static atomic_bool lna_low_gain = true, lna_changed;
 static atomic_int lna_state = LNA_PENDING;
-// Whether the unit allows its u-blox receiver to send NMEA beside UBX (receiver_settings.h),
-// a change of that which the receiver task has yet to take up, and the sentences seen so far.
-static atomic_bool nmea_allowed, nmea_changed;
+// NMEA is a unit preference. RAWX belongs to a local recording permission.
+// The UART task owns all receiver commands, including changes while it runs.
+static atomic_bool nmea_allowed, rawx_enabled, output_changed;
+void receiver_set_rawx(bool enabled)
+{
+    if (receiver_x20() && atomic_exchange(&rawx_enabled, enabled) != enabled)
+        atomic_store(&output_changed, true);
+}
 static atomic_uint nmea_sentences;
 // The unit's settings as last read from flash or saved to it. Written at the start, before
 // the receiver task exists, and afterwards by the console's task alone.
@@ -106,6 +111,7 @@ static void log_periodic_source(bool known)
 static void observe(uint8_t cls, uint8_t id, const uint8_t *body, size_t len, void *ctx)
 {
     (void)ctx;
+    mirror_ubx(receiver_mirror_bus(), cls, id, body, len);
     const bool source_known = health.pulse.known;
     gnss_status_feed(&health, cls, id, body, len, esp_timer_get_time() / 1000);
     if (health.pulse.known != source_known) log_periodic_source(health.pulse.known);
@@ -427,8 +433,8 @@ static void rx_task(void *arg)
             last_valid = now;
         }
         prev_valid = valid; prev_nmea = nmea_count;
-        const bool lna_now = atomic_exchange(&lna_changed, false), nmea_now = atomic_exchange(&nmea_changed, false);
-        if (lna_now || nmea_now) {
+        const bool lna_now = atomic_exchange(&lna_changed, false), output_now = atomic_exchange(&output_changed, false);
+        if (lna_now || output_now) {
             // A setting of the unit changed while it ran: the list as it now is, from its
             // start if the old one was being applied or had been. The settings the receiver
             // already holds are acknowledged again, as they are after a restart of the ESP32.
@@ -486,7 +492,7 @@ static void rx_task(void *arg)
                 // The list's setting is what is read back and waited on; what is written and
                 // named is that setting as the unit is set, which differs for NMEA output alone.
                 const ubx_setting_t *const item = &settings[setting];
-                const ubx_setting_t as_set = ubx_setting_as_set(item, atomic_load(&nmea_allowed));
+                const ubx_setting_t as_set = ubx_setting_as_set(item, atomic_load(&nmea_allowed), atomic_load(&rawx_enabled));
                 const bool restart = ubx_setting_needs_restart(item);
                 if (restart && !writing) {
                     // What applies only from a restart of the GNSS subsystem is read first: a
@@ -612,6 +618,7 @@ static void sbf_on_block(const uint8_t *block, size_t length, void *ctx)
     const int64_t now = esp_timer_get_time() / 1000;
     sbf_control_block(&sbf_ctl, block, length, now);
     if (sbf_status_feed(&sbf_adapter, &health, block, length, now)) sbf_publish();
+    mirror_sbf(receiver_mirror_bus(), block, length);
     if (sbf_control_forwarded(sbf_number(block))) {
         const size_t n = gnf1_encode_sbf(sbf_record, sbf_now(), block, length);
         if (n) {
@@ -868,7 +875,7 @@ esp_err_t receiver_start(ubx_parser_t *parser)
     uart_config_t cfg = {.baud_rate = CONFIG_NVF_RX_BAUD, .data_bits = UART_DATA_8_BITS,
         .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT};
-    esp_err_t err = uart_driver_install(RX_UART, 4096, 0, 0, NULL, 0);
+    esp_err_t err = uart_driver_install(RX_UART, receiver_x20() ? 8192 : 4096, 0, 0, NULL, 0);
     if (err != ESP_OK) return err;
     if ((err = uart_param_config(RX_UART, &cfg)) != ESP_OK) return err;
     if ((err = uart_set_pin(RX_UART, RX_PIN_TX, RX_PIN_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE)) != ESP_OK) return err;
@@ -878,12 +885,12 @@ esp_err_t receiver_start(ubx_parser_t *parser)
         // On an error the defaults stand: low gain, and no NMEA.
         receiver_settings_t stored;
         err = receiver_settings_load(&stored);
-        if (err != ESP_OK && has_lna_setting())
+        if (err != ESP_OK && receiver_x20())
             ESP_LOGW(TAG, "could not read the receiver settings: %s; internal LNAs in %s gain", esp_err_to_name(err),
                      receiver_lna_name(stored.lna));
         else if (err != ESP_OK)
             ESP_LOGW(TAG, "could not read the receiver settings: %s; NMEA output off", esp_err_to_name(err));
-        else if (has_lna_setting())
+        else if (receiver_x20())
             ESP_LOGI(TAG, "receiver settings: internal LNAs in %s gain", receiver_lna_name(stored.lna));
         if (err == ESP_OK) ESP_LOGI(TAG, "receiver settings: NMEA output %s", stored.nmea ? "allowed" : "off");
         unit_settings = stored;
@@ -894,7 +901,7 @@ esp_err_t receiver_start(ubx_parser_t *parser)
 }
 bool receiver_lna_setting(bool *low_gain)
 {
-    if (!has_lna_setting() || !low_gain) return false;
+    if (!receiver_x20() || !low_gain) return false;
     *low_gain = atomic_load(&lna_low_gain);
     return true;
 }
@@ -907,7 +914,7 @@ static gnss_status_t console_status;
 void receiver_lna_console(const char *argument)
 {
     while (*argument == ' ') argument++;
-    if (!has_lna_setting()) {
+    if (!receiver_x20()) {
         puts("NVF-RF-LNA-ERROR this board's receiver has no LNA mode setting");
         return;
     }
@@ -985,7 +992,7 @@ void receiver_nmea_console(const char *argument)
     // Queued even when unchanged, as the LNA mode is: the command is also the retry after a
     // write the receiver did not confirm.
     atomic_store(&nmea_allowed, wanted.nmea);
-    atomic_store(&nmea_changed, true);
+    atomic_store(&output_changed, true);
     printf("NVF-RF-NMEA-OK %s\n", receiver_nmea_name(wanted.nmea));
 }
 // "rf signals" lists the healthy signals the receiver has code lock on, each with its C/N0:

@@ -32,9 +32,8 @@
 extern "C" {
 #endif
 
-// Largest UBX payload we buffer. SFRBX/MON-RF/MON-HW/NAV-SAT all fit well under this; a
-// message declaring a larger length is skipped (we don't forward it) and the framer resyncs.
-#define UBX_MAX_PAYLOAD 4096
+// A full RXM-RAWX epoch can carry 16 + 255 * 32 = 8176 bytes.
+#define UBX_MAX_PAYLOAD 8192
 
 // ubx_emit_fn receives one complete GNF1 record (GNF1_RECORD_HDR + body). It must copy the
 // bytes if they outlive the call (they alias the parser's scratch buffer). ctx is opaque.

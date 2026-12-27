@@ -13,6 +13,9 @@ void receiver_set_sbf(const receiver_sbf_pins_t *pins);
 // Whether the Septentrio path was selected: the receiver's blocks then go to the parser's emit
 // callback as GNF1 SBF records, and the pusher announces the sbf feed.
 bool receiver_sbf(void);
+bool receiver_x20(void);
+// Request one raw observation message per navigation epoch on the X20.
+void receiver_set_rawx(bool enabled);
 // Called by the authenticated update worker. The SBF task retains UART ownership.
 bool receiver_mosaic_upgrade(const uint8_t *image, size_t length);
 esp_err_t receiver_start(ubx_parser_t *parser);

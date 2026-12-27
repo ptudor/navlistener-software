@@ -38,6 +38,7 @@
 
 #include "ubx.h"
 #include "receiver.h"
+#include "receiver_mirror.h"
 #include "ota.h"
 #include "update_runtime.h"
 #include "spool.h"
@@ -712,5 +713,6 @@ void app_main(void)
         if ((delay_ms *= 2) > 8000) delay_ms = 8000;
     }
     network_monitor_start(app_now_ns);
+    receiver_mirror_start();
     confirm_startup();
 }

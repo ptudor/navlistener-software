@@ -51,7 +51,7 @@ size_t ubx_set_ram(uint8_t out[20], uint32_t key, uint32_t value, unsigned width
 // right after UBX output and before any status message is on: each resets the GNSS
 // subsystem, which a running NAV-STATUS or SEC-SIG would report as a spoofing or jamming
 // transition.
-// The ZED-X20P adds five:
+// The ZED-X20P adds six settings.
 // - The mode of its three internal LNAs, one to an RF block, as one setting straight after
 //   UBX output: low gain or normal gain as the unit is set (receiver_settings.h), low gain
 //   unless it is set otherwise. Normal gain, the receiver's own default, takes 17 to 40 dB
@@ -73,6 +73,9 @@ size_t ubx_set_ram(uint8_t out[20], uint32_t key, uint32_t value, unsigned width
 //   low, internal pull-up) from the antenna switch's fault output, so MON-RF reports SHORT.
 //   The NEO and MAX boards wire no short signal to their receivers, which keep detection off.
 // - The SEC-SIG rate: from HPG 2.00 on, MON-RF's jamming flag reads 0 and SEC-SIG carries it.
+// - CFG-MSGOUT-UBX_RXM_RAWX_UART1 (X20 HPG 2.10, UBXDOC-304424225-21263).
+//   A local recording uses one message per navigation epoch. Set the rate back to
+//   zero otherwise, including after an ESP32 restart with the receiver still powered.
 // The MAX-M10S adds its four GNSS as one setting. Its data sheet gives GPS, Galileo and
 // BeiDou B1I as the default, the M10 SPG 5.10 defaults table GPS and Galileo with BeiDou
 // off, and GLONASS is off in both. All four together need BeiDou on B1C, because B1I cannot run
@@ -99,7 +102,7 @@ static const ubx_setting_t shared_settings[] = {ONE(0x10740001), RATES, NMEA};
 static const ubx_setting_t neo_settings[] = {ONE(0x10740001), {1, {{0x20410010, 2}}}, ONE(0x1041000d), RATES, NMEA};
 #define X20(low) {ONE(0x10740001), \
     {3, {{UBX_KEY_RF1_LNA_LOWGAIN, (low)}, {UBX_KEY_RF2_LNA_LOWGAIN, (low)}, {UBX_KEY_RF3_LNA_LOWGAIN, (low)}}}, \
-    ONE(0x10310024), ONE(0x10310026), RATES, ONE(0x10a3002f), ONE(0x20910635), NMEA}
+    ONE(0x10310024), ONE(0x10310026), RATES, ONE(0x10a3002f), ONE(0x20910635), {1, {{UBX_KEY_RAWX_UART1, 0}}}, NMEA}
 static const ubx_setting_t x20_low_gain[] = X20(1), x20_normal_gain[] = X20(0);
 #undef X20
 static const ubx_setting_t max_settings[] = {ONE(0x10740001),
@@ -125,11 +128,13 @@ size_t ubx_settings(const char *module, bool lna_low_gain, const ubx_setting_t *
     *settings = shared_settings;
     return sizeof shared_settings / sizeof shared_settings[0];
 }
-ubx_setting_t ubx_setting_as_set(const ubx_setting_t *setting, bool nmea_allowed)
+ubx_setting_t ubx_setting_as_set(const ubx_setting_t *setting, bool nmea_allowed, bool rawx)
 {
     ubx_setting_t as_set = *setting;
-    for (unsigned i = 0; i < as_set.count && i < UBX_SETTING_ITEMS; i++)
+    for (unsigned i = 0; i < as_set.count && i < UBX_SETTING_ITEMS; i++) {
         if (as_set.item[i].key == UBX_KEY_UART1_OUT_NMEA) as_set.item[i].value = nmea_allowed;
+        if (as_set.item[i].key == UBX_KEY_RAWX_UART1) as_set.item[i].value = rawx;
+    }
     return as_set;
 }
 size_t ubx_encode_setting(uint8_t out[UBX_SETTING_MAX], const ubx_setting_t *setting)
@@ -219,6 +224,7 @@ const char *ubx_key_name(uint32_t key)
     switch (key) {
     case 0x10740001: return "CFG-UART1OUTPROT-UBX";
     case UBX_KEY_UART1_OUT_NMEA: return "CFG-UART1OUTPROT-NMEA";
+    case UBX_KEY_RAWX_UART1: return "CFG-MSGOUT-UBX_RXM_RAWX_UART1";
     case 0x20910232: return "CFG-MSGOUT-UBX_RXM_SFRBX_UART1";
     case 0x2091035a: return "CFG-MSGOUT-UBX_MON_RF_UART1";
     case 0x20910016: return "CFG-MSGOUT-UBX_NAV_SAT_UART1";

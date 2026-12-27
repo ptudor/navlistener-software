@@ -50,6 +50,7 @@
 #include "update_tuf.h"
 #include "observer_oled.h"
 #include "receiver.h"
+#include "receiver_mirror.h"
 #include "observer_rtc.h"
 #include "observer_time.h"
 #include "esp_timer.h"
@@ -379,6 +380,7 @@ static void run(char *line)
         return;
     }
     if (!strncmp(line, "rf lna", 6) && (!line[6] || line[6] == ' ')) { receiver_lna_console(line + 6); return; }
+    if (!strncmp(line, "rf mirror", 9) && (!line[9] || line[9] == ' ')) { receiver_mirror_console(line + 9); return; }
     if (!strncmp(line, "rf nmea", 7) && (!line[7] || line[7] == ' ')) { receiver_nmea_console(line + 7); return; }
     if (!strcmp(line, "rf signals")) { receiver_signals_console(); return; }
     static const char prefix[] = "commission ";

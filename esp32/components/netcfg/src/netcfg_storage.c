@@ -27,6 +27,66 @@
 #define RECORD_SIZE 522
 #define TUNNEL_OFFSET 344 // after the format-1 fields; 174 bytes, then the CRC
 static _lock_t storage_lock;
+static uint64_t loaded_generation;
+
+uint64_t netcfg_loaded_generation(void)
+{
+    _lock_acquire(&storage_lock);
+    uint64_t generation = loaded_generation;
+    _lock_release(&storage_lock);
+    return generation;
+}
+
+#define MIRROR_KEY "mirror_v1"
+typedef struct {
+    uint64_t generation;
+    char setting[NETCFG_MIRROR_CAP];
+} permission_t;
+
+bool netcfg_mirror_load(uint64_t generation, char setting[NETCFG_MIRROR_CAP])
+{
+    _lock_acquire(&storage_lock);
+    nvs_handle_t h;
+    bool valid = false;
+    if (generation && generation == loaded_generation && nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        permission_t p;
+        size_t size = sizeof p;
+        valid = nvs_get_blob(h, MIRROR_KEY, &p, &size) == ESP_OK && size == sizeof p &&
+                p.generation == generation && memchr(p.setting, 0, sizeof p.setting);
+        if (valid) memcpy(setting, p.setting, sizeof p.setting);
+        nvs_close(h);
+    }
+    _lock_release(&storage_lock);
+    return valid;
+}
+
+static esp_err_t revoke_mirror(nvs_handle_t h)
+{
+    esp_err_t err = nvs_erase_key(h, MIRROR_KEY);
+    return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+}
+
+esp_err_t netcfg_mirror_save(uint64_t generation, const char *setting)
+{
+    if (setting && strlen(setting) >= NETCFG_MIRROR_CAP) return ESP_ERR_INVALID_ARG;
+    _lock_acquire(&storage_lock);
+    nvs_handle_t h;
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (!setting || (generation && generation == loaded_generation)) {
+        err = nvs_open(NVS_NS, NVS_READWRITE_PURGE, &h);
+        if (err == ESP_OK) {
+            if (setting) {
+                permission_t p = {.generation = generation};
+                strcpy(p.setting, setting);
+                err = nvs_set_blob(h, MIRROR_KEY, &p, sizeof p);
+            } else err = revoke_mirror(h);
+            if (err == ESP_OK) err = nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+    _lock_release(&storage_lock);
+    return err;
+}
 
 static uint64_t get_le(const uint8_t *p, size_t n)
 {
@@ -178,6 +238,7 @@ static esp_err_t legacy(nvs_handle_t h, netcfg_t *out)
 bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
 {
     _lock_acquire(&storage_lock);
+    loaded_generation = 0;
     defaults(out);
     nvs_handle_t h;
     esp_err_t rc = nvs_open(NVS_NS, NVS_READONLY, &h);
@@ -185,6 +246,7 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
         uint64_t generation;
         bool reset;
         rc = read_record(h, out, &generation, &reset);
+        if (rc == ESP_OK && !reset) loaded_generation = generation;
         if (rc == ESP_ERR_NVS_NOT_FOUND) rc = legacy(h, out);
         nvs_close(h);
     } else if (rc == ESP_ERR_NVS_NOT_FOUND) rc = ESP_OK;
@@ -193,6 +255,7 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
         if (err && errcap) snprintf(err, errcap, "stored config unreadable");
     }
     bool valid = rc == ESP_OK && netcfg_validate(out, err, errcap);
+    if (!valid) loaded_generation = 0;
     _lock_release(&storage_lock);
     return valid;
 }
@@ -213,10 +276,14 @@ static esp_err_t replace(const netcfg_t *cfg, bool reset)
     // an invalid versioned record, but never turns a transient read error into
     // permission to write. Unknown future formats fail closed in netcfg_load.
     if (rc == ESP_ERR_NVS_NOT_FOUND || rc == ESP_ERR_INVALID_STATE) { generation = 0; rc = ESP_OK; }
+    // A missing or corrupt record restarts the generation counter. Remove
+    // any older permission before a generation number can be reused.
+    if (rc == ESP_OK && generation == 0) rc = revoke_mirror(h);
     if (rc == ESP_OK && generation == UINT64_MAX) rc = ESP_ERR_INVALID_STATE;
     if (rc == ESP_OK) {
         uint8_t data[RECORD_SIZE];
         encode(data, cfg, generation + 1, reset);
+        loaded_generation = 0; // even a failed transaction can leave a new record durable
         rc = nvs_set_blob(h, RECORD_KEY, data, sizeof data);
         if (rc == ESP_OK) rc = nvs_commit(h);
     }

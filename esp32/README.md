@@ -861,6 +861,66 @@ screening. See [Microchip's revision identification](https://onlinedocs.microchi
 [BMP581 register reference](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp581-ds004.pdf)
 and [INA3221 register reference](https://www.ti.com/lit/ds/symlink/ina3221.pdf).
 
+## Record native receiver data on the LAN
+
+A provisioned ZED-X20P or mosaic-G5 P3 can serve two read-only TCP connections
+from one computer. Recording is off by default. Use a trusted LAN and reserve
+the recorder's IPv4 address. The stream exposes position, timing and raw
+observations in cleartext. The address check provides no authentication or
+encryption. Keep the port off the Internet.
+
+In this example the recorder is `192.0.2.20` and the station is `192.0.2.10`.
+Substitute the addresses on your own subnet. On the station's USB console,
+enter `rf mirror 192.0.2.20`. The default TCP port is 10110. An optional
+second argument selects a port from 1024 through 65535. Run `rf mirror` to
+see the saved permission, whether the socket is listening, the number of
+clients and the count of reader overruns since boot. Run `rf mirror off` to
+disconnect readers and remove the permission. Changes apply without a reboot.
+Provisioning the station again invalidates the permission.
+
+The listener binds the matching Ethernet or Wi-Fi station address, preferring
+Ethernet when both match. Setup, tunnel and development defaults do not enable
+it. The observer must have PSRAM and a versioned provisioning record. A change
+of address or interface closes existing connections. A write by a client or
+a full 32 KiB reader queue closes that connection. There is no replay. The
+receiver task never waits for a socket or adds local readers to the upload
+queue.
+
+| Board | Native recording |
+| --- | --- |
+| X20 | UBX navigation and timing messages, RXM-SFRBX navigation words, RXM-RAWX measurements, and RF status. Enabling the mirror requests RAWX on UART1 once per navigation epoch. The measurement fields include pseudorange, carrier phase, Doppler, signal strength, lock time and validity flags. Disabling the mirror requests rate zero. Receiver changes use RAM only. |
+| P3 | The existing COM2 SBF blocks, including MeasEpoch, MeasExtra, navigation pages, time, position and RF diagnostics. The receiver keeps its regular output schedule. The native USB port remains independent. |
+
+Each connection starts at the next complete checksum-checked frame. The stream
+omits NMEA, console text, receiver commands, configuration replies, UBX identity
+messages and SBF ReceiverSetup. It preserves receiver flags, including failed
+satellite-page checks. The collector feed is unchanged.
+
+From the repository root on the recorder computer, run one capture command
+with the appropriate extension. Use a new output name for each session.
+
+```sh
+go run ./go/cmd/navcapture -addr 192.0.2.10:10110 -duration 5m -out session.ubx
+go run ./go/cmd/navcapture -addr 192.0.2.10:10110 -duration 5m -out session.sbf
+```
+
+Omit `-out` for a summary only. Omit `-duration` to record until interrupted.
+`go run ./go/cmd/navcapture -in session.ubx` checks a recording offline, and
+the same command accepts SBF. The tool detects the format from the first
+frame, validates checksums and stops on a damaged frame or lost connection.
+A timed stop or interrupt discards an unfinished frame. UBX counts include
+SFRBX by constellation, code and phase flags and in-range Doppler fields
+from RAWX version 1. SBF counts include epochs with a known pseudorange and
+receiver-verified pages recognized by the collector. Check that RAWX or
+MeasEpoch arrives and has observations under open sky before relying on a
+session. The files retain the native measurements for later processing.
+
+For a second X20 reader, [gpsd](https://www.gpsd.io/gpsd.html) accepts
+`gpsd -b -n tcp://192.0.2.10:10110`. Keep `-b` so it never tries to configure
+the receiver. [gpsrinex](https://www.gpsd.io/gpsrinex.html) documents raw
+support for u-blox. Keep the native recording for signal-specific research
+and for Septentrio data.
+
 ## What each phase does
 
 See the [implementation status and roadmap](docs/PLAN.md). The P0–P5 core is built:

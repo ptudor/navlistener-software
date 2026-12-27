@@ -26,8 +26,8 @@ typedef struct { uint8_t count; ubx_item_t item[UBX_SETTING_ITEMS]; } ubx_settin
 // same settings in the same order.
 size_t ubx_settings(const char *module, bool lna_low_gain, const ubx_setting_t **settings);
 // A list's setting as a unit is set: every list ends by turning NMEA output off, and a unit
-// that allows NMEA gets that key on instead. Any other setting is returned as it is.
-ubx_setting_t ubx_setting_as_set(const ubx_setting_t *setting, bool nmea_allowed);
+// that allows NMEA gets that key on instead. Only the X20 list contains RAWX.
+ubx_setting_t ubx_setting_as_set(const ubx_setting_t *setting, bool nmea_allowed, bool rawx);
 // The setting's packet and its length; 0 for an empty or oversized setting.
 size_t ubx_encode_setting(uint8_t out[UBX_SETTING_MAX], const ubx_setting_t *setting);
 // Whether setting the key resets the receiver's GNSS subsystem: wait for its ACK and then
@@ -60,6 +60,7 @@ size_t ubx_restart_gnss(uint8_t out[12]);
 // CFG-UART1OUTPROT-NMEA: whether the receiver sends NMEA sentences on UART1, as it does by
 // default (M9 SPG 4.04 interface description UBX-21022436, 5.9.30).
 #define UBX_KEY_UART1_OUT_NMEA 0x10740002u
+#define UBX_KEY_RAWX_UART1 0x209102a5u
 // CFG-HW-RF1_LNA_MODE_LOWGAIN and its two siblings: the ZED-X20P's internal LNA of each RF
 // block in low gain rather than normal gain (X20 HPG 2.02 interface description, 6.9.4).
 #define UBX_KEY_RF1_LNA_LOWGAIN 0x10a3006au

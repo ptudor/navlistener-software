@@ -12,6 +12,7 @@
 #define NETCFG_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 #include "sdkconfig.h"
 #include "netcfg_check.h" // netcfg_t + netcfg_validate (pure, host-testable)
@@ -33,6 +34,16 @@ extern "C" {
 // Unreadable/malformed records fail closed instead of exposing legacy/default
 // credentials. Returns the shared netcfg_validate rule, with a reason in err.
 bool netcfg_load(netcfg_t *out, char *err, size_t errcap);
+
+// Generation of the active provisioned record. Zero for defaults, legacy
+// settings, an invalid record or after replacement until the next load.
+uint64_t netcfg_loaded_generation(void);
+
+// Only the physical console can grant local receiver access. The permission
+// is separate from credentials and belongs to a single network generation.
+#define NETCFG_MIRROR_CAP 24
+bool netcfg_mirror_load(uint64_t generation, char setting[NETCFG_MIRROR_CAP]);
+esp_err_t netcfg_mirror_save(uint64_t generation, const char *setting); // NULL revokes
 
 // netcfg_save validates and replaces one versioned blob in namespace "navfeeder".
 // An error may leave the complete old OR new record durable, never mixed fields.

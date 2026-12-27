@@ -1,5 +1,12 @@
 # Unreleased
 
+- ZED-X20P and mosaic-G5 P3 observers can share a read-only TCP stream
+  with one computer on a trusted LAN. The USB console command `rf mirror`
+  controls access. Recording defaults to off. The X20 adds RAWX observations
+  while enabled. The P3 shares its existing SBF measurements and navigation
+  blocks. The Go tool `navcapture` records and checks both formats.
+  See [local recording](esp32/README.md#record-native-receiver-data-on-the-lan).
+
 - ESP32 observers check the local Wi-Fi path after 120 seconds of queued data
   without acknowledgment progress. A failing link can trigger reassociation
   with another access point while the receiver keeps collecting observations.

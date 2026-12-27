@@ -10,6 +10,8 @@
 
 static unsigned char durable[1024];
 static size_t durable_size;
+static unsigned char permission[32];
+static size_t permission_size;
 static netcfg_t legacy_cfg;
 static bool has_legacy, legacy_reset;
 static int failure_step, step, writes;
@@ -34,6 +36,13 @@ esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h)
 void nvs_close(nvs_handle_t h) { assert(h == 1); }
 esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *size)
 {
+    if (!strcmp(key, "mirror_v1")) {
+        if (!permission_size) return ESP_ERR_NVS_NOT_FOUND;
+        assert(*size >= permission_size);
+        memcpy(out, permission, permission_size);
+        *size = permission_size;
+        return ESP_OK;
+    }
     assert(h == 1 && strcmp(key, "config_v1") == 0);
     if (read_failure) return ESP_FAIL;
     if (!durable_size) return ESP_ERR_NVS_NOT_FOUND;
@@ -43,6 +52,12 @@ esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *size)
 }
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t size)
 {
+    if (!strcmp(key, "mirror_v1")) {
+        assert(size == sizeof permission && open_mode == NVS_READWRITE_PURGE);
+        memcpy(permission, data, size);
+        permission_size = size;
+        return ESP_OK;
+    }
     assert(h == 1 && strcmp(key, "config_v1") == 0 && size <= sizeof durable);
     assert(open_mode == NVS_READWRITE_PURGE); // the replaced record must not stay readable
     writes++;
@@ -85,6 +100,12 @@ static const char *const legacy_keys[] = {"ssid", "pass", "host", "token", "stat
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
 {
     assert(h == 1 && open_mode == NVS_READWRITE_PURGE);
+    if (!strcmp(key, "mirror_v1")) {
+        if (!permission_size) return ESP_ERR_NVS_NOT_FOUND;
+        if (erase_failure) return ESP_FAIL;
+        permission_size = 0;
+        return ESP_OK;
+    }
     if (erase_failure) return ESP_FAIL;
     for (unsigned i = 0; i < 8; i++) if (!strcmp(key, legacy_keys[i])) { erased_mask |= 1u << i; return ESP_OK; }
     assert(!"unexpected key erased");
@@ -149,6 +170,7 @@ static void store_v1(const netcfg_t *c)
 }
 static void fresh(void)
 {
+    permission_size = 0;
     durable_size = 0; has_legacy = legacy_reset = power_cut = open_failure = read_failure = erase_failure = false;
     failure_step = step = writes = 0; erased_mask = 0; purges = 0;
 }
@@ -190,7 +212,9 @@ int main(void)
         assert((valid && same(&out,&old)) || (!valid && !out.host[0] && !out.token[0]));
     }
     fresh(); assert(netcfg_save(&next) == ESP_OK);
+    assert(!netcfg_loaded_generation());
     assert(writes == 1 && netcfg_load(&out,NULL,0) && same(&out,&next));
+    assert(netcfg_loaded_generation() == 1);
     has_legacy = true; legacy_cfg = old; legacy_reset = true;
     assert(netcfg_load(&out,NULL,0) && same(&out,&next)); // no stale per-field fallback
     durable[30] ^= 1;
@@ -238,14 +262,36 @@ int main(void)
     memcpy(tunneled.tunnel.collector, (uint8_t[]){10, 77, 0, 1}, 4); tunneled.tunnel.keepalive = 25;
     fresh(); assert(netcfg_save(&tunneled) == ESP_OK && durable_size == 522 && durable[4] == 2 && durable[344] == 1);
     assert(netcfg_load(&out, NULL, 0) && same(&out, &tunneled));
+    assert(netcfg_loaded_generation() == 1);
+    char setting[NETCFG_MIRROR_CAP];
+    const char *peer = "192.0.2.10 10110";
+    assert(!netcfg_mirror_load(1, setting));
+    assert(netcfg_mirror_save(0, peer) == ESP_ERR_INVALID_STATE);
+    assert(netcfg_mirror_save(1, peer) == ESP_OK);
+    assert(netcfg_load(&out, NULL, 0) && netcfg_mirror_load(1, setting) && !strcmp(setting, peer));
     assert(netcfg_save(&next) == ESP_OK && durable_size == 522);
+    assert(!netcfg_loaded_generation());
     for (size_t i = 344; i < 518; i++) assert(durable[i] == 0); // no key material left behind
     assert(netcfg_load(&out, NULL, 0) && same(&out, &next) && !out.tunnel.enabled);
+    assert(netcfg_loaded_generation() == 2);
+    assert(!netcfg_mirror_load(1, setting) && !netcfg_mirror_load(2, setting));
+    assert(netcfg_mirror_save(2, peer) == ESP_OK && netcfg_mirror_load(2, setting));
+    assert(netcfg_mirror_save(2, NULL) == ESP_OK && !netcfg_mirror_load(2, setting));
+    assert(netcfg_mirror_save(2, peer) == ESP_OK);
     assert(netcfg_save(&tunneled) == ESP_OK && netcfg_reset_provisioning() == ESP_OK);
+    assert(!netcfg_loaded_generation());
     for (size_t i = 344; i < 518; i++) assert(durable[i] == 0);
     assert(!netcfg_load(&out, NULL, 0) && !out.tunnel.enabled && !out.host[0]);
     // An enabled but incomplete profile is refused before any write, like any other field.
     netcfg_t half = tunneled; memset(half.tunnel.collector, 0, 4);
+    // Neither a physical reset nor repairing a corrupt first generation
+    // can carry permission to a new network.
+    assert(!netcfg_mirror_load(2, setting));
+    fresh(); assert(netcfg_save(&old) == ESP_OK && netcfg_load(&out, NULL, 0));
+    assert(netcfg_mirror_save(1, peer) == ESP_OK);
+    durable[0] ^= 1;
+    assert(netcfg_save(&next) == ESP_OK && netcfg_load(&out, NULL, 0));
+    assert(netcfg_loaded_generation() == 1 && !netcfg_mirror_load(1, setting));
     fresh(); assert(netcfg_save(&half) == ESP_ERR_INVALID_ARG && writes == 0);
     half = tunneled; memset(half.tunnel.endpoint_host, 'h', sizeof half.tunnel.endpoint_host);
     assert(netcfg_save(&half) == ESP_ERR_INVALID_ARG && writes == 0);

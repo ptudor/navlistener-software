@@ -22,13 +22,13 @@ int main(void)
     assert(ubx_set_ram(pkt, 0x40520001, 460800, 4) == 20);
     assert(pkt[14] == 0 && pkt[15] == 8 && pkt[16] == 7 && pkt[17] == 0);
     // Settings: the shared list (any model without its own), the ZED-X20P's with
-    // its LNA modes, QZSS and NavIC straight after UBX output and short detection and SEC-SIG
-    // last, the MAX-M10S's with its four GNSS as one message in the same place, and the
+    // its LNA modes, QZSS and NavIC straight after UBX output and short detection and SEC-SIG,
+    // then the optional RAWX rate, the MAX-M10S's with its four GNSS as one message in the same place, and the
     // NEO-M9N's with its interference monitor there too.
     const ubx_setting_t *shared, *x20, *max, *neo;
     size_t count = ubx_settings(NULL, true, &shared), x20_count = ubx_settings("ZED-X20P", true, &x20),
            max_count = ubx_settings("MAX-M10S", true, &max), neo_count = ubx_settings("NEO-M9N", true, &neo);
-    assert(count == 11 && x20_count == count + 5 && max_count == count + 1 && neo_count == count + 2);
+    assert(count == 11 && x20_count == count + 6 && max_count == count + 1 && neo_count == count + 2);
     const uint32_t rates[] = {0x20910232, 0x2091035a, 0x20910016, 0x20910007, 0x2091001b, 0x2091017e,
                               0x20910346, 0x20910066, 0x20910160};
     // Every list ends by turning NMEA output off; a unit that allows NMEA gets the key on
@@ -40,7 +40,13 @@ int main(void)
         assert(last->count == 1 && last->item[0].key == UBX_KEY_UART1_OUT_NMEA && last->item[0].value == 0);
         assert(!ubx_setting_resets_gnss(last) && !ubx_setting_needs_restart(last));
         for (size_t i = 0; i < every_count[l]; i++) {
-            const ubx_setting_t off = ubx_setting_as_set(&every[l][i], false), on = ubx_setting_as_set(&every[l][i], true);
+            const ubx_setting_t off = ubx_setting_as_set(&every[l][i], false, false);
+            const ubx_setting_t on = ubx_setting_as_set(&every[l][i], true, false);
+            const ubx_setting_t raw = ubx_setting_as_set(&every[l][i], false, true);
+            if (l == 1 && i == x20_count - 2) {
+                assert(raw.count == 1 && raw.item[0].key == UBX_KEY_RAWX_UART1 && raw.item[0].value == 1);
+                assert(off.item[0].value == 0);
+            } else assert(!memcmp(&raw, &off, sizeof raw));
             assert(!memcmp(&off, &every[l][i], sizeof off) && on.count == off.count);
             for (unsigned k = 0; k < on.count; k++) {
                 assert(on.item[k].key == off.item[k].key);
