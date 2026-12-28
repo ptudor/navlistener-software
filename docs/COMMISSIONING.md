@@ -194,8 +194,10 @@ failure here is more likely a firmware or procedure defect than bad silicon;
 find the cause before spending the last block.
 
 The ciphertext is useless without the eFuse key, so the factory keeps a copy of
-it with the unit's record. A unit whose flash was wiped can have its ciphertext
-and record restored; it cannot be given a different identity.
+it with the unit's record. A signed application on the original MCU can
+restore a lost context and record when encrypted storage is still usable.
+This cannot recover erased boot code or replace the device flash key. See
+[locked observer service](../esp32/docs/LOCKED-OBSERVERS.md#recovery-order).
 
 Open boards receive no microcontroller key: commissioning an open board changes
 no eFuse.

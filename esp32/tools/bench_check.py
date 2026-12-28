@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import time
+from production_profile import generated
 
 FORMAT = "navlistener-bench-report-v1"
 TOOL = "bench_check.py 5"
@@ -779,6 +780,12 @@ def _esptool(args: list[str], *, cwd: Path | None = None, timeout: float) -> sub
 
 def flash(port: str, build: Build) -> None:
     """Write the build's flash_args regions (never an erase). Raises RuntimeError."""
+    try:
+        config = generated(build.path / "sdkconfig")
+    except OSError as exc:
+        raise RuntimeError("cannot check the build for irreversible boot settings") from exc
+    if any(config.get(key) != "n" for key in ("CONFIG_SECURE_BOOT", "CONFIG_SECURE_FLASH_ENC_ENABLED")):
+        raise RuntimeError("bench flash requires a verified non-locking build")
     result = _esptool(
         ["--chip", build.target, "--port", port, "--baud", "460800", "--before", "default-reset",
          "--after", "hard-reset", "write-flash", "@flash_args"],

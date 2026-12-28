@@ -6,12 +6,11 @@ and the evidence the feeder presents to a collector. That document is normative
 for every format named here. This one describes what the firmware does at the
 bench, what is irreversible, and how each step fails.
 
-**Status.** The portable formats are host-tested against the shared fixtures
-(`make -C esp32 host-test`). The target code builds. Nothing here has yet been
-exercised on hardware: no key has been generated, no eFuse burned and no proof
-verified by a collector from a real board. Work through
-[Before the first production burn](#before-the-first-production-burn) on a scrap
-module first.
+**Status.** Open observers have completed hardware commissioning. Physical
+acceptance of the locked observer is pending. Follow the
+[locked manufacturing and service procedure](LOCKED-OBSERVERS.md) and
+[first-burn checklist](#before-the-first-production-burn). A passing
+`make -C esp32 host-test` covers the portable logic only.
 
 ## What the firmware holds
 
@@ -25,9 +24,9 @@ module first.
 `update_meta` is the updater's NVS partition. It is encrypted on a production
 build, and no configuration-reset or provisioning path erases it: the BOOT
 gesture removes individual provisioning keys from the default `nvs` partition
-only. A whole-chip erase does remove it. The ciphertext is useless without the
-eFuse key of the chip that made it, so the factory keeps the copy that
-`commission report` prints and can give it back with `commission restore`.
+only. Keep the copy of the ciphertext in `commission report` for same-chip
+restore. Never erase a locked chip. Recovery needs a working signed app,
+the original eFuse key, and intact encrypted storage.
 
 Commissioning an open board reads its identifiers, installs its record and can
 set its DHCP hostname. In an open build `keygen` and `seal` compile to refusals,
@@ -47,12 +46,15 @@ CSR reply also prints the PEM request on the following lines.
 | Command | Effect |
 |---|---|
 | `commission report` | print `NVF-COMMISSION-REPORT {json}` |
+| `commission security` | read S3 protection flags, key purposes, and public boot digests |
+| `commission label` | query attended setup mode, MAC, and AP name. Use the [private label tool](LOCKED-OBSERVERS.md#4-recoverable-setup-and-the-device-key) for installation |
+| `update status` | read the running slot, layout, updater protections, and update state |
 | `commission serial [FACTORY-SERIAL]` | read or set the printed unit serial used for DHCP |
 | `commission csr` | sign a CSR for the live observer ID with the existing ATECC slot-0 key |
 | `commission credentials <leaf> [<alternate>]` | store one or two base64 DER client certificates for that same key |
 | `commission keygen` | **irreversible**: generate the key, burn one eFuse key block, then seal eFuse read protection |
 | `commission install <base64 record>` | store the manufacturer-signed record |
-| `commission restore <base64 ds context> <base64 public key>` | give a wiped unit its ciphertext and public key back |
+| `commission restore <base64 ds context> <base64 public key>` | return the saved ciphertext and public key to the original functioning MCU |
 | `commission seal` | **irreversible**: the seal alone, for a board whose `keygen` could not finish it |
 
 To identify a unit in a router's lease table, enter its printed label over USB,
@@ -253,7 +255,8 @@ board receives its next generation.
 
 ### `restore`
 
-For a unit whose flash was erased. It requires a burned, fully protected Digital
+For a unit that lost its DS context but can still boot and open encrypted
+storage. It requires a burned, fully protected Digital
 Signature key block, and stores the supplied ciphertext and public key only
 after a signature made with them verifies on this chip. Every protected Digital
 Signature block is tried, so a recorded fault in a lower block does not hide the
@@ -264,10 +267,11 @@ sealed still needs `commission seal`.
 ### What the commands can do to a unit in the field
 
 Someone with physical access to the USB port can read the report, which holds
-only public values and ciphertext. They cannot generate a second key, cannot
-install a record for another board, and can at worst replace the record with an
-older genuine one for the same board, which a collector holding the registry
-answers with `superseded`. They already have the board.
+only public values and ciphertext. Protect physical access. An operator in
+setup service mode can replace a lost label after clearing network settings.
+A sealed unit cannot generate a second device key. Local record checks
+reject a different identity. A collector holding the current registry
+rejects a superseded record, even if it has a valid signature.
 
 The display's commands read what the display shows and change how it shows it:
 its rotation, which is saved, and whether its panel is on, until the next start.
@@ -285,8 +289,9 @@ When a record is installed, every connection to a collector carries evidence
 2. After the TLS handshake the pusher exports 32 bytes of keying material with
    `mbedtls_ssl_export_keying_material` under the label
    `EXPERIMENTAL-navlistener-mcu-proof-v1`
-   (`CONFIG_MBEDTLS_SSL_KEYING_MATERIAL_EXPORT`). The pusher pins TLS 1.2, where
-   export depends on the extended master secret; mbedTLS offers it.
+   (`CONFIG_MBEDTLS_SSL_KEYING_MATERIAL_EXPORT`). Verify the negotiated TLS
+   version and the session export. TLS 1.2 requires the extended master
+   secret. Exercise the field TLS 1.3 profile separately.
 3. For a record that names a key, the firmware signs the proof digest through
    the peripheral with RSASSA-PSS (SHA-256, MGF1-SHA-256, 32-byte salt).
 4. The HELLO carries `"evidence":true` and one EVIDENCE frame (`0x0A`) follows
@@ -482,16 +487,16 @@ other board of that model it would write its own batch parts over correct ones.
 Trusted board, after the attested secure element is fitted and the board has
 passed test:
 
-1. Flash the signed production bootloader, partition table and application, and
-   let the first boots enable Secure Boot and flash encryption. This is the
-   separately attended locking procedure in
-   [Update operations](UPDATE-OPERATIONS.md#signing-adapters-and-the-dangerous-parts).
+1. Complete the [per-board approval, signed baseline, storage, and private
+   label checks](LOCKED-OBSERVERS.md). The bootloader can burn eFuses on its
+   first boot. Never use the development flash targets for this step.
 2. `commission report` — confirm `security` is 15 and every identifier is present.
 3. `commission keygen` — it seals as its last step and prints a fresh report
    whichever way it went.
 4. Check that report: `security` is 31, `key_state` is `ready`, `rd_dis_sealed`
-   is true. If the key is ready but `security` is 15, run `commission seal` and
-   `commission report`. Capture the log and keep the extracted JSON, including
+   is true. If the key is ready but `security` is 15, stop, verify the
+   self-test after restart, and obtain approval for a separate `commission seal`.
+   Collect a fresh `commission report` and keep the extracted JSON, including
    `ds_context`, with the unit's record.
 5. The manufacturer signs the commissioning statement built from that report. A
    trusted statement needs `security` 31; nothing less validates.
@@ -528,9 +533,10 @@ discarded:
    the documented recovery. For the last: the report must show `key_state: ready`
    with `security` 15 and `rd_dis_sealed` false, a trusted record must be refused
    by `install`, and `commission seal` must then take `security` to 31.
-5. **Restore.** Erase flash, reflash, confirm `key_state` is `orphaned`, restore
-   from the saved report, and confirm proofs verify again. Confirm a context from
-   a different module is refused.
+5. **Restore.** Use an isolated test fixture to simulate loss of the device
+   key context while preserving bootability, NVS keys, and metadata. Confirm
+   `orphaned`, reject a foreign context, restore from the saved report,
+   and confirm fresh proofs. Never erase and reflash a release-encrypted unit.
 6. **Seal and faults.** Confirm `commission seal` is refused with no key and is a
    no-op once sealed; that `keygen` on an already-sealed chip with no key is
    refused before any burn; and, if a module can be spared for it, that a forced

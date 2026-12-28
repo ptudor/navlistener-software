@@ -68,7 +68,11 @@ typedef struct {
     bool app_setup_active;   // the Station app's provisioning started (browser form either way)
 } netcfg_provisioning_info_t;
 
-// Loads or creates the persistent per-device setup credential and starts the
+// Attended USB label service. Report only the AP name and credential presence.
+esp_err_t netcfg_label_status(char name[NETCFG_PROVISIONING_NAME_CAP]);
+esp_err_t netcfg_label_install(const char *name, const char *password, bool replace);
+
+// Loads the persistent setup credential (creates one only on open chips) and starts the
 // password-protected SoftAP with its browser portal and the Station app's
 // Security 2 provisioning (over BLE with NETCFG_BLE_PROVISIONING). qr_payload
 // is the setup label: a Wi-Fi network QR, or the ESP Provisioning BLE payload on

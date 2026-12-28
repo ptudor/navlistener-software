@@ -1,7 +1,9 @@
 CC ?= cc
 CFLAGS ?= -O1 -g -Wall -Wextra -Werror -std=c11
 .PHONY: all clean tuf-client
-all: build/mosaic_test build/update_jobs_test build/policy_test build/download_test build/update_state_test build/update_drain_test
+all: build/mosaic_test build/update_jobs_test build/policy_test build/download_test build/update_state_test build/update_drain_test build/factory_storage_test build/field_storage_test
+	./build/factory_storage_test
+	./build/field_storage_test
 	./build/mosaic_test
 	./build/update_jobs_test
 	./build/policy_test
@@ -11,6 +13,12 @@ all: build/mosaic_test build/update_jobs_test build/policy_test build/download_t
 	python3 ../../../tools/test_ota.py
 	python3 ../../../tools/test_usb_update.py
 	python3 ../../../tools/test_production_profile.py
+build/factory_storage_test: storage_test.c ../src/update_storage.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DCONFIG_NVS_ENCRYPTION=1 -DCONFIG_SECURE_BOOT=1 -DCONFIG_NVF_UPDATE_PROFILE_TRUSTED=1 $< -o $@
+build/field_storage_test: storage_test.c ../src/update_storage.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $< -o $@
 build/mosaic_test: mosaic_test.c ../src/update_mosaic.h $(wildcard ../include/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Istubs -I../include mosaic_test.c -o $@

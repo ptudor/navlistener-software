@@ -13,6 +13,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -178,7 +179,7 @@ def main():
     if not found:
         raise ValueError("no NVF-COMMISSION-REPORT line in the log")
     # The newest report reflects the board's state after the last bench step.
-    with args.output.open("x") as handle:
+    with os.fdopen(os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as handle:
         json.dump(found[-1], handle, indent=2, sort_keys=True)
         handle.write("\n")
     print(f"wrote {args.output} ({len(found)} report(s) in the log; newest kept)")

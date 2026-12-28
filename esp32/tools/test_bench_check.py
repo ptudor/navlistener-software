@@ -12,6 +12,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import bench_check
 
@@ -674,6 +675,23 @@ class ReportTests(unittest.TestCase):
 
 
 class BuildTests(unittest.TestCase):
+    @patch.object(bench_check, "_esptool")
+    def test_flash_refuses_locking_or_ambiguous_build_before_usb(self, tool):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = bench_check.load_build(self.make(Path(tmp)))
+            config = build.path / "sdkconfig"
+            with self.assertRaises(RuntimeError):
+                bench_check.flash("unopened", build)
+            for boot, enc in (("y", "n"), ("n", "y"), ("y", "y"), ("n", "")):
+                config.write_text(f"CONFIG_SECURE_BOOT={boot}\nCONFIG_SECURE_FLASH_ENC_ENABLED={enc}\n")
+                with self.assertRaises(RuntimeError):
+                    bench_check.flash("unopened", build)
+            tool.assert_not_called()
+            config.write_text("# CONFIG_SECURE_BOOT is not set\n# CONFIG_SECURE_FLASH_ENC_ENABLED is not set\n")
+            tool.return_value.returncode = 0
+            bench_check.flash("test", build)
+            tool.assert_called_once()
+
     def make(self, tmp: Path, *, recorded: str | None = None) -> Path:
         (tmp / "app.bin").write_bytes(b"image")
         (tmp / "app.elf").write_bytes(b"elf")

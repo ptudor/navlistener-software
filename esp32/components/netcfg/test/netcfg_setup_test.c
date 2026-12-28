@@ -15,7 +15,8 @@ static esp_err_t commit_error;
 
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *handle)
 {
-    assert(!strcmp(ns, "nvf_setup") && mode == NVS_READWRITE);
+    assert(!strcmp(ns, "nvf_setup"));
+    assert(mode == NVS_READWRITE || mode == NVS_READONLY || mode == NVS_READWRITE_PURGE);
     *handle = 7;
     return ESP_OK;
 }
@@ -68,6 +69,32 @@ int main(void)
     netcfg_setup_credentials_t first, loaded;
     bool created = false;
 
+    clear_store();
+    // On a locked unit, an absent label keeps the AP off until the private
+    // cable operation succeeds. A second initial install cannot relabel it.
+    const char *name = "navfeeder-A1B2C3";
+    assert(netcfg_setup_load_or_create(&loaded, mac, NULL, &created) == ESP_ERR_NVS_NOT_FOUND);
+    assert(!created && !loaded.password[0] && writes == 0);
+    assert(netcfg_setup_install(mac, "navfeeder-ABCDEF", "FakePass2345", false) == ESP_ERR_INVALID_ARG);
+    assert(netcfg_setup_install(mac, name, "bad", false) == ESP_ERR_INVALID_ARG);
+    assert(netcfg_setup_install(mac, name, "FakePass2345", true) == ESP_ERR_NVS_NOT_FOUND);
+    assert(!writes && !random_calls);
+    assert(netcfg_setup_install(mac, name, "FakePass2345", false) == ESP_OK);
+    assert(netcfg_setup_install(mac, name, "FakePass6789", false) == ESP_ERR_INVALID_STATE);
+    assert(netcfg_setup_load_or_create(&loaded, mac, NULL, &created) == ESP_OK);
+    assert(!created && !strcmp(loaded.password, "FakePass2345") && writes == 1);
+    assert(netcfg_setup_install(mac, name, "FakePass6789", true) == ESP_OK);
+    assert(netcfg_setup_load_or_create(&loaded, mac, NULL, &created) == ESP_OK);
+    assert(!strcmp(loaded.password, "FakePass6789") && writes == 2);
+    durable[0] ^= 1;
+    assert(netcfg_setup_install(mac, name, "FakePass2345", true) == ESP_ERR_INVALID_STATE);
+    assert(netcfg_setup_install(mac, name, "FakePass2345", false) == ESP_ERR_INVALID_STATE);
+    assert(writes == 2 && !random_calls);
+    clear_store();
+    commit_error = ESP_FAIL;
+    assert(netcfg_setup_install(mac, name, "FakePass2345", false) == ESP_FAIL);
+    assert(netcfg_setup_install(mac, name, "FakePass6789", false) == ESP_ERR_INVALID_STATE);
+    assert(writes == 1);
     clear_store();
     assert(netcfg_setup_load_or_create(&first, mac, deterministic_random, &created) == ESP_OK);
     assert(created && writes == 1 && random_calls >= 12);

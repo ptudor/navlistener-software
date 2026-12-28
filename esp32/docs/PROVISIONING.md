@@ -29,7 +29,7 @@ navfeeder-XXYYZZ
 `XXYYZZ` is the final three bytes of the Wi-Fi SoftAP MAC in uppercase hex. The
 Security 2 username is the same string, and a BLE build advertises it too.
 
-On the first setup boot, firmware creates a random 12-character password from
+On an Open board's first setup boot, firmware creates a random 12-character password from
 an alphabet that omits visually ambiguous characters. It stores the name,
 username, and password as a versioned CRC-protected record at
 `nvf_setup/credential_v1`. Later setup boots load that record. A malformed
@@ -45,9 +45,7 @@ all of the following:
 
 The ordinary eight-second BOOT configuration reset clears the operating
 configuration but preserves `nvf_setup`, so the label and any stored app credential
-continue to work. Erasing the complete NVS partition destroys both. The next
-boot then creates a different password, emits a new label payload, and
-requires a replacement physical label.
+continue to work. Never erase the complete NVS partition on locked hardware.
 
 Development builds print the persistent setup credential on every setup boot,
 including an ordinary reboot while unprovisioned and the eight-second
@@ -58,17 +56,20 @@ is prefixed `DEVELOPMENT SETUP LABEL`; first creation uses:
 NEW SETUP LABEL — print and attach before deployment: WIFI:T:WPA;S:...;;
 ```
 
-Disable `NVF_SETUP_CONSOLE_PASSWORD` for production manufacturing to print only
-newly created labels. Secure Boot builds suppress both label log lines. This
-switch does not enable chip security or change eFuses. It never prints the
-password of the Wi-Fi network the observer joins.
+On Open hardware disabling `NVF_SETUP_CONSOLE_PASSWORD` leaves only the first
+creation line. Locked observers suppress both lines. On a locked board with
+no credential the AP stays off until an attended USB installation. The
+[locked setup procedure](LOCKED-OBSERVERS.md#4-recoverable-setup-and-the-device-key)
+saves the password privately before sending it, verifies its storage, and
+describes recovery and replacement. The switch never changes eFuses.
 
-Manufacturing must capture the first-creation line, print and verify the QR label, and attach
+For an Open unit, capture the first-creation line. For both profiles, print
+and verify the QR label and attach
 it inside the enclosure or another physically controlled recovery location
 before the observer leaves the bench. The label should also print the device
 name and password as text so setup does not depend on a phone that reads QR
 codes. `tools/provisioning_label.py` validates a captured line and can invoke
-`qrencode` to create the QR SVG.
+`qrencode` or Swift on macOS to create the QR SVG.
 
 The QR content is a Wi-Fi network QR. The Station app reads the device name and
 password from it, and a phone camera offers to join the network:
@@ -88,7 +89,7 @@ The real password is secret. Do not put a real payload in source control, shared
 CI/build logs, issue trackers, or release artifacts. The attended workflow below
 keeps its local capture in private files ignored by Git.
 
-## Factory cable workflow
+## Open development cable workflow
 
 From the `esp32` directory, keep the S3 connected through its native USB console
 and run:
@@ -108,13 +109,10 @@ private QR SVG. Print the QR and text device name/password before deployment.
 Set `FIRST_BOOT_DIR=/new/private/path` to select a new capture directory; an
 existing path is rejected.
 
-`first-boot-flash` never erases NVS. If no label line appears, the credential
-may be hidden by the production profile or the operating configuration may
-already be complete. In development, use the configuration-reset gesture to
-reopen setup and reprint the same credential. A normal reset while already in
-setup also reprints it. The attached label and display remain available. A deliberate whole-NVS erase creates a new
-secret and also destroys update keys and other NVS state, so it requires a new
-physical label.
+`first-boot-flash` never erases NVS. If no label line appears, a credential
+may already exist. Development builds with password logging enabled can
+reprint it on return to setup. A whole-NVS erase on Open hardware destroys
+identity history and the setup secret and requires a new label.
 
 ## Browser setup
 

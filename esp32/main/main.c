@@ -26,6 +26,7 @@
 #include "esp_random.h" // esp_fill_random (regression fix session identity)
 #include "esp_system.h" // esp_restart
 #include "esp_secure_boot.h"
+#include "esp_ota_ops.h"
 #if defined(CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC) && defined(CONFIG_SPIRAM)
 #include "esp_heap_caps.h"
 #include "mbedtls/platform.h"
@@ -130,9 +131,8 @@ static size_t session_evidence(const uint8_t *exported, uint8_t *out, size_t cap
 // so a complete-but-wrong configuration remains recoverable. GPIO0 is sampled only after
 // ROM has already latched the S3 boot straps; holding it across reset still enters the ROM
 // downloader and never reaches this task, which is the intended emergency fallback.
-static void config_reset_task(void *arg)
+static esp_err_t configure_boot_button(void)
 {
-    (void)arg;
     const gpio_num_t pin = (gpio_num_t)CONFIG_NVF_CONFIG_RESET_GPIO;
     const gpio_config_t button = {
         .pin_bit_mask = 1ULL << pin,
@@ -141,7 +141,14 @@ static void config_reset_task(void *arg)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    esp_err_t err = gpio_config(&button);
+    return gpio_config(&button);
+}
+
+static void config_reset_task(void *arg)
+{
+    (void)arg;
+    const gpio_num_t pin = (gpio_num_t)CONFIG_NVF_CONFIG_RESET_GPIO;
+    esp_err_t err = configure_boot_button();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "configuration-reset GPIO %d init failed: %s", (int)pin,
                  esp_err_to_name(err));
@@ -550,10 +557,18 @@ void app_main(void)
     if(err!=ESP_OK && err!=ESP_ERR_NOT_SUPPORTED)
         ESP_LOGW(TAG,"signed update service unavailable: %s",esp_err_to_name(err));
     // The microcontroller key and the commissioning record live beside the update state,
-    // which the call above has just initialised. Without them the feeder simply presents no
-    // evidence; the bench console still reports why.
-    (void)nvf_mcu_identity_start();
-    commission_console_start();
+    // which the call above has just initialised. Keep a locked board off the
+    // network if either store is unavailable, including during a trial boot.
+    esp_err_t identity_err = nvf_mcu_identity_start();
+    if (esp_secure_boot_enabled() && (identity_err != ESP_OK || err != ESP_OK || !nvf_update_boot_ready())) {
+        ESP_LOGE(TAG, "locked trust storage unavailable, network disabled");
+        esp_ota_img_states_t state;
+        const esp_partition_t *running = esp_ota_get_running_partition();
+        if (running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
+            state == ESP_OTA_IMG_PENDING_VERIFY) esp_restart();
+        commission_console_start(LABEL_DISABLED);
+        return;
+    }
 
     // Config precedence: NVS (field-provisioned) over Kconfig defaults.
     // netcfg_load now applies the full station-mode rule (ssid/host/port/station/
@@ -576,6 +591,31 @@ void app_main(void)
         nvf_commission_observer_id(commissioned.board_uid, board.observer);
     netcfg_set_board(board);
     bool provisioned = netcfg_load(&g_cfg, cfg_err, sizeof cfg_err);
+    // A locked board never starts a portal with an unknown password. A
+    // replacement additionally requires BOOT held during application startup
+    // on an already unprovisioned board. Neither path runs a network service.
+    if (!provisioned && esp_secure_boot_enabled()) {
+        char name[NETCFG_PROVISIONING_NAME_CAP];
+        esp_err_t label = netcfg_label_status(name);
+        commission_label_mode_t mode = label == ESP_ERR_NVS_NOT_FOUND ? LABEL_INITIAL : LABEL_DISABLED;
+#if CONFIG_NVF_CONFIG_RESET_GPIO >= 0
+        if (label == ESP_OK && configure_boot_button() == ESP_OK &&
+            !gpio_get_level(CONFIG_NVF_CONFIG_RESET_GPIO)) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            if (!gpio_get_level(CONFIG_NVF_CONFIG_RESET_GPIO)) mode = LABEL_REPLACE;
+        }
+#endif
+        if (mode != LABEL_DISABLED || label != ESP_OK) {
+            if (mode == LABEL_DISABLED) {
+                ESP_LOGE(TAG, "locked setup storage unavailable, USB diagnostics only");
+            } else {
+                ESP_LOGW(TAG, "setup AP off, release BOOT and install the private label for %s over USB", name);
+            }
+            commission_console_start(mode);
+            return;
+        }
+    }
+    commission_console_start(LABEL_DISABLED);
     // Where the BOOT button steps the panel brightness, it does so in setup mode too.
     // Start its task before the unprovisioned path returns to the portal.
     config_reset_start();

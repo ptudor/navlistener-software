@@ -19,6 +19,7 @@
 #include "freertos/semphr.h"
 #include "ota_https.h"
 #include "esp_efuse.h"
+#include "esp_efuse_table.h"
 #include "esp_flash_encrypt.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -31,9 +32,11 @@
 #include "esp32s3/rom/secure_boot.h"
 #include "esp32s3/rom/rsa_pss.h"
 #include "mbedtls/pk.h"
+#include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
 #include "nvs_flash.h"
 #include "nvs.h"
+#include "mcu_identity.h"
 #include "spool.h"
 #include "journal.h"
 
@@ -68,15 +71,7 @@ unsigned nvf_update_profile(void) {
 }
 
 #if CONFIG_NVF_UPDATE_PROFILE_COMMON || CONFIG_NVS_ENCRYPTION
-static esp_err_t init_encrypted_store(const char *label) {
-    const esp_partition_t *keys=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS,NULL);
-    if(!keys || !keys->encrypted)return ESP_ERR_INVALID_STATE;
-    nvs_sec_cfg_t cfg;
-    esp_err_t err=nvs_flash_read_security_cfg(keys,&cfg);
-    if(err==ESP_OK)err=nvs_flash_secure_init_partition(label,&cfg);
-    memset(&cfg,0,sizeof cfg);
-    return err;
-}
+#include "update_storage.h"
 #endif
 
 #define REPO_URL "https://%s%s"
@@ -627,11 +622,13 @@ bool nvf_update_discard_result(uint64_t i,uint32_t *c){(void)i;(void)c;return fa
 void nvf_update_discard_response(uint64_t i,bool s){(void)i;(void)s;}
 #endif
 
-// Field applications use the NVS keys created by attended Trusted commissioning.
-// An incomplete lock or unreadable key partition must never open plaintext NVS.
+// Only the locked factory application can create keys. Never let the SDK's
+// default initializer regenerate them on a read error or a damaged CRC.
 #include "nvs_flash.h"
 esp_err_t nvf_update_init_default_nvs(void) {
-#if CONFIG_NVF_UPDATE_PROFILE_COMMON && CONFIG_NVF_OTA
+#if CONFIG_NVS_ENCRYPTION && CONFIG_NVF_OTA
+    return init_encrypted_store("nvs");
+#elif CONFIG_NVF_UPDATE_PROFILE_COMMON && CONFIG_NVF_OTA
     switch(chip_profile()) {
     case UP_PROFILE_OPEN:return nvs_flash_init_partition("nvs");
     case UP_PROFILE_TRUSTED:return init_encrypted_store("nvs");

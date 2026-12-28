@@ -1,0 +1,327 @@
+# Locked observer manufacturing and service
+
+**Deployment standard.** New monitoring stations require a locked ESP32-S3,
+a current Trusted commissioning record, and a live collector verdict of
+`trusted`. Keep existing Open stations online until their individual service
+windows. Keep at least one identified Open development board of each design,
+including each pilot design. Record those exclusions before selecting targets.
+Never lock a batch or change admission for the existing fleet to enforce this
+standard.
+
+**Qualification is pending.** Builds, test signatures, and Open observer
+reports do not establish physical acceptance. Qualify an expendable S3 first,
+then one X20 and one mosaic-G5 P3 separately, then the remaining designs one
+station at a time. A bare S3 can prove chip behavior. Final identity, feed,
+and collector checks require the actual observer hardware. Do not spend an
+Open development reserve to complete the first step.
+
+## 1. Prepare a baseline offline
+
+Use a reviewed source revision and the pinned ESP-IDF 6.0.3 and esp-pqc
+environment. Record the revisions, clean build inputs, and hashes. Use a new
+private build directory for each configuration. From the software root,
+select the existing public field bootstrap root in `FIELD_ROOT`. Check its
+SHA-256 against a separate release record and its signed metadata against
+the current catalog. Retain the current root and rotation history. The
+historical Open and Trusted catalogs are separate from the shared field
+catalog.
+
+```sh
+make -C esp32 host-test
+python esp32/tools/test_locked_baseline.py
+(
+  cd esp32 &&
+  idf.py -B "$BUILD" -D SDKCONFIG="$BUILD/sdkconfig" \
+    -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;sdkconfig.defaults.production;sdkconfig.defaults.pqc' \
+    -D IDF_TARGET=esp32s3 -D NVF_ESP_PQC_PATH="$NVF_ESP_PQC_PATH" \
+    -D NVF_TUF_ROOT_FILE="$FIELD_ROOT" build
+)
+python esp32/tools/production_profile.py --profile trusted "$BUILD/sdkconfig"
+```
+
+Use absolute paths in the environment. Build a second time with the common
+defaults in place of production in another directory for **app-only** OTA.
+Check it with `--profile common`. Never install its bootloader on a locked unit.
+The common application detects the existing protections. An older field
+release can lack the label and inspection commands even on locked hardware.
+A development build that shares a number with a published release has
+different bytes. Never substitute it for that release. Use an independently
+approved signed baseline and a compatible, higher signed OTA sequence for
+the catalog trial.
+
+Recover the current encrypted firmware and metadata images from independent
+media. Compare hashes to the custody records, open copies read-only, derive
+each public key, and verify fresh non-image challenges against the independent
+keys. Verify all metadata roles and thresholds. Close the images after use.
+Keep unlock material recoverable separately. A hash alone cannot prove a
+working signer. The Factory CA, observer pairing, device certificates, TUF
+roles, and Secure Boot keys have different jobs. Do not create a new hierarchy
+or rerun catalog initialization.
+
+Use the existing **active, rotation, recovery** public PEMs in that order.
+For each, compute the ESP Secure Boot v2 digest with the pinned
+`espsecure digest-sbv2-public-key`. The aggregate pin is SHA-256 of the
+three concatenated **binary** digests in slot order. Compare it to an
+independent approved record. Review the unsigned inputs first.
+
+```sh
+python esp32/tools/locked_baseline.py --build "$BUILD" \
+  --root "$FIELD_ROOT" --root-sha256 "$ROOT_PIN" --boot-keys "$BOOT_PIN" \
+  --public "$ACTIVE" "$ROTATION" "$RECOVERY" --unsigned-review
+```
+
+For each of the two reviewed secure-padded inputs
+(`bootloader/bootloader.bin` and `navfeeder-esp.bin` in the production build),
+obtain three detached RSA-3072 PSS signatures through authorized offline
+signers. Each receives the unchanged input bytes and returns 384 bytes with
+SHA-256, MGF1-SHA256, and a 32-byte salt. The routine field adapter may only
+have the active slot connected. Follow the [signer procedure](UPDATE-OPERATIONS.md#signing-adapters-and-the-dangerous-parts)
+for each authorized slot. Keep private keys and unlock data outside the
+build. Assemble each signed file separately with its three corresponding
+signatures and a new output name.
+
+```sh
+python -m espsecure sign-data --version 2 \
+  --pub-key "$ACTIVE" "$ROTATION" "$RECOVERY" \
+  --signature "$SIG0" "$SIG1" "$SIG2" --output "$SIGNED" "$INPUT"
+```
+
+Review both resulting files together. Archive the JSON receipt privately.
+
+```sh
+python esp32/tools/locked_baseline.py --build "$BUILD" \
+  --root "$FIELD_ROOT" --root-sha256 "$ROOT_PIN" --boot-keys "$BOOT_PIN" \
+  --public "$ACTIVE" "$ROTATION" "$RECOVERY" \
+  --bootloader "$SIGNED_LOADER" --app "$SIGNED_FACTORY"
+```
+
+This offline verifier checks the profiles, second-stage settings, S3 image
+integrity, slot bounds, universal marker, embedded root, exact layout 3 table,
+blank selector, equality to both inputs, and all six signatures individually.
+It cannot establish build provenance, approve a device, or inspect silicon.
+The generated flash arguments can omit the bootloader and name **unsigned**
+images. Never run them as a commissioning operation.
+
+## 2. Identify one target and stop for approval
+
+Isolate the serial port. Record physical label, design, revision, native USB
+path and serial, factory MAC, flash size (16 MiB), and octal PSRAM (8 MiB).
+Match the application report, current signed registry, independent EEPROM and
+ATECC read, slot-14 digest, and any fitted RTC. Confirm power, BOOT and reset
+access, receiver setup, and a fresh passing assembly test. A missing panel
+or unresolved assembly fault holds the unit. On a blank expendable module,
+record which peripherals are absent. Do not create a production enrollment
+for it.
+
+On an isolated, reset-safe bench target inspect the ROM chip/flash IDs,
+security information, and a private pre-burn eFuse summary. Recheck the MAC
+after every re-enumeration. Stop on an unexpected revision, lock, key use,
+read or write restriction, revocation, or marginal power. A console report
+alone cannot establish a blank eFuse map. Record the six actual key blocks
+and their intended allocation. Keep the identity manifest, existing record,
+public certificate chains, authority and enrollment receipts, authorized
+network settings, label recovery material, and update pairing information
+in private custody. Plan for fresh credentials and deliberate reprovisioning.
+Never migrate plaintext partition dumps into the locked image.
+
+**Obtain approval for this physical board before erasing, writing any part
+of the locking baseline, or burning any eFuse.** Show the identifier set,
+exact image hashes, data loss, measured starting state, expected permanent
+changes below, planned interruption tests, recovery limits, and replacement
+plan. Record separately whether approval covers key generation and sealing.
+A retry, spare block, revocation, changed target, or changed plan requires a
+new decision. Protect other stations and arrange alternate coverage.
+
+| Step | Expected permanent state on a fresh S3 |
+| --- | --- |
+| First controlled boots | Three write-protected, readable Secure Boot v2 digest blocks in order, no revocations, `SECURE_BOOT_EN`, one protected on-chip XTS-AES-128 key, and `SPI_BOOT_CRYPT_CNT=7` in Release mode. Two blocks remain. |
+| Debug and ROM restrictions | Pad and USB JTAG disabled, software JTAG disable bits set, direct boot and manual download encryption disabled, download I/D caches disabled, shared cache/USB protection group write-locked, secure ROM download enabled. USB Serial/JTAG **serial** must remain usable. |
+| Intermediate state | `WR_DIS_RD_DIS` clear for the device key, automatic aggressive revocation off, hardware anti-rollback off. Commissioning security 15. |
+| Approved `commission keygen` | One read- and write-protected HMAC_DOWN_DIGITAL_SIGNATURE block with protected purpose. After peripheral self-test and durable storage, seal read protection with `WR_DIS_RD_DIS`. Security 31. One spare remains unused. |
+
+Confirm the generated options and actual device results against Espressif's
+[S3 Secure Boot](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/security/secure-boot-v2.html)
+and [Release encryption](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/security/flash-encryption.html)
+guides. Neither a hardware-encrypted flash image nor a device secret transfers
+to a replacement MCU.
+
+## 3. Install the approved baseline and verify storage
+
+On that one approved **still Open** target, hold ROM download mode under
+controlled power. Clear the approved old flash contents, including unused
+OTA slots, old settings, keys, and update state. Verify erased ranges, including
+`nvs`, `nvs_keys`, and `update_meta`. Program and verify the following bytes
+with reset suppressed, signed bootloader last. Keep the original image
+headers. Verify every programmed byte and the target identity before
+allowing first boot. Stop on any mismatch. Do not override tool protections.
+
+| Address | Input |
+| --- | --- |
+| `0x10000` | Checked layout 3 partition table |
+| `0x18000` | Checked 8 KiB erased OTA selector |
+| `0x20000` | Three-signature factory recovery application |
+| `0x00000` | Three-signature second-stage bootloader, including its signature sector below `0x10000` |
+
+Release BOOT, start once under stable power, and let encryption and all
+automatic restarts finish. **Never inject a power cut during encryption,
+eFuse programming, or sealing.** Reconnect by MAC. Check the secure ROM
+status where available and capture `commission report`, `commission security`,
+and `update status`. The latter two are diagnostics from the application.
+Keep the independent pre-burn evidence and collector checks.
+
+```sh
+python esp32/tools/locked_label.py --port "$PORT" --mac "$MCU_MAC" \
+  --boot-keys "$BOOT_PIN" --inspect
+```
+
+Require factory slot, layout 3, commissioning security 15, absent DS key,
+and all three public digests and protections as reviewed. **Updater**
+`storage_security=31` means Secure Boot, release encryption, NVS protection,
+secure initialization, and layout. It does not prove an MCU signature.
+
+Only the signed production factory app can initialize a missing NVS key
+sector. It checks the pre-seal state, erased `nvs` and `update_meta`, and
+the whole erased key sector (raw or decrypted after initial encryption).
+It calls the pinned [IDF NVS encryption API](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/storage/nvs_encryption.html),
+reads back and compares the configuration, and securely opens both stores.
+The 4 KiB `nvs_keys` sector is flash-encrypted. The two NVS partitions
+use NVS encryption with the same configuration. The diagnostic journal
+is separate and must contain no secrets. Check for one creation and
+successful encrypted opens again on a second cold boot. Any I/O error,
+partial sector, corrupt CRC, or missing key with existing data is a stop.
+The common app never creates these keys. Never force regeneration or use
+a plaintext fallback.
+
+## 4. Recoverable setup and the device key
+
+On an unprovisioned locked unit with no label, radio setup stays off and the
+application waits on the native USB console. Use a trusted local workstation
+without a serial monitor, terminal recording, or shared console. The password
+crosses the USB cable in cleartext. It never belongs in command arguments,
+logs, support tickets, or a commissioning report.
+
+```sh
+umask 077
+mkdir -m 700 "$FRESH_LABEL_DIRECTORY"
+python esp32/tools/locked_label.py --port "$PORT" --mac "$MCU_MAC" \
+  --boot-keys "$BOOT_PIN" --label "$FRESH_LABEL_DIRECTORY/label.json" \
+  --qr-svg "$FRESH_LABEL_DIRECTORY/setup.svg"
+```
+
+The tool checks the device, security, and storage before asking for the live
+SoftAP name. It generates a random 12-character password and privately saves,
+syncs, and checks the Wi-Fi payload, operation, full MAC, and key pin **before**
+sending the bound request. The S3 writes one versioned, CRC-checked credential
+in encrypted NVS and verifies readback. A successful installation does not
+start the AP until restart. Keep an encrypted independent copy, print the
+QR and readable name/password privately, and verify the printed code with a
+separate reader. Reboot with BOOT released. Join with the actual label, check
+a wrong password fails, and exercise both browser and Station app setup. No
+password or QR payload may appear on the locked console or status display.
+
+- After a timeout, stop and power-cycle. Try the saved credential. If the
+  same operation is still required, use `--reuse` with the original JSON.
+  Omit the SVG option if the file already exists. Do not overwrite evidence
+  or assume a failed acknowledgement means a failed commit.
+- For network changes, let the app start normally, hold BOOT for eight
+  seconds, then release to clear operating settings. Confirm the label,
+  commissioning record, device key, and updater state survive. Reprovision
+  and verify a fresh collector session. Recheck local update pairing.
+- For a lost label, first use the private copy. To replace it on a unit in
+  setup mode, press BOOT **after** the ROM and second-stage button sampling
+  but before application setup. Hold through both app samples one second
+  apart. Confirm the USB label prompt, release BOOT, and use `--replace`
+  with a fresh directory. The firmware requires an existing valid credential
+  for replacement and disables service after one write attempt. Verify the
+  previous label fails and remove obsolete printed copies. A corrupt record
+  requires investigation. Never erase NVS to recover a password.
+
+For the approved device-key step, isolate the board from the network and
+recheck its MAC, trust pin, and intermediate state. Run `commission keygen`
+once. Time the operation. Check for watchdog resets and wait for the
+peripheral self-test. Save the complete post-operation report privately
+using [commission report](COMMISSIONING.md), including the public key and
+device-bound DS ciphertext. Repeat `--inspect` on a cold boot. Require
+security 31, ready key, sealed field, all original digests, and the expected
+protected block. Stop if any state is partial. Review the
+[interruption cases](COMMISSIONING.md#before-the-first-production-burn)
+before considering a separate seal or restore. Never retry an orphan by
+burning another block.
+
+## 5. Recommission and verify one station
+
+1. Keep the same board ID, slot-0 private key, locked slot-14 record,
+   and MCU for an Open-to-Trusted conversion. Capture a fresh independent
+   read and a matching complete report. Stop on any mismatched identifier.
+   Submit through the factory service with a permanent reason for the new
+   generation. Use the next generation allocated by the factory, including
+   past cancelled attempts. Sign the Trusted statement with the existing
+   manufacturer authority. Verify the signature independently and compare
+   the exact installed record after `commission install` and cold boot.
+2. Set and read back `commission serial`. Check the existing certificate
+   authorities, SAN, validity, slot-0 CSR, and both enrolled public leaves.
+   Reinstall the matching authorized leaves with `commission credentials`
+   after conversion. Keep private enrollment tokens and pairing keys out of
+   reports. A newly required certificate follows the existing issuance flow.
+3. Verify the ledger, signed registry, generation, revocations, and sequence
+   floor. Diff all other units. Deliver only the approved registry and
+   reconcile its installed digest. Coordinate [service enrollment](../../docs/CONTROL-PLANE.md)
+   using the current `replace_enrollment_id`, same observer and owner,
+   mTLS requirement, and correct feed. Preserve the board core. Do not
+   claim an ATECC or MCU replacement for an unchanged part. Record the new
+   receipt and provision the new token. Do not reuse superseded credentials.
+   Coordinate the registry and enrollment cutover during this unit's service
+   window. Never lower sequence floors to undo a partial cutover.
+4. Verify a new collector session directly. Require a healthy, matching
+   registry, expected observer ID, current generation and fingerprint,
+   hardware mTLS, **collector-computed `hardware_trust=trusted`**, and fresh
+   durable observations. Check again after a power cycle, OTA, network reset,
+   and recovery. Exercise direct and configured tunnel paths. The board's own
+   profile, a certificate alone, an aggregate count, and an online dashboard
+   cannot establish the verdict. Test replay, wrong-session proofs, missing
+   proofs, and superseded records only on an isolated test collector.
+5. Record a fresh post-commissioning bench result and both independent
+   evidence sources before returning this station to monitoring. Keep other
+   stations reporting throughout. Pause rollout on a failure.
+
+## 6. Acceptance and service checklist
+
+Use separate evidence per physical target. Record time, operator, approval
+scope, identities, firmware and bootloader hashes, test conditions, observed
+values, and any skipped checks. Keep console captures, labels, and private
+receipts under access control. An untested requirement remains open.
+
+| Exercise | Pass condition |
+| --- | --- |
+| USB and power | Cold and warm boots, attached and detached USB, no stall or reset loop, read-only reports and long restore lines intact, debug access disabled. |
+| Storage and identity | Two cold boots with stable label and trust state. Independent read matches the fitted parts. No plaintext reinitialization, missing-key generation in the common app, or password readback. |
+| DS interruptions on sacrificial hardware | Use reviewed, isolated fault-injection builds or a fixture to pause at safe boundaries before burn, after burn, and after self-test. Demonstrate discard, staged recovery, and separately approved seal. A sealed chip cannot repeat the unsealed cases. Plan further expendable hardware if needed. |
+| DS restore | On a test fixture with the boot chain and both stores intact, simulate loss of the identity namespace only. Confirm orphan status, rejection of a foreign context, same-chip restore, record reinstall, cold boot, and independent session proof. |
+| Signed update | Use a paired operator, authorized Lab artifacts, and a known working starting slot. Check download, inactive slot, trial, confirmation, policy persistence, and a fresh trusted session. Test damaged, incompatible, and wrong-signer rejection without risking a live station. |
+| Interrupted update | Interrupt download, staging, and selection at controlled boundaries on the bench. Confirm the original app or valid staged state resumes. Reset an unconfirmed trial and verify rejection of that slot, recorded failed sequence, previous app, intact NVS, and a subsequent successful upgrade. Capture actual feed gaps and backlog. |
+| Signing recovery | Verify each signer independently. Use isolated signed test artifacts to prove rotation and recovery plus the Open transition before changing the shared signer. Keep the old path through confirmation. Digest revocation is a separate irreversible ceremony and changes the commissioning digest. |
+| X20 | Check antenna, time, fix, UBX, navigation pages, RAWX rate and valid observations. Check decoded NavIC L5 with a real signal or a separately identified fixture. |
+| P3 | Check antenna, time, fix, COM2 SBF, MeasEpoch, MeasExtra, navigation, and independent receiver USB. |
+| TCP mirror | On X20 and P3 require default off, then use `rf mirror 192.0.2.20` with the real authorized local recorder IP. Verify complete checksum-checked frames on TCP 10110, wrong-source refusal, writer and slow-reader disconnect, uninterrupted collector traffic, address-change teardown, permission loss on reprovisioning, and `rf mirror off`. X20 enables RAWX in RAM and returns its rate to zero. P3 retains its schedule. The mirror has no transport encryption. |
+
+### Recovery order
+
+Allow [IDF trial rollback](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/system/ota.html)
+first. With a working app, use paired [signed service recovery](UPDATE-OPERATIONS.md#device-and-collector-controls)
+on the authorized host after checking the image digest and backlog consequences.
+If neither OTA image is usable, test the production bootloader's recovery
+gesture on the expendable unit. Leave GPIO0 high at reset for normal ROM boot,
+then assert it before the second stage samples it and hold for five seconds.
+Use a timed fixture if needed. Release before application setup. Verify only
+`otadata` was cleared and the signed factory app runs with the same trust
+state, label, and credentials. Reconcile any interrupted update state before
+installing a known-good signed app. Prove the timing and storage behavior on
+silicon before counting this as a recovery route.
+
+**Never erase a locked chip or install a plaintext USB baseline on it.**
+Secure download does not restore the device's flash key. A DS context
+recovers only the same chip's hardware identity while signed code and
+encrypted storage still work. If those are unavailable, isolate the unit,
+retain evidence, and use authorized module replacement and a new
+commissioning generation. A failed test never authorizes consuming the spare
+block, revoking a signer, or moving on to another station.

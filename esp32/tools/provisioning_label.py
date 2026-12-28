@@ -75,8 +75,9 @@ def extract_label(text: str) -> SetupLabel:
 
 def render_qr(payload: str, output: Path) -> None:
     executable = shutil.which("qrencode")
-    if not executable:
-        raise RuntimeError("qrencode is required for --qr-svg; install it on the label workstation")
+    swift = shutil.which("swift") if sys.platform == "darwin" and not executable else None
+    if not executable and not swift:
+        raise RuntimeError("install qrencode or use macOS with Swift for --qr-svg")
     output.parent.mkdir(parents=True, exist_ok=True)
     # The payload carries the setup password. It reaches qrencode on stdin, never on the
     # command line, where any local user can read it from the process list for as long as
@@ -88,6 +89,11 @@ def render_qr(payload: str, output: Path) -> None:
     except FileExistsError:
         raise RuntimeError(f"refusing to overwrite an existing label file: {output}") from None
     try:
+        if swift:
+            with output.open("wb") as svg:
+                subprocess.run([swift, str(Path(__file__).with_name("setup_qr.swift"))],
+                               input=payload.encode("utf-8"), stdout=svg, check=True)
+            return
         subprocess.run(
             [executable, "-t", "SVG", "-m", "4", "-o", str(output)],
             input=payload.encode("utf-8"),

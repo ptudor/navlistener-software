@@ -8,7 +8,7 @@ idf_component_register(
 )
 set(NVF_TUF_ROOT_FILE "" CACHE FILEPATH "External public TUF trust root")
 set(root_source "${CMAKE_CURRENT_BINARY_DIR}/update_root.c")
-if(CONFIG_NVF_UPDATE_PROFILE_COMMON AND NOT NVF_TUF_ROOT_FILE)
+if((CONFIG_NVF_UPDATE_PROFILE_COMMON OR CONFIG_SECURE_BOOT) AND NOT NVF_TUF_ROOT_FILE)
     message(FATAL_ERROR "Supply the shared field catalog root in NVF_TUF_ROOT_FILE")
 endif()
 if(NVF_TUF_ROOT_FILE)

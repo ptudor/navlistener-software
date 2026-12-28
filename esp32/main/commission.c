@@ -5,6 +5,8 @@
 // carries them itself; what each one can do to a unit in the field is bounded in the doc.
 //
 //   commission report                       print NVF-COMMISSION-REPORT {json}
+//   commission security                     read protection flags and public digest slots
+//   commission label                        query the attended setup operation
 //   commission serial [FACTORY-SERIAL]      read or store the printed unit label
 //   commission csr                          print the slot-0 CSR in PEM
 //   commission credentials <leaf> [<alternate>]   store base64 DER client certificates
@@ -37,14 +39,19 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_app_desc.h"
+#include "esp_efuse.h"
+#include "esp_efuse_table.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_ota_ops.h"
 #include "mbedtls/base64.h"
+#include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
 
 #include "board.h"
 #include "gnf1.h"
 #include "mcu_identity.h"
+#include "netcfg.h"
 #include "netcfg_serial.h"
 #include "update_runtime.h"
 #include "update_tuf.h"
@@ -60,6 +67,7 @@ _Static_assert(GNF1_EVIDENCE_EXPORTED_SIZE == NVF_MCU_EXPORTED_SIZE && GNF1_EVID
                "gnf1 and mcu_identity disagree about the evidence exchange");
 
 static const char *TAG = "commission";
+static commission_label_mode_t label_mode;
 // The longest line is `restore`: a 1608-byte context and a 422-byte key in base64.
 #define COMMISSION_LINE_MAX 4096
 
@@ -178,6 +186,73 @@ static void report(void)
     else puts("NVF-COMMISSION-ERROR report: out of memory");
     cJSON_free(body); cJSON_Delete(json); free(scratch);
 }
+
+#if CONFIG_IDF_TARGET_ESP32S3
+// Secure ROM download restricts eFuse inspection after first boot. Expose
+// protection metadata, never a generic block reader or a secret key.
+static void security_report(void)
+{
+    uint8_t mac[6], crypt = 0, jtag = 0;
+    char id[13];
+    if (esp_efuse_mac_get_default(mac) != ESP_OK ||
+        esp_efuse_read_field_blob(ESP_EFUSE_SPI_BOOT_CRYPT_CNT, &crypt, 3) != ESP_OK ||
+        esp_efuse_read_field_blob(ESP_EFUSE_SOFT_DIS_JTAG, &jtag, 3) != ESP_OK) {
+        puts("NVF-COMMISSION-ERROR security read");
+        return;
+    }
+    hex(mac, sizeof mac, id);
+    cJSON *json = cJSON_CreateObject();
+    cJSON *blocks = json ? cJSON_AddArrayToObject(json, "blocks") : NULL;
+    bool ok = blocks != NULL;
+    if (ok) {
+        added(&ok, cJSON_AddStringToObject(json, "mac", id));
+        added(&ok, cJSON_AddNumberToObject(json, "SPI_BOOT_CRYPT_CNT", crypt));
+        added(&ok, cJSON_AddNumberToObject(json, "SOFT_DIS_JTAG", jtag));
+#define FLAG(name) added(&ok, cJSON_AddBoolToObject(json, #name, esp_efuse_read_field_bit(ESP_EFUSE_##name)))
+        FLAG(SECURE_BOOT_EN);
+        FLAG(SECURE_BOOT_AGGRESSIVE_REVOKE);
+        FLAG(DIS_PAD_JTAG);
+        FLAG(DIS_USB_JTAG);
+        FLAG(DIS_USB_SERIAL_JTAG);
+        FLAG(DIS_DOWNLOAD_MANUAL_ENCRYPT);
+        FLAG(DIS_DOWNLOAD_ICACHE);
+        FLAG(DIS_DOWNLOAD_DCACHE);
+        FLAG(DIS_DIRECT_BOOT);
+        FLAG(DIS_DOWNLOAD_MODE);
+        FLAG(ENABLE_SECURITY_DOWNLOAD);
+        FLAG(WR_DIS_DIS_ICACHE);
+        FLAG(WR_DIS_RD_DIS);
+#undef FLAG
+    }
+    for (int i = 0; ok && i < 6; i++) {
+        esp_efuse_block_t block = EFUSE_BLK_KEY0 + i;
+        cJSON *item = cJSON_CreateObject();
+        if (!item || !cJSON_AddItemToArray(blocks, item)) {
+            cJSON_Delete(item);
+            ok = false;
+            break;
+        }
+        int purpose = esp_efuse_get_key_purpose(block);
+        added(&ok, cJSON_AddNumberToObject(item, "purpose", purpose));
+        added(&ok, cJSON_AddBoolToObject(item, "unused", esp_efuse_key_block_unused(block)));
+        added(&ok, cJSON_AddBoolToObject(item, "read_disabled", esp_efuse_get_key_dis_read(block)));
+        added(&ok, cJSON_AddBoolToObject(item, "write_disabled", esp_efuse_get_key_dis_write(block)));
+        added(&ok, cJSON_AddBoolToObject(item, "purpose_locked", esp_efuse_get_keypurpose_dis_write(block)));
+        int slot = purpose - ESP_EFUSE_KEY_PURPOSE_SECURE_BOOT_DIGEST0;
+        if (slot >= 0 && slot < 3) {
+            uint8_t digest[32];
+            added(&ok, cJSON_AddBoolToObject(item, "revoked", esp_efuse_get_digest_revoke(slot)));
+            ok &= add_hex(item, "digest", digest, sizeof digest,
+                          esp_efuse_read_block(block, digest, 0, 256) == ESP_OK);
+        }
+    }
+    char *body = ok ? cJSON_PrintUnformatted(json) : NULL;
+    if (body) printf("NVF-COMMISSION-SECURITY %s\n", body);
+    else puts("NVF-COMMISSION-ERROR security report");
+    cJSON_free(body);
+    cJSON_Delete(json);
+}
+#endif
 
 static void answer(const char *operation, esp_err_t err, const char *reason)
 {
@@ -331,7 +406,40 @@ static void rtc_command(char *command)
 usage:
     puts("NVF-RTC-ERROR usage: rtc status | last | record <sequence> | verify <reason> | battery <reason> | gnss <reason> | factory <unix_ms> <uncertainty_ms> <reference_id> <reason>");
 }
-#if CONFIG_NVF_UPDATE_PROFILE_OPEN || CONFIG_NVF_UPDATE_PROFILE_COMMON
+// No label readback. Both directions bind the transaction to the full
+// factory MAC, the live AP name, and the operator's selected operation.
+static void setup_label(char *argument)
+{
+    uint8_t mac[6];
+    char id[13], name[NETCFG_PROVISIONING_NAME_CAP], prefix[64];
+    bool replace = label_mode == LABEL_REPLACE;
+    const char *operation = replace ? "replace" : "initial";
+    nvf_update_status_t update;
+    nvf_update_status(&update);
+    if (label_mode == LABEL_DISABLED || nvf_update_profile() != UP_PROFILE_TRUSTED ||
+        update.security != 31 || !nvf_update_boot_ready() ||
+        (nvf_mcu_identity_security() & 15) != 15 || esp_efuse_mac_get_default(mac) != ESP_OK ||
+        netcfg_label_status(name) != (replace ? ESP_OK : ESP_ERR_NVS_NOT_FOUND)) {
+        puts("NVF-COMMISSION-ERROR label service unavailable");
+        return;
+    }
+    hex(mac, sizeof mac, id);
+    snprintf(prefix, sizeof prefix, "%s %s %s", operation, id, name);
+    if (!argument) {
+        printf("NVF-COMMISSION-LABEL %s\n", prefix);
+        return;
+    }
+    size_t n = strlen(prefix);
+    if (strncmp(argument, prefix, n) || argument[n] != ' ') {
+        puts("NVF-COMMISSION-ERROR label target mismatch");
+        return;
+    }
+    esp_err_t err = netcfg_label_install(name, argument + n + 1, replace);
+    label_mode = LABEL_DISABLED; // Even an uncertain commit requires a fresh boot.
+    answer("label", err, "label not confirmed, check the saved label after restart");
+}
+
+#if CONFIG_NVF_OTA
 static void update_console(char *command)
 {
     static const char *const modes[] = {"invalid", "manual", "download", "install"};
@@ -339,9 +447,16 @@ static void update_console(char *command)
     if (!strcmp(command, "status")) {
         nvf_update_status_t s;
         nvf_update_status(&s);
-        printf("NVF-UPDATE-STATUS mode=%s channel=%s running=%" PRIu64 " staged=%" PRIu64 " error=%s\n",
+        const esp_partition_t *slot = esp_ota_get_running_partition();
+        printf("NVF-UPDATE-STATUS mode=%s channel=%s running=%" PRIu64 " staged=%" PRIu64
+               " error=%s slot=%s storage_security=%u layout=%u state=%u failed=%" PRIu64 "\n",
                s.mode <= UP_INSTALL ? modes[s.mode] : "invalid", s.channel < 3 ? channels[s.channel] : "invalid",
-               s.running, s.staged.sequence, nvf_update_error_name(s.error));
+               s.running, s.staged.sequence, nvf_update_error_name(s.error), slot ? slot->label : "unknown",
+               s.security, s.layout, s.state, s.failed);
+        return;
+    }
+    if (nvf_update_profile() != UP_PROFILE_OPEN) {
+        puts("NVF-UPDATE-ERROR read-only, use paired update control");
         return;
     }
     if (!strcmp(command, "check")) {
@@ -370,8 +485,8 @@ static void update_console(char *command)
 
 static void run(char *line)
 {
-#if CONFIG_NVF_UPDATE_PROFILE_OPEN || CONFIG_NVF_UPDATE_PROFILE_COMMON
-    if (!strncmp(line, "update ", 7) && nvf_update_profile() == UP_PROFILE_OPEN) { update_console(line + 7); return; }
+#if CONFIG_NVF_OTA
+    if (!strncmp(line, "update ", 7)) { update_console(line + 7); return; }
 #endif
     if(!strncmp(line,"rtc ",4)){rtc_command(line+4);return;}
     if(!strncmp(line,"oled ",5)){observer_oled_console(line+5);return;}
@@ -389,6 +504,10 @@ static void run(char *line)
     if (argument) *argument++ = 0;
     const char *reason = NULL;
     if (!strcmp(command, "report") && !argument) report();
+#if CONFIG_IDF_TARGET_ESP32S3
+    else if (!strcmp(command, "security") && !argument) security_report();
+#endif
+    else if (!strcmp(command, "label")) setup_label(argument);
     else if (!strcmp(command, "serial")) unit_serial(argument);
     else if ((!strcmp(command, "csr") && !argument) || (!strcmp(command, "credentials") && argument)) {
         observer_board_identity_t board = {0};
@@ -432,15 +551,16 @@ static void console_task(void *arg)
             continue;
         }
         line[used] = 0;
-        if (overflow) puts("NVF-COMMISSION-ERROR line too long");
+        if (overflow || memchr(line, 0, used)) puts("NVF-COMMISSION-ERROR invalid line");
         else if (used) run(line);
-        memset(line, 0, used); // a record or a context is not secret, but nothing lingers either
+        mbedtls_platform_zeroize(line, used);
         used = 0; overflow = false;
     }
 }
 
-void commission_console_start(void)
+void commission_console_start(commission_label_mode_t mode)
 {
+    label_mode = mode;
     if (!usb_serial_jtag_is_driver_installed()) {
         // The driver gives blocking reads. Console output moves onto it as well, which keeps
         // logging non-blocking when no USB host is attached (it drops instead of waiting).
@@ -454,5 +574,5 @@ void commission_console_start(void)
         ESP_LOGW(TAG, "could not start the commissioning console");
 }
 #else
-void commission_console_start(void) {}
+void commission_console_start(commission_label_mode_t mode) { (void)mode; }
 #endif

@@ -23,6 +23,7 @@
 #include "esp_event.h"
 #include "esp_mac.h"
 #include "esp_random.h"
+#include "esp_secure_boot.h"
 #include "esp_system.h"
 #include "esp_http_server.h"
 #include "setup_ap.h"
@@ -351,6 +352,25 @@ static esp_err_t portal_start(void)
     return nvf_ota_register_pairing(s_portal);
 }
 
+esp_err_t netcfg_label_status(char name[NETCFG_PROVISIONING_NAME_CAP])
+{
+    uint8_t mac[6];
+    netcfg_setup_credentials_t setup;
+    bool created;
+    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP), TAG, "read setup MAC");
+    ESP_RETURN_ON_ERROR(netcfg_setup_name(mac, name), TAG, "format setup name");
+    esp_err_t err = netcfg_setup_load_or_create(&setup, mac, NULL, &created);
+    netcfg_setup_clear(&setup, sizeof setup);
+    return err;
+}
+
+esp_err_t netcfg_label_install(const char *name, const char *password, bool replace)
+{
+    uint8_t mac[6];
+    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP), TAG, "read setup MAC");
+    return netcfg_setup_install(mac, name, password, replace);
+}
+
 esp_err_t netcfg_start_provisioning(netcfg_provisioning_info_t *info)
 {
     if (!info) return ESP_ERR_INVALID_ARG;
@@ -363,9 +383,10 @@ esp_err_t netcfg_start_provisioning(netcfg_provisioning_info_t *info)
     // The RF drivers are not running yet. Enable their boot-time entropy source
     // while a missing credential may be generated, and always disable it before
     // Wi-Fi or BLE starts.
-    bootloader_random_enable();
-    esp_err_t err = netcfg_setup_load_or_create(&setup, mac, esp_random, &created);
-    bootloader_random_disable();
+    bool locked = esp_secure_boot_enabled();
+    if (!locked) bootloader_random_enable();
+    esp_err_t err = netcfg_setup_load_or_create(&setup, mac, locked ? NULL : esp_random, &created);
+    if (!locked) bootloader_random_disable();
     ESP_RETURN_ON_ERROR(err, TAG, "load persistent setup credential");
 #if NETCFG_BLE_PROVISIONING
     err = netcfg_setup_qr_payload(&setup, info->qr_payload, sizeof info->qr_payload);

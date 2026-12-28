@@ -431,8 +431,8 @@ Protect the hardware image keys for the lifetime of the fleet. The active
 public RSA digest must match a non-revoked eFuse digest on each locked
 receiver. Provision backup keys and verify them before locking a chip.
 
-1. Keep the active, rotation and recovery image keys on encrypted media.
-   Generate each as an encrypted RSA-3072 PKCS#8 PEM with mode `0600`.
+1. Keep the existing active, rotation, and recovery image keys on encrypted
+   media. Retain the encrypted RSA-3072 PKCS#8 PEMs with mode `0600`.
    The Factory CA and device certificate keys have separate purposes.
 2. Export the three public keys and record the Secure Boot ID of each with
    `release.py signer-entry --firmware --public-key FILE.pub`. This hashes
@@ -479,10 +479,11 @@ the terminal, or accepts the *name* of a private environment variable through
 signer can implement the same stdin/stdout interface. No private-key path
 enters the firmware build.
 
-**Do not flash a production bootloader onto an unlocked board yet.** Its first
-boot can permanently enable Secure Boot and flash encryption and restrict USB
-recovery. Normal update commands do not do this. The production profile is
-provided for build verification; chip locking is a separate attended operation.
+**Stop before writing a production bootloader.** Its first boot can permanently
+enable Secure Boot and flash encryption and restrict USB recovery. Follow the
+[locked observer procedure](LOCKED-OBSERVERS.md) for the offline checks,
+physical qualification, and approval of one specific target. Ordinary
+release and USB update commands cannot establish a locked baseline.
 
 The production profile sets `CONFIG_SECURE_BOOT_V2_ALLOW_EFUSE_RD_DIS=y`. By
 default the bootloader write-protects the eFuse read-protection field when it

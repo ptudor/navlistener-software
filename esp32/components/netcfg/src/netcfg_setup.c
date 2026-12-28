@@ -47,7 +47,7 @@ static bool password_valid(const char *password)
     return true;
 }
 
-static esp_err_t identity_for_mac(const uint8_t mac[6], char out[NETCFG_SETUP_NAME_CAP])
+esp_err_t netcfg_setup_name(const uint8_t mac[6], char out[NETCFG_SETUP_NAME_CAP])
 {
     int n = snprintf(out, NETCFG_SETUP_NAME_CAP, "navfeeder-%02X%02X%02X",
                      mac[3], mac[4], mac[5]);
@@ -113,17 +113,17 @@ esp_err_t netcfg_setup_load_or_create(netcfg_setup_credentials_t *out,
                                       uint32_t (*random_word)(void),
                                       bool *created)
 {
-    if (!out || !mac || !random_word || !created) return ESP_ERR_INVALID_ARG;
+    if (!out || !mac || !created) return ESP_ERR_INVALID_ARG;
     *created = false;
     memset(out, 0, sizeof *out);
 
     char expected_name[NETCFG_SETUP_NAME_CAP];
-    esp_err_t rc = identity_for_mac(mac, expected_name);
+    esp_err_t rc = netcfg_setup_name(mac, expected_name);
     if (rc != ESP_OK) return rc;
 
     _lock_acquire(&setup_lock);
     nvs_handle_t handle;
-    rc = nvs_open(SETUP_NVS_NS, NVS_READWRITE, &handle);
+    rc = nvs_open(SETUP_NVS_NS, random_word ? NVS_READWRITE : NVS_READONLY, &handle);
     if (rc != ESP_OK) goto done;
 
     uint8_t data[SETUP_RECORD_SIZE];
@@ -132,7 +132,7 @@ esp_err_t netcfg_setup_load_or_create(netcfg_setup_credentials_t *out,
     if (rc == ESP_OK) {
         rc = size == sizeof data ? decode(data, expected_name, out)
                                  : ESP_ERR_INVALID_STATE;
-    } else if (rc == ESP_ERR_NVS_NOT_FOUND) {
+    } else if (rc == ESP_ERR_NVS_NOT_FOUND && random_word) {
         snprintf(out->name, sizeof out->name, "%s", expected_name);
         snprintf(out->username, sizeof out->username, "%s", expected_name);
         generate_password(out->password, random_word);
@@ -144,6 +144,7 @@ esp_err_t netcfg_setup_load_or_create(netcfg_setup_credentials_t *out,
     } else if (rc == ESP_ERR_NVS_INVALID_LENGTH) {
         rc = ESP_ERR_INVALID_STATE;
     }
+    netcfg_setup_clear(data, sizeof data);
     nvs_close(handle);
 
 done:
@@ -151,7 +152,49 @@ done:
     return rc;
 }
 
-// The name is the navfeeder-XXXXXX identity identity_for_mac() formats, and the username
+// The USB service never returns the existing password. Recheck the previous
+// state under the same lock as the write, including after an uncertain commit.
+esp_err_t netcfg_setup_install(const uint8_t mac[6], const char *name, const char *password,
+                               bool replace)
+{
+    netcfg_setup_credentials_t next = {0}, previous = {0};
+    if (!mac || !name || !password_valid(password) ||
+        netcfg_setup_name(mac, next.name) != ESP_OK || strcmp(name, next.name))
+        return ESP_ERR_INVALID_ARG;
+    memcpy(next.username, next.name, sizeof next.name);
+    strcpy(next.password, password);
+
+    _lock_acquire(&setup_lock);
+    nvs_handle_t handle;
+    uint8_t data[SETUP_RECORD_SIZE], readback[SETUP_RECORD_SIZE];
+    esp_err_t rc = nvs_open(SETUP_NVS_NS, NVS_READWRITE_PURGE, &handle);
+    if (rc == ESP_OK) {
+        size_t size = sizeof data;
+        rc = nvs_get_blob(handle, SETUP_RECORD_KEY, data, &size);
+        if (rc == ESP_OK)
+            rc = size == sizeof data ? decode(data, next.name, &previous) : ESP_ERR_INVALID_STATE;
+        if ((!replace && rc == ESP_ERR_NVS_NOT_FOUND) || (replace && rc == ESP_OK)) {
+            encode(data, &next);
+            rc = nvs_set_blob(handle, SETUP_RECORD_KEY, data, sizeof data);
+            if (rc == ESP_OK) rc = nvs_commit(handle);
+            size = sizeof readback;
+            if (rc == ESP_OK) rc = nvs_get_blob(handle, SETUP_RECORD_KEY, readback, &size);
+            if (rc == ESP_OK && (size != sizeof data || memcmp(readback, data, sizeof data)))
+                rc = ESP_ERR_INVALID_STATE;
+        } else if (rc == ESP_OK) {
+            rc = ESP_ERR_INVALID_STATE;
+        }
+        nvs_close(handle);
+    }
+    _lock_release(&setup_lock);
+    netcfg_setup_clear(&previous, sizeof previous);
+    netcfg_setup_clear(&next, sizeof next);
+    netcfg_setup_clear(data, sizeof data);
+    netcfg_setup_clear(readback, sizeof readback);
+    return rc;
+}
+
+// The name is the navfeeder-XXXXXX identity netcfg_setup_name() formats, and the username
 // repeats it. Neither payload escapes anything: both alphabets exclude JSON's quote and
 // backslash and the WIFI: form's special characters (backslash ; , " :).
 static bool credentials_valid(const netcfg_setup_credentials_t *credentials)

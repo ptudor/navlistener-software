@@ -946,7 +946,9 @@ the **same** label password. On the NEO, short presses continue to cycle panel
 brightness. Merely reaching the hold threshold does not erase anything until a
 debounced release.
 
-Do not hold BOOT while resetting for this gesture: that enters the ROM downloader instead.
+Do not hold BOOT while resetting for this gesture. That enters the ROM downloader.
+On locked devices use [locked service and label recovery](docs/LOCKED-OBSERVERS.md).
+Never erase encrypted storage or install a new USB baseline on those units.
 If application firmware cannot run on an unlocked S3, connect over USB and erase
 the NVS partition, then reset. For S3 layout 3:
 

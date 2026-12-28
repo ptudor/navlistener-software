@@ -30,7 +30,7 @@ class ProfileTests(unittest.TestCase):
     def test_open_release_cannot_lock_a_chip_or_carry_test_trust(self):
         with tempfile.TemporaryDirectory() as temporary:
             # The setup-password reprint is a development aid; a fielded open board prints
-            # its label only on the boot that creates it, like a trusted one.
+            # its label only on the boot that creates it.
             for setting in ("CONFIG_SECURE_BOOT", "CONFIG_SECURE_FLASH_ENC_ENABLED", "CONFIG_NVF_UPDATE_TEST_KEYS",
                             "CONFIG_NVF_MANIFEST_FACTORY_INIT", "CONFIG_NVF_INSECURE", "CONFIG_NVF_SETUP_CONSOLE_PASSWORD"):
                 with self.assertRaisesRegex(ValueError, setting):
@@ -60,6 +60,19 @@ class ProfileTests(unittest.TestCase):
             for setting in ("CONFIG_NVF_UPDATE_PROFILE_OPEN", "CONFIG_NVF_UPDATE_TEST_KEYS"):
                 with self.assertRaisesRegex(ValueError, setting):
                     verify(sdkconfig(temporary, {**REQUIRED, setting: "y"}))
+
+    def test_locked_factory_recovery_preserves_both_nvs_stores_and_usb(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for key, value in {
+                "CONFIG_BOOTLOADER_DATA_FACTORY_RESET": '"nvs"',
+                "CONFIG_BOOTLOADER_OTA_DATA_ERASE": "n",
+                "CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK": "y",
+                "CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG": "n",
+                "CONFIG_SECURE_FLASH_ENCRYPTION_AES128": "n",
+                "CONFIG_SECURE_BOOT_INSECURE": "y",
+            }.items():
+                with self.assertRaisesRegex(ValueError, key):
+                    verify(sdkconfig(temporary, {**REQUIRED, key: value}))
 
     def test_profile_defaults_must_reach_the_generated_configuration(self):
         # Kconfig ignores a symbol it does not know, so a misspelled pin in a defaults file

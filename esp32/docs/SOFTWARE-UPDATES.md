@@ -618,8 +618,9 @@ Locked observers use all three controls.
 
 1. **Secure Boot v2** with RSA-PSS/RSA-3072 verifies the bootloader and every app
    at boot and during OTA.
-2. **Flash encryption in Release mode** protects code and data against direct
-   flash readout and modification with a unique per-device key.
+2. **Flash encryption in Release mode** protects the confidentiality of
+   encrypted regions with a unique per-device key. Secure Boot authenticates
+   executable images.
 3. **NVS encryption** protects Wi-Fi, collector, update-control, and other NVS
    credentials with its separate XTS scheme and protected `nvs_keys` partition.
 
@@ -659,10 +660,10 @@ mounted. The journal remains at `0xf80000`. Earlier layouts require attended USB
 reprovisioning. Image-marker schema 2 prevents older OTA handlers accepting
 these images under the old partition assumptions.
 
-Global NVS encryption initializes only the default NVS partition. The updater
-must obtain the generated NVS security configuration and call
-`nvs_flash_secure_init_partition()` for `update_meta`; plain
-`nvs_flash_init_partition()` is forbidden for it. Provisioning and boot tests
+On locked hardware the factory app checks first-use conditions before it
+creates the NVS keys. Both factory and field apps explicitly call
+`nvs_flash_secure_init_partition()` for `nvs` and `update_meta`. A read
+failure must never trigger rekeying or plaintext fallback. Provisioning and boot tests
 fail if either encrypted initialization or the expected partition-layout ID is
 absent. The partition holds bounded trusted TUF metadata and the update
 transaction without crowding device-configuration NVS.
@@ -674,10 +675,10 @@ space, then assign a new partition-layout ID and install it only through the
 service baseline. The device generates its unique flash and NVS keys on-chip
 during controlled production provisioning.
 
-Keep development builds on unfused boards. A separate production provisioning
-command builds and flashes the complete signed baseline, verifies hashes and
-eFuse state, performs a second clean boot, exercises secure OTA, and emits a
-non-secret provisioning record. `make release` never changes eFuses.
+Keep development builds on unfused boards. The
+[manufacturing procedure](LOCKED-OBSERVERS.md) separates offline signature
+checks, the approved per-board installation, eFuse inspection, two cold
+boots, and physical OTA acceptance. `make release` never changes eFuses.
 
 Keep Secure ROM Download mode available in its restricted form because the
 board intentionally exposes service USB and UART paths. Production validation
