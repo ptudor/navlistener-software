@@ -6,8 +6,9 @@ and the evidence the feeder presents to a collector. That document is normative
 for every format named here. This one describes what the firmware does at the
 bench, what is irreversible, and how each step fails.
 
-**Status.** Open observers have completed hardware commissioning. Physical
-acceptance of the locked observer is pending. Follow the
+**Status.** Open observers have completed hardware commissioning. A signed
+factory boot on an ESP32-S3 has reached security 15 with encrypted NVS
+and a working USB console. Deployment qualification remains open. Follow the
 [locked manufacturing and service procedure](LOCKED-OBSERVERS.md) and
 [first-burn checklist](#before-the-first-production-burn). A passing
 `make -C esp32 host-test` covers the portable logic only.
@@ -514,8 +515,9 @@ changes at any point.
 
 ## Before the first production burn
 
-Bench validation still owed, on a scrap ESP32-S3 module that can be locked and
-discarded:
+Run these checks on an ESP32-S3 accepted at risk of replacement. Keep a
+separate result for each check. A normal boot cannot qualify recovery from
+an interrupted burn.
 
 1. **Locking with `SECURE_BOOT_V2_ALLOW_EFUSE_RD_DIS`.** Confirm the first boots
    leave the read-protection field writable and everything else as the
@@ -528,8 +530,10 @@ discarded:
    self-test: capture the public key and have the Go collector accept the
    session (`hardware_trust: trusted`). This is the first time the byte order of
    the peripheral's operands and result is checked against an outside verifier.
-4. **Interrupted generation.** Reset between the store and the burn, between the
-   burn and the self-test, and between the self-test and the seal, and confirm
+4. **Interrupted generation.** Use controlled pauses on a dedicated test
+   fixture. Never cut power while an eFuse write is in progress. Reset between
+   the store and the burn, between the completed burn and the self-test,
+   and between the self-test and the seal, and confirm
    the documented recovery. For the last: the report must show `key_state: ready`
    with `security` 15 and `rd_dis_sealed` false, a trusted record must be refused
    by `install`, and `commission seal` must then take `security` to 31.

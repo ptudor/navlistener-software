@@ -30,8 +30,17 @@ def request(port, command, marker):
     if port.write(data) != len(data):
         raise RuntimeError("short USB write, reconcile before retry")
     deadline = time.monotonic() + 10
+    pending = bytearray()
     while time.monotonic() < deadline:
-        line = port.read_until(size=8192).decode("ascii", "replace").strip()
+        # A serial timeout can split a long report or leave an acknowledgment
+        # without its terminator. Finish the same line without resending.
+        pending.extend(port.read_until(size=8192 - len(pending)))
+        if not pending.endswith(b"\n"):
+            if len(pending) >= 8192:
+                raise RuntimeError("oversized USB reply, reconcile before retry")
+            continue
+        line = pending.decode("ascii", "replace").strip()
+        pending.clear()
         if line.startswith(("NVF-COMMISSION-ERROR", "NVF-UPDATE-ERROR")):
             raise RuntimeError("device refused service")
         if line.startswith(marker):
@@ -142,7 +151,7 @@ def inspect(port, mac, boot_keys):
     return {"security": report["security"], "efuses": efuse, "update": status}
 
 
-def install(port, mac, boot_keys, path, *, replace=False, reuse=False, svg=None):
+def install(port, mac, boot_keys, path, *, replace=False, reuse=False, svg=None, prepare_only=False):
     check_path(path)
     if svg:
         check_path(svg)
@@ -156,6 +165,8 @@ def install(port, mac, boot_keys, path, *, replace=False, reuse=False, svg=None)
     label = prepare(path, name, {"mac": mac, "boot_keys": boot_keys, "operation": operation}, reuse)
     if svg:
         render_qr(label.payload, svg)
+    if prepare_only:
+        return name
     command = f"commission label {operation} {mac} {name} {label.password}"
     if request(port, command, "NVF-COMMISSION-OK ") != "NVF-COMMISSION-OK label":
         raise RuntimeError("unconfirmed label, reconcile before retry")
@@ -170,11 +181,13 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect", action="store_true", help="only check and print nonsecret protection state")
     mode.add_argument("--label", type=Path, help="private JSON record including Wi-Fi QR payload")
-    parser.add_argument("--reuse", action="store_true", help="retry with the same private record for this target")
+    phase = parser.add_mutually_exclusive_group()
+    phase.add_argument("--prepare-only", action="store_true", help="save a fresh label for backup without installing it")
+    phase.add_argument("--reuse", action="store_true", help="install the saved private record for this target")
     parser.add_argument("--replace", action="store_true", help="replace a lost label in physical service mode")
     parser.add_argument("--qr-svg", type=Path, help="new private SVG, requires qrencode or macOS with Swift")
     args = parser.parse_args()
-    if args.inspect and (args.reuse or args.replace or args.qr_svg):
+    if args.inspect and (args.prepare_only or args.reuse or args.replace or args.qr_svg):
         parser.error("inspection cannot install a label")
     import serial
     try:
@@ -187,10 +200,13 @@ def main():
                 print(json.dumps(inspect(port, mac, args.boot_keys), indent=2))
                 return
             name = install(port, mac, args.boot_keys, args.label,
-                           replace=args.replace, reuse=args.reuse, svg=args.qr_svg)
+                           replace=args.replace, reuse=args.reuse, svg=args.qr_svg, prepare_only=args.prepare_only)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"locked label failed: {exc}") from None
-    print(f"Label stored for {name}. Release BOOT, restart, and verify the saved label on the AP.")
+    if args.prepare_only:
+        print(f"Label for {name} saved locally only. Verify the backup before installing with --reuse.")
+    else:
+        print(f"Label installed for {name}. Release BOOT, restart, and verify the saved label on the AP.")
 
 
 if __name__ == "__main__":

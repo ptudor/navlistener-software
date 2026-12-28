@@ -59,6 +59,27 @@ class LockedLabelTests(unittest.TestCase):
     def run_tool(self, usb, **options):
         return tool.install(usb, MAC, DIGEST, self.path, **options)
 
+    def test_waits_for_newline_across_short_reads_without_repeating_command(self):
+        usb = USB()
+        payload = line(report()).encode("ascii")
+        fragments = [b"diag", b"nostic\n", payload[:575], b"", payload[575:], b"\r", b"\n"]
+        with patch.object(usb, "read_until", side_effect=fragments) as read:
+            self.assertEqual(tool.request(usb, "commission report", tool.MARKER), payload.decode())
+        self.assertEqual(read.call_count, len(fragments))
+        self.assertEqual(usb.writes, ["commission report"])
+
+    def test_unterminated_acknowledgment_is_never_success(self):
+        usb = USB()
+        ack = b"NVF-COMMISSION-OK label"
+        with patch.object(usb, "read_until", return_value=ack), \
+                patch.object(tool.time, "monotonic", side_effect=[0, 1, 11]):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                tool.request(usb, "test", "NVF-COMMISSION-OK ")
+        self.assertEqual(usb.writes, ["test"])
+        with patch.object(usb, "read_until", return_value=ack.ljust(8192)):
+            with self.assertRaisesRegex(RuntimeError, "oversized"):
+                tool.request(usb, "test", "NVF-COMMISSION-OK ")
+
     def test_private_capture_precedes_uncertain_write_and_can_be_reused(self):
         usb = USB(error=True)
         console = io.StringIO()
@@ -88,6 +109,25 @@ class LockedLabelTests(unittest.TestCase):
                 self.run_tool(usb)
             self.assertFalse(self.path.exists())
             self.assertLessEqual(len(usb.writes), 4)
+
+    def test_prepare_only_then_recheck_target_before_install(self):
+        first = USB()
+        svg = self.path.with_suffix(".svg")
+        with patch.object(tool, "render_qr") as qr:
+            self.assertEqual(self.run_tool(first, prepare_only=True, svg=svg), NAME)
+        record = self.path.read_bytes()
+        label = tool.extract_label(json.loads(record)["wifi"])
+        qr.assert_called_once_with(label.payload, svg)
+        self.assertEqual(first.writes, ["commission report", "commission security", "update status", "commission label"])
+        wrong = USB(name="navfeeder-000001")
+        with self.assertRaises(ValueError):
+            self.run_tool(wrong, reuse=True)
+        self.assertEqual(wrong.writes, first.writes)
+        second = USB()
+        self.assertEqual(self.run_tool(second, reuse=True), NAME)
+        self.assertEqual(second.writes[:-1], first.writes)
+        self.assertEqual(second.writes[-1], f"commission label initial {MAC} {NAME} {label.password}")
+        self.assertEqual(self.path.read_bytes(), record)
 
     def test_before_keygen_and_after_seal(self):
         usb = USB(chip=efuses(False), security=15, rd_dis_sealed=False, key_state="absent",

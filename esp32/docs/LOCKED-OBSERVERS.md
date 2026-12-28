@@ -8,8 +8,17 @@ including each pilot design. Record those exclusions before selecting targets.
 Never lock a batch or change admission for the existing fleet to enforce this
 standard.
 
-**Qualification is pending.** Builds, test signatures, and Open observer
-reports do not establish physical acceptance. Qualify an expendable S3 first,
+**Qualification is in progress.** On an ESP32-S3 revision 0.2, the first
+signed boot programmed the three digest blocks and one flash key. Secure
+ROM status corroborated Secure Boot, the encryption count of 7, secure
+download and disabled JTAG. The signed app reported security 15 with two
+unused key blocks. It generated and verified NVS keys once, opened both
+encrypted stores again after reset, and waited for the private label over
+USB. Setup started after label installation and restart. These measurements
+cover the first stage on one chip. Require independent evidence for every
+remaining test and every production board.
+
+Qualify an expendable S3 first,
 then one X20 and one mosaic-G5 P3 separately, then the remaining designs one
 station at a time. A bare S3 can prove chip behavior. Final identity, feed,
 and collector checks require the actual observer hardware. Do not spend an
@@ -205,18 +214,28 @@ umask 077
 mkdir -m 700 "$FRESH_LABEL_DIRECTORY"
 python esp32/tools/locked_label.py --port "$PORT" --mac "$MCU_MAC" \
   --boot-keys "$BOOT_PIN" --label "$FRESH_LABEL_DIRECTORY/label.json" \
-  --qr-svg "$FRESH_LABEL_DIRECTORY/setup.svg"
+  --qr-svg "$FRESH_LABEL_DIRECTORY/setup.svg" --prepare-only
 ```
 
 The tool checks the device, security, and storage before asking for the live
 SoftAP name. It generates a random 12-character password and privately saves,
-syncs, and checks the Wi-Fi payload, operation, full MAC, and key pin **before**
-sending the bound request. The S3 writes one versioned, CRC-checked credential
-in encrypted NVS and verifies readback. A successful installation does not
-start the AP until restart. Keep an encrypted independent copy, print the
-QR and readable name/password privately, and verify the printed code with a
-separate reader. Reboot with BOOT released. Join with the actual label, check
-a wrong password fails, and exercise both browser and Station app setup. No
+syncs, and checks the Wi-Fi payload, operation, full MAC, and key pin.
+`--prepare-only` stops here. Verify the QR against the JSON locally. Keep
+an independent encrypted copy of both, test read-only restoration, and
+keep the unlock material separately. Protect the JSON as a credential.
+Use the same record for installation. The tool repeats the live checks.
+
+```sh
+python esp32/tools/locked_label.py --port "$PORT" --mac "$MCU_MAC" \
+  --boot-keys "$BOOT_PIN" --label "$FRESH_LABEL_DIRECTORY/label.json" --reuse
+```
+
+The S3 writes one versioned, CRC-checked credential in encrypted NVS and
+verifies readback. A successful installation starts the AP only after
+restart. Retire any old Open label. Print the QR and readable name/password
+privately and verify the printed code with a separate reader. Reboot with
+BOOT released. Join with the actual label, check that a wrong password
+fails, and exercise both browser and Station app setup. No
 password or QR payload may appear on the locked console or status display.
 
 - After a timeout, stop and power-cycle. Try the saved credential. If the
@@ -231,8 +250,8 @@ password or QR payload may appear on the locked console or status display.
   setup mode, press BOOT **after** the ROM and second-stage button sampling
   but before application setup. Hold through both app samples one second
   apart. Confirm the USB label prompt, release BOOT, and use `--replace`
-  with a fresh directory. The firmware requires an existing valid credential
-  for replacement and disables service after one write attempt. Verify the
+  on both commands with a fresh directory. The firmware requires an existing
+  valid credential for replacement and disables service after one write attempt. Verify the
   previous label fails and remove obsolete printed copies. A corrupt record
   requires investigation. Never erase NVS to recover a password.
 
