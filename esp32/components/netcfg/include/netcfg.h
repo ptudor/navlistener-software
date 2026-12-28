@@ -52,11 +52,26 @@ esp_err_t netcfg_mirror_save(uint64_t generation, const char *setting); // NULL 
 // A successful save retires the reset marker in the same atomic replacement.
 esp_err_t netcfg_save(const netcfg_t *cfg);
 
-// netcfg_reset_provisioning replaces configuration with a persistent reset unit
-// that suppresses legacy keys and compiled development defaults on the next boot.
-// It is a logical reset, not secure flash erasure.
-// Hardware identity and enrollment material must live outside this namespace.
-esp_err_t netcfg_reset_provisioning(void);
+// The Intsat browser preset is independent of the development defaults.
+#define NETCFG_COLLECTOR_HOST "in.intsat.net"
+#define NETCFG_COLLECTOR_PORT 5580
+
+// Store only enrollment while waiting for network setup. The USB operation
+// requires a matching commissioned ID and no existing enrollment. A physical
+// Wi-Fi reset takes enrollment only from the current persisted settings.
+esp_err_t netcfg_enroll(const char *observer, const char *token);
+esp_err_t netcfg_reset_wifi(void);
+
+// Returns zero and an empty record unless a verified, pending enrollment
+// exists. Keep tokens and tunnel keys on the device. A setup save must
+// match the enrollment and its generation at commit time.
+uint64_t netcfg_setup_enrollment(netcfg_t *out);
+esp_err_t netcfg_save_portal(const netcfg_t *cfg, uint64_t enrollment);
+
+// USB service only. Require the MCU MAC in lowercase hex followed by " CONFIRM".
+// Replaces network and collector credentials with a persistent reset marker.
+// The label, commissioning record and sharing choice survive.
+esp_err_t netcfg_erase_enrollment(const uint8_t mac[6], const char *confirmation);
 
 #define NETCFG_PROVISIONING_NAME_CAP 24
 #define NETCFG_PROVISIONING_PASSWORD_CAP 16
@@ -80,7 +95,7 @@ esp_err_t netcfg_label_install(const char *name, const char *password, bool repl
 // is the setup label: a Wi-Fi network QR, or the ESP Provisioning BLE payload on
 // a BLE build. A successful path saves one complete netcfg record and schedules
 // a reboot. The setup credential lives in an independent NVS namespace and
-// survives netcfg_reset_provisioning(). Non-blocking.
+// survives netcfg_erase_enrollment(). Non-blocking.
 esp_err_t netcfg_start_provisioning(netcfg_provisioning_info_t *info);
 
 #ifdef __cplusplus

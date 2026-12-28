@@ -7,6 +7,8 @@
 //   commission report                       print NVF-COMMISSION-REPORT {json}
 //   commission security                     read protection flags and public digest slots
 //   commission label                        query the attended setup operation
+//   commission enroll <observer-id> <token> stage Intsat enrollment before Wi-Fi setup
+//   commission erase-enrollment <mac> CONFIRM   retire network credentials and restart
 //   commission serial [FACTORY-SERIAL]      read or store the printed unit label
 //   commission csr                          print the slot-0 CSR in PEM
 //   commission credentials <leaf> [<alternate>]   store base64 DER client certificates
@@ -44,6 +46,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_ota_ops.h"
+#include "esp_system.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
@@ -508,6 +511,29 @@ static void run(char *line)
     else if (!strcmp(command, "security") && !argument) security_report();
 #endif
     else if (!strcmp(command, "label")) setup_label(argument);
+    else if (!strcmp(command, "enroll") && argument && label_mode == LABEL_DISABLED) {
+        char *token = strchr(argument, ' ');
+        if (token) *token++ = 0;
+        answer("enroll", netcfg_enroll(argument, token),
+               "check the commissioned ID, token and enrollment state");
+    }
+    else if (!strcmp(command, "erase-enrollment") && label_mode == LABEL_DISABLED) {
+        uint8_t mac[6];
+        if (!argument || esp_efuse_mac_get_default(mac) != ESP_OK) {
+            puts("NVF-COMMISSION-ERROR erase-enrollment requires the MCU MAC and CONFIRM");
+            return;
+        }
+        esp_err_t err = netcfg_erase_enrollment(mac, argument);
+        if (err == ESP_ERR_INVALID_ARG) {
+            puts("NVF-COMMISSION-ERROR erase-enrollment target or confirmation mismatch");
+            return;
+        }
+        answer("erase-enrollment", err, "erasure not confirmed, check after restart");
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+            esp_restart();
+        }
+    }
     else if (!strcmp(command, "serial")) unit_serial(argument);
     else if ((!strcmp(command, "csr") && !argument) || (!strcmp(command, "credentials") && argument)) {
         observer_board_identity_t board = {0};

@@ -174,6 +174,11 @@ static void fresh(void)
     durable_size = 0; has_legacy = legacy_reset = power_cut = open_failure = read_failure = erase_failure = false;
     failure_step = step = writes = 0; erased_mask = 0; purges = 0;
 }
+static const uint8_t mac[6] = {2, 0, 0, 0xa1, 0xb2, 0xc3};
+static esp_err_t service_erase(void)
+{
+    return netcfg_erase_enrollment(mac, "020000a1b2c3 CONFIRM");
+}
 int main(void)
 {
     const netcfg_t old = {.wifi_ssid="old-ssid",.wifi_pass="old-pass",.host="old.invalid",.port=5580,
@@ -182,7 +187,7 @@ int main(void)
         .token="new-token",.station="new-station",.insecure=true};
     netcfg_t out;
     // Migration from old keys, ordinary blob replacement, and provisioning after
-    // both legacy and versioned physical reset must each stay whole after reboot.
+    // both legacy and versioned service reset must each stay whole after reboot.
     for (int scenario = 0; scenario < 4; scenario++) {
         for (int cut = 0; cut < 2; cut++) {
             for (int fail = 1; fail <= 16; fail++) {
@@ -190,7 +195,7 @@ int main(void)
                 if (scenario == 0) { has_legacy = true; legacy_cfg = old; }
                 if (scenario == 1) assert(netcfg_save(&old) == ESP_OK);
                 if (scenario == 2) { legacy_reset = true; has_legacy = true; legacy_cfg = old; }
-                if (scenario == 3) { assert(netcfg_save(&old) == ESP_OK); assert(netcfg_reset_provisioning() == ESP_OK); }
+                if (scenario == 3) { assert(netcfg_save(&old) == ESP_OK); assert(service_erase() == ESP_OK); }
                 step = 0; failure_step = fail; power_cut = cut;
                 if (!setjmp(reboot)) (void)netcfg_save(&next);
                 failure_step = 0; power_cut = false; // reboot: old/new durable index only
@@ -206,7 +211,7 @@ int main(void)
     for (int fail = 1; fail <= 16; fail++) {
         fresh(); assert(netcfg_save(&old) == ESP_OK);
         step = 0; failure_step = fail; power_cut = true;
-        if (!setjmp(reboot)) (void)netcfg_reset_provisioning();
+        if (!setjmp(reboot)) (void)service_erase();
         failure_step = 0; power_cut = false;
         bool valid = netcfg_load(&out,NULL,0);
         assert((valid && same(&out,&old)) || (!valid && !out.host[0] && !out.token[0]));
@@ -219,7 +224,7 @@ int main(void)
     assert(netcfg_load(&out,NULL,0) && same(&out,&next)); // no stale per-field fallback
     durable[30] ^= 1;
     assert(!netcfg_load(&out,NULL,0) && !out.host[0] && !out.token[0]);
-    assert(netcfg_reset_provisioning() == ESP_OK); // physical repair of malformed unit
+    assert(service_erase() == ESP_OK); // physical repair of malformed unit
     assert(!netcfg_load(&out,NULL,0) && !out.host[0]);
     assert(netcfg_save(&next) == ESP_OK && netcfg_load(&out,NULL,0));
     int before = writes;
@@ -232,15 +237,15 @@ int main(void)
     netcfg_t bad = next; memset(bad.host,'x',sizeof bad.host);
     assert(netcfg_save(&bad) == ESP_ERR_INVALID_ARG && writes == before);
     assert(netcfg_load(&out,NULL,0) && same(&out,&next));
-    // A physical reset retires the legacy per-field keys too and purges what earlier
+    // A USB service reset retires the legacy per-field keys too and purges what earlier
     // saves had replaced (best effort): no bearer token stays readable in flash after
     // "erase settings".
     fresh(); has_legacy = true; legacy_cfg = old;
-    assert(netcfg_reset_provisioning() == ESP_OK && erased_mask == 0xffu && purges == 1);
+    assert(service_erase() == ESP_OK && erased_mask == 0xffu && purges == 1);
     assert(!netcfg_load(&out, NULL, 0) && !out.token[0]);
     // ...and an erase failure never changes the reset's outcome or its record.
     fresh(); has_legacy = true; legacy_cfg = old; erase_failure = true;
-    assert(netcfg_reset_provisioning() == ESP_OK && erased_mask == 0);
+    assert(service_erase() == ESP_OK && erased_mask == 0);
     assert(!netcfg_load(&out, NULL, 0) && !out.token[0] && !out.host[0]);
     // A malformed record (good CRC, unterminated field) fails closed and never
     // uncovers legacy keys — the astra-6 verification's N6/N7 gaps.
@@ -278,13 +283,13 @@ int main(void)
     assert(netcfg_mirror_save(2, peer) == ESP_OK && netcfg_mirror_load(2, setting));
     assert(netcfg_mirror_save(2, NULL) == ESP_OK && !netcfg_mirror_load(2, setting));
     assert(netcfg_mirror_save(2, peer) == ESP_OK);
-    assert(netcfg_save(&tunneled) == ESP_OK && netcfg_reset_provisioning() == ESP_OK);
+    assert(netcfg_save(&tunneled) == ESP_OK && service_erase() == ESP_OK);
     assert(!netcfg_loaded_generation());
     for (size_t i = 344; i < 518; i++) assert(durable[i] == 0);
     assert(!netcfg_load(&out, NULL, 0) && !out.tunnel.enabled && !out.host[0]);
     // An enabled but incomplete profile is refused before any write, like any other field.
     netcfg_t half = tunneled; memset(half.tunnel.collector, 0, 4);
-    // Neither a physical reset nor repairing a corrupt first generation
+    // Neither a service reset nor repairing a corrupt first generation
     // can carry permission to a new network.
     assert(!netcfg_mirror_load(2, setting));
     fresh(); assert(netcfg_save(&old) == ESP_OK && netcfg_load(&out, NULL, 0));
@@ -341,7 +346,7 @@ int main(void)
     assert(netcfg_save(&restricted) == ESP_OK && durable_size == 523 && durable[4] == 3);
     assert(netcfg_load(&out, NULL, 0) && same(&out, &restricted));
     assert(netcfg_mirror_save(1, peer) == ESP_OK && netcfg_mirror_load(1, setting));
-    assert(netcfg_reset_provisioning() == ESP_OK);
+    assert(service_erase() == ESP_OK);
     assert(!netcfg_load(&out, NULL, 0) && netcfg_setup_withhold() == restricted.withhold);
     assert(netcfg_save(&legacy) == ESP_OK && netcfg_load(&out, NULL, 0));
     assert(out.withhold == restricted.withhold && !netcfg_mirror_load(1, setting));
@@ -362,6 +367,93 @@ int main(void)
     assert(!strcmp(netcfg_station(&out), commissioned.observer));
     fresh(); assert(netcfg_save(&old) == ESP_OK && netcfg_load(&out, NULL, 0) && same(&out, &old));
     assert(!strcmp(netcfg_station(&out), commissioned.observer));
+    // A bench enrollment requires the right observer, has no site credentials
+    // and cannot be used as a complete config even with an Ethernet uplink.
+    assert(netcfg_enroll(commissioned.observer, "second") != ESP_OK);
+    assert(service_erase() == ESP_OK);
+    commissioned.wired_uplink = true;
+    netcfg_set_board(commissioned);
+    assert(netcfg_enroll("wrong-board", "token") != ESP_OK);
+    assert(netcfg_enroll(commissioned.observer, "") != ESP_OK);
+    assert(netcfg_enroll(commissioned.observer, "two words") != ESP_OK);
+    char overlong[130];
+    memset(overlong, 'x', sizeof overlong - 1); overlong[sizeof overlong - 1] = 0;
+    assert(netcfg_enroll(commissioned.observer, overlong) != ESP_OK);
+    assert(netcfg_enroll(commissioned.observer, "unique-token") == ESP_OK);
+    assert(netcfg_enroll(commissioned.observer, "replace") != ESP_OK);
+    assert(!netcfg_load(&out, NULL, 0) && !out.token[0] && !netcfg_loaded_generation());
+    netcfg_t pending;
+    uint64_t gen = netcfg_setup_enrollment(&pending);
+    assert(gen && durable[4] == 4 && !pending.wifi_ssid[0] && !pending.wifi_pass[0]);
+    assert(!strcmp(pending.host, "in.intsat.net") && pending.port == 5580 &&
+           !pending.station[0] && !strcmp(pending.token, "unique-token"));
+    before = writes;
+    assert(netcfg_reset_wifi() == ESP_OK && writes == before);
+    assert(netcfg_save(&pending) != ESP_OK);
+    netcfg_t altered = pending;
+    strcpy(altered.host, "other.invalid");
+    assert(netcfg_save_portal(&altered, gen) != ESP_OK);
+    altered = pending;
+    strcpy(altered.token, "replacement");
+    assert(netcfg_save_portal(&altered, gen) != ESP_OK);
+    assert(netcfg_save_portal(&pending, gen + 1) != ESP_OK);
+    netcfg_board_t different = commissioned;
+    different.observer[11] = 'a';
+    netcfg_set_board(different);
+    assert(!netcfg_setup_enrollment(&out) && !out.token[0]);
+    assert(netcfg_save_portal(&pending, 0) != ESP_OK);
+    netcfg_set_board(commissioned);
+    durable[20] = 'a'; seal(durable_size);
+    assert(!netcfg_setup_enrollment(&out) && !out.token[0]);
+    assert(netcfg_save_portal(&pending, 0) != ESP_OK);
+    durable[20] = 0; seal(durable_size);
+    assert(netcfg_erase_enrollment(mac, NULL) != ESP_OK);
+    assert(netcfg_erase_enrollment(mac, "020000a1b2c3") != ESP_OK);
+    assert(netcfg_erase_enrollment(mac, "020000a1b2c4 CONFIRM") != ESP_OK);
+    assert(netcfg_erase_enrollment(mac, "020000a1b2c3 confirm") != ESP_OK);
+    assert(netcfg_erase_enrollment(mac, "020000a1b2c3 CONFIRM extra") != ESP_OK);
+    assert(writes == before && netcfg_setup_enrollment(&out) == gen && same(&out, &pending));
+    strcpy(pending.wifi_ssid, "field");
+    strcpy(pending.wifi_pass, "field-password");
+    assert(netcfg_save_portal(&pending, gen) == ESP_OK && durable[4] == 2);
+    assert(netcfg_save_portal(&altered, 0) != ESP_OK);
+    assert(netcfg_load(&out, NULL, 0) && same(&pending, &out));
+    assert(netcfg_reset_wifi() == ESP_OK && netcfg_setup_enrollment(&out) == gen + 2);
+    assert(service_erase() == ESP_OK && !netcfg_setup_enrollment(&out) && !out.token[0]);
+    assert(netcfg_save_portal(&pending, gen + 2) != ESP_OK); // stale POST after USB erase
     netcfg_set_board((netcfg_board_t){0});
-    puts("netcfg atomic record: write/commit errors, power-cut boundaries, migration, reset, legacy retirement, corruption, the format-2 tunnel profile and commissioned stations PASS");
+    assert(netcfg_enroll(commissioned.observer, "token") != ESP_OK);
+    // Legacy credentials can migrate, but a compiled bench token cannot.
+    fresh(); has_legacy = true; legacy_cfg = old;
+    assert(netcfg_load(&out, NULL, 0) && netcfg_reset_wifi() == ESP_OK);
+    assert(netcfg_setup_enrollment(&out) && !strcmp(out.token, old.token) && !out.wifi_pass[0]);
+    fresh(); assert(netcfg_load(&out, NULL, 0));
+    assert(netcfg_reset_wifi() != ESP_OK && !netcfg_setup_enrollment(&out));
+
+    // Power loss during a field reset preserves either the whole active record
+    // or its enrollment, never an empty token, stale permission or partial key.
+    restricted.insecure = false;
+    pending = restricted;
+    memset(pending.wifi_ssid, 0, sizeof pending.wifi_ssid);
+    memset(pending.wifi_pass, 0, sizeof pending.wifi_pass);
+    for (int fail = 1; fail <= 26; fail++) {
+        fresh();
+        assert(netcfg_save(&restricted) == ESP_OK && netcfg_load(&out, NULL, 0));
+        assert(netcfg_mirror_save(1, peer) == ESP_OK);
+        step = 0; failure_step = fail; power_cut = true;
+        if (!setjmp(reboot)) (void)netcfg_reset_wifi();
+        failure_step = 0; power_cut = false;
+        if (netcfg_load(&out, NULL, 0)) {
+            assert(same(&out, &restricted));
+        } else {
+            assert(!out.token[0] && netcfg_setup_withhold() == restricted.withhold);
+            assert(netcfg_setup_enrollment(&out) == 2 && same(&out, &pending));
+            assert(!netcfg_mirror_load(1, setting));
+            for (size_t i = 20; i < 118; i++) assert(!durable[i]);
+            assert(netcfg_save_portal(&restricted, 2) == ESP_OK && durable[4] == 3);
+            assert(netcfg_load(&out, NULL, 0) && same(&out, &restricted));
+            assert(!netcfg_mirror_load(3, setting));
+        }
+    }
+    puts("netcfg atomic records, migration, Wi-Fi recovery, retained enrollment and USB service erase PASS");
 }

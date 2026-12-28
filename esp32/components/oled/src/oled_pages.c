@@ -601,10 +601,10 @@ void oled_draw_splash(oled_canvas_t *c, const oled_model_t *m)
 
 void oled_draw_reset_armed(oled_canvas_t *c)
 {
-    put_centered(c, 2, 1, "CONFIG RESET ARMED");
+    put_centered(c, 2, 1, "WI-FI RESET ARMED");
     oled_invert(c, 0, 0, PICTURE_W, 11);
-    put(c, 0, 17, "RELEASE BOOT TO ERASE");
-    put(c, 0, 27, "THE NETWORK SETTINGS");
+    put(c, 0, 17, "RELEASE FOR WI-FI");
+    put(c, 0, 27, "KEEP ENROLLMENT");
     put(c, 0, 43, "POWER CYCLE TO CANCEL");
 }
 

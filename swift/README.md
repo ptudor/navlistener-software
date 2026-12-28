@@ -85,6 +85,11 @@ credential. Leaving setup removes the observer's network from the phone, which
 then rejoins its own. A label holding the ESP Provisioning BLE payload comes from
 an observer built for Bluetooth setup, and the app uses Bluetooth for it instead.
 
+For a Wi-Fi change on an enrolled observer running firmware 36 or later,
+use [browser recovery](../esp32/docs/PROVISIONING.md#wi-fi-recovery)
+without reentering the token. App setup still requires the original
+collector address, station and token.
+
 On supported firmware, **Share with the collector** shows the observer’s
 current selection. Choose **Full**, **Limited** or adjust individual switches.
 The [sharing guide](../esp32/docs/PROVISIONING.md#collector-sharing) covers

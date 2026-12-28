@@ -258,10 +258,12 @@ password or QR payload may appear on the locked console or status display.
   same operation is still required, use `--reuse` with the original JSON.
   Omit the SVG option if the file already exists. Do not overwrite evidence
   or assume a failed acknowledgement means a failed commit.
-- For network changes, let the app start normally, hold BOOT for eight
-  seconds, then release to clear operating settings. Confirm the label,
-  commissioning record, device key, and updater state survive. Reprovision
-  and verify a fresh collector session. Recheck local update pairing.
+- For network changes on firmware 36 or later, let the app start normally.
+  Hold BOOT until the green row flashes, then release for [Wi-Fi
+  recovery](PROVISIONING.md#wi-fi-recovery). Confirm the label, collector
+  enrollment, commissioning record, device key and updater state survive.
+  Enter the new Wi-Fi settings in the browser and verify a fresh collector
+  session. Recheck local update pairing. Older releases can erase the token.
 - For a lost label, first use the private copy. To replace it on a unit in
   setup mode, press BOOT **after** the ROM and second-stage button sampling
   but before application setup. Hold through both app samples one second

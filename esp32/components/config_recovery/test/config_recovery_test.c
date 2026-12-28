@@ -65,6 +65,9 @@ int main(void)
     CHECK(config_recovery_update(&state, true, UINT32_MAX) == CONFIG_RECOVERY_EVENT_ARMED,
           "large elapsed interval did not saturate and arm safely");
 
+    // Holding past the threshold cannot select a different action.
+    CHECK(run_ms(&state, true, 120000) == CONFIG_RECOVERY_EVENT_NONE, "long hold retriggered");
+    CHECK(run_ms(&state, false, 100) == CONFIG_RECOVERY_EVENT_CONFIRMED, "long release failed");
     if (failures) {
         fprintf(stderr, "config_recovery_test: %d failure(s)\n", failures);
         return 1;

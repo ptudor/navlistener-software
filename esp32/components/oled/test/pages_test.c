@@ -382,7 +382,7 @@ static void pages(void)
     oled_draw_reset_armed(&canvas);
     save("reset-armed", &canvas);
     assert(oled_get(&canvas, 0, 0) && oled_get(&canvas, 125, 10) && !oled_get(&canvas, 0, 11)); // the inverted banner
-    assert(shows(&canvas, 0, 17, 1, "RELEASE BOOT TO ERASE") && shows(&canvas, 0, 27, 1, "THE NETWORK SETTINGS") &&
+    assert(shows(&canvas, 0, 17, 1, "RELEASE FOR WI-FI") && shows(&canvas, 0, 27, 1, "KEEP ENROLLMENT") &&
            shows(&canvas, 0, 43, 1, "POWER CYCLE TO CANCEL"));
 }
 

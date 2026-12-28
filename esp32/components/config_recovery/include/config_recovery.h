@@ -1,7 +1,7 @@
 // config_recovery — pure long-press/release gesture state machine.
 //
-// The GPIO, NVS erase, feedback, and reboot remain in main.c. Keeping elapsed-time
-// recognition here makes the destructive gesture host-testable without ESP-IDF.
+// The GPIO, Wi-Fi reset, feedback and reboot remain in main.c. Keeping elapsed-time
+// recognition here makes the recovery gesture host-testable without ESP-IDF.
 
 #ifndef CONFIG_RECOVERY_H
 #define CONFIG_RECOVERY_H

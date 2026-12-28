@@ -4,6 +4,7 @@
 // nvs_commit is NOT a rollback boundary: even a failed set/commit can leave the
 // complete new blob durable. Never split credentials across independently set keys.
 #include "netcfg.h"
+#include "netcfg_setup.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 #include <stdint.h>
@@ -20,11 +21,17 @@
 #define RECORD_KEY "config_v1"
 #define RECORD_V1_SIZE 348
 #define RECORD_V2_SIZE 522
-#define RECORD_SIZE 523
+#define RECORD_V3_SIZE 523
 #define SHARING_OFFSET 518
+#define OBSERVER_OFFSET 519
+#define RECORD_SIZE (OBSERVER_OFFSET + NVF_BOARD_OBSERVER_SIZE + 4)
+// Format 4 is used only while waiting for site Wi-Fi. Bind the retained
+// credentials to the commissioning ID (empty on a manually named station).
+typedef enum { ACTIVE, RESET, ENROLLED } record_kind_t;
 #define TUNNEL_OFFSET 344 // after the format-1 fields; 174 bytes, then the CRC
 static _lock_t storage_lock;
 static uint64_t loaded_generation;
+static bool loaded_unversioned;
 static uint8_t setup_withhold = SHARING_DEFAULT;
 
 uint8_t netcfg_setup_withhold(void)
@@ -152,15 +159,15 @@ static bool decode_tunnel(const uint8_t *p, netcfg_tunnel_t *t)
     t->keepalive = (int)get_le(p + 172, 2);
     return true;
 }
-static size_t encode(uint8_t data[RECORD_SIZE], const netcfg_t *cfg, uint64_t generation, bool reset, uint8_t mask)
+static size_t encode(uint8_t data[RECORD_SIZE], const netcfg_t *cfg, uint64_t generation, record_kind_t kind, uint8_t mask)
 {
     memset(data, 0, RECORD_SIZE);
     memcpy(data, "NFC1", 4);
-    size_t size = mask ? RECORD_SIZE : RECORD_V2_SIZE;
-    put_le(data + 4, mask ? 3 : 2, 2);
+    size_t size = kind == ENROLLED ? RECORD_SIZE : mask ? RECORD_V3_SIZE : RECORD_V2_SIZE;
+    put_le(data + 4, kind == ENROLLED ? 4 : mask ? 3 : 2, 2);
     put_le(data + 6, size, 2);
     put_le(data + 8, generation, 8);
-    data[16] = reset;
+    data[16] = kind;
     data[17] = cfg->insecure;
     put_le(data + 18, cfg->port, 2);
     size_t offset = 20;
@@ -172,10 +179,21 @@ static size_t encode(uint8_t data[RECORD_SIZE], const netcfg_t *cfg, uint64_t ge
 #undef FIELD
     encode_tunnel(data + TUNNEL_OFFSET, &cfg->tunnel);
     if (mask) data[SHARING_OFFSET] = mask;
+    if (kind == ENROLLED) {
+        netcfg_board_t board = netcfg_board();
+        memcpy(data + OBSERVER_OFFSET, board.observer, strlen(board.observer));
+    }
     put_le(data + size - 4, record_crc(data, size - 4), 4);
     return size;
 }
-static esp_err_t read_record(nvs_handle_t h, netcfg_t *out, uint64_t *generation, bool *reset)
+static bool valid_enrollment(const netcfg_t *cfg)
+{
+    return !cfg->insecure && !cfg->wifi_ssid[0] && !cfg->wifi_pass[0] &&
+           (!netcfg_commissioned() || !cfg->station[0]) &&
+           netcfg_validate_uplink(cfg, true, NULL, 0);
+}
+
+static esp_err_t read_record(nvs_handle_t h, netcfg_t *out, uint64_t *generation, record_kind_t *kind)
 {
     uint8_t data[RECORD_SIZE] = {0};
     size_t size = sizeof data;
@@ -186,10 +204,11 @@ static esp_err_t read_record(nvs_handle_t h, netcfg_t *out, uint64_t *generation
     // both, so a truncated or foreign-format record can never pass a CRC over the wrong
     // span.
     uint64_t version = size >= 8 ? get_le(data + 4, 2) : 0;
-    size_t expect = version == 1 ? RECORD_V1_SIZE : version == 2 ? RECORD_V2_SIZE : version == 3 ? RECORD_SIZE : 0;
+    size_t expect = version == 1 ? RECORD_V1_SIZE : version == 2 ? RECORD_V2_SIZE :
+                    version == 3 ? RECORD_V3_SIZE : version == 4 ? RECORD_SIZE : 0;
     if (!expect || size != expect || memcmp(data, "NFC1", 4) ||
         get_le(data + 6, 2) != expect || get_le(data + 8, 8) == 0 ||
-        data[16] > 1 || data[17] > 1 ||
+        (version == 4 ? data[16] != ENROLLED : data[16] > RESET) || data[17] > 1 ||
         get_le(data + expect - 4, 4) != record_crc(data, expect - 4)) return ESP_ERR_INVALID_STATE;
     memset(out, 0, sizeof *out);
     out->port = (int)get_le(data + 18, 2);
@@ -200,12 +219,17 @@ static esp_err_t read_record(nvs_handle_t h, netcfg_t *out, uint64_t *generation
 #undef FIELD
     if (version >= 2 && !decode_tunnel(data + TUNNEL_OFFSET, &out->tunnel)) return ESP_ERR_INVALID_STATE;
     *generation = get_le(data + 8, 8);
-    *reset = data[16];
-    if (!terminated(out) || (!*reset && !netcfg_validate(out, NULL, 0))) return ESP_ERR_INVALID_STATE;
-    if (*reset) memset(out, 0, sizeof *out);
-    if (version == 3) {
+    *kind = data[16];
+    if (!terminated(out) || (*kind == ACTIVE && !netcfg_validate(out, NULL, 0))) return ESP_ERR_INVALID_STATE;
+    if (*kind == RESET) memset(out, 0, sizeof *out);
+    if (version >= 3) {
         out->withhold = data[SHARING_OFFSET];
-        if (!out->withhold || out->withhold > WITHHOLD_ALL) return ESP_ERR_INVALID_STATE;
+        if ((!out->withhold && version == 3) || out->withhold > WITHHOLD_ALL) return ESP_ERR_INVALID_STATE;
+    }
+    if (*kind == ENROLLED) {
+        netcfg_board_t board = netcfg_board();
+        if (strncmp((char *)data + OBSERVER_OFFSET, board.observer, sizeof board.observer) ||
+            !valid_enrollment(out)) return ESP_ERR_INVALID_STATE;
     }
     return ESP_OK;
 }
@@ -257,9 +281,14 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
     esp_err_t rc = nvs_open(NVS_NS, NVS_READONLY, &h);
     if (rc == ESP_OK) {
         uint64_t generation;
-        bool reset;
-        rc = read_record(h, out, &generation, &reset);
-        if (rc == ESP_OK && !reset) loaded_generation = generation;
+        record_kind_t kind;
+        rc = read_record(h, out, &generation, &kind);
+        if (rc == ESP_OK && kind == ACTIVE) loaded_generation = generation;
+        if (rc == ESP_OK && kind == ENROLLED) {
+            uint8_t mask = out->withhold;
+            netcfg_setup_clear(out, sizeof *out);
+            out->withhold = mask;
+        }
         if (rc == ESP_ERR_NVS_NOT_FOUND) rc = legacy(h, out);
         nvs_close(h);
     } else if (rc == ESP_ERR_NVS_NOT_FOUND) rc = ESP_OK;
@@ -268,6 +297,7 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
         if (err && errcap) snprintf(err, errcap, "stored config unreadable");
     }
     bool valid = rc == ESP_OK && netcfg_validate(out, err, errcap);
+    loaded_unversioned = valid && !loaded_generation;
     if (!valid) loaded_generation = 0;
     if (rc != ESP_OK) setup_withhold = WITHHOLD_ALL;
     else if (valid || out->withhold) setup_withhold = out->withhold;
@@ -279,20 +309,33 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
 // NVS marks a replaced or erased value as erased and leaves its bytes in flash until the
 // page is recycled. A purging handle overwrites them, so a replaced Wi-Fi password, bearer
 // token, or tunnel key cannot be read back from the chip.
-static esp_err_t replace(const netcfg_t *cfg, bool reset)
+static esp_err_t replace(const netcfg_t *cfg, record_kind_t kind, uint64_t expected, bool setup)
 {
     nvs_handle_t h;
     esp_err_t rc = nvs_open(NVS_NS, NVS_READWRITE_PURGE, &h);
     if (rc != ESP_OK) return rc;
     netcfg_t prior;
     uint64_t generation = 0;
-    bool prior_reset;
-    rc = read_record(h, &prior, &generation, &prior_reset);
-    // An explicitly supplied complete replacement or physical reset can repair
+    record_kind_t previous = RESET;
+    rc = read_record(h, &prior, &generation, &previous);
+    // Serialize a physical reset, a bench installation and a browser save.
+    // A delayed POST must not restore a token erased while Wi-Fi was joining.
+    if ((setup && (rc == ESP_ERR_INVALID_STATE || (rc == ESP_OK && previous == ACTIVE))) ||
+        (rc == ESP_OK && previous == ENROLLED && kind == ACTIVE &&
+         (!expected || cfg->insecure || cfg->port != prior.port || strcmp(cfg->host, prior.host) ||
+          strcmp(cfg->station, prior.station) || strcmp(cfg->token, prior.token))) ||
+        (expected && (rc != ESP_OK || generation != expected ||
+                      previous != (kind == ENROLLED ? ACTIVE : ENROLLED))) ||
+        (kind == ENROLLED && !expected && rc != ESP_ERR_NVS_NOT_FOUND &&
+         (rc != ESP_OK || previous != RESET))) {
+        nvs_close(h);
+        return ESP_ERR_INVALID_STATE;
+    }
+    // An explicitly supplied complete replacement or USB service reset can repair
     // an invalid versioned record, but never turns a transient read error into
     // permission to write. Unknown future formats fail closed in netcfg_load.
     uint8_t mask = cfg->withhold;
-    if (reset || mask == NETCFG_KEEP_SHARING) {
+    if (kind != ACTIVE || mask == NETCFG_KEEP_SHARING) {
         // No implicit grant on a corrupt record or when an older client
         // re-enrolls a restricted board after a network reset.
         if (rc == ESP_ERR_INVALID_STATE) mask = WITHHOLD_ALL;
@@ -306,25 +349,35 @@ static esp_err_t replace(const netcfg_t *cfg, bool reset)
     if (rc == ESP_OK && generation == UINT64_MAX) rc = ESP_ERR_INVALID_STATE;
     if (rc == ESP_OK) {
         uint8_t data[RECORD_SIZE];
-        size_t size = encode(data, cfg, generation + 1, reset, mask);
+        size_t size = encode(data, cfg, generation + 1, kind, mask);
         loaded_generation = 0; // even a failed transaction can leave a new record durable
+        loaded_unversioned = false;
         rc = nvs_set_blob(h, RECORD_KEY, data, size);
+        netcfg_setup_clear(data, sizeof data);
         if (rc == ESP_OK) rc = nvs_commit(h);
     }
     nvs_close(h);
     return rc;
 }
-esp_err_t netcfg_save(const netcfg_t *cfg)
+static esp_err_t save(const netcfg_t *cfg, uint64_t enrollment, bool setup)
 {
     if (!terminated(cfg) || !netcfg_validate(cfg, NULL, 0)) return ESP_ERR_INVALID_ARG;
     _lock_acquire(&storage_lock);
-    esp_err_t rc = replace(cfg, false);
+    esp_err_t rc = replace(cfg, ACTIVE, enrollment, setup);
     _lock_release(&storage_lock);
     return rc;
 }
+esp_err_t netcfg_save(const netcfg_t *cfg)
+{
+    return save(cfg, 0, false);
+}
+esp_err_t netcfg_save_portal(const netcfg_t *cfg, uint64_t enrollment)
+{
+    return save(cfg, enrollment, true);
+}
 // Legacy per-field keys predate the atomic record. Once a reset record is
 // durable they are unreachable (the blob takes precedence and its reset flag
-// suppresses migration), but a physical "erase settings" gesture should not
+// suppresses migration), but a USB service reset should not
 // leave a bearer token readable in flash either. Neither should the records
 // that firmware without a purging handle replaced: nvs_purge_all overwrites
 // every value this namespace has already erased. Best effort, after the reset
@@ -340,12 +393,86 @@ static void scrub_retired_values(void)
     (void)nvs_commit(h);
     nvs_close(h);
 }
-esp_err_t netcfg_reset_provisioning(void)
+esp_err_t netcfg_erase_enrollment(const uint8_t mac[6], const char *confirmation)
 {
+    if (!mac || !confirmation) return ESP_ERR_INVALID_ARG;
+    char target[sizeof "000000000000 CONFIRM"];
+    snprintf(target, sizeof target, "%02x%02x%02x%02x%02x%02x CONFIRM",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    if (strcmp(confirmation, target)) return ESP_ERR_INVALID_ARG;
     const netcfg_t empty = {0};
     _lock_acquire(&storage_lock);
-    esp_err_t rc = replace(&empty, true);
+    esp_err_t rc = replace(&empty, RESET, 0, false);
     if (rc == ESP_OK) scrub_retired_values();
+    _lock_release(&storage_lock);
+    return rc;
+}
+
+uint64_t netcfg_setup_enrollment(netcfg_t *out)
+{
+    _lock_acquire(&storage_lock);
+    uint64_t generation = 0;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        record_kind_t kind;
+        if (read_record(h, out, &generation, &kind) != ESP_OK || kind != ENROLLED)
+            generation = 0;
+        nvs_close(h);
+    }
+    if (!generation) netcfg_setup_clear(out, sizeof *out);
+    _lock_release(&storage_lock);
+    return generation;
+}
+
+esp_err_t netcfg_enroll(const char *observer, const char *token)
+{
+    netcfg_t cfg = {.host = NETCFG_COLLECTOR_HOST, .port = NETCFG_COLLECTOR_PORT};
+    if (!observer || !netcfg_commissioned() || strcmp(observer, netcfg_board().observer) ||
+        !token || !*token || strlen(token) >= sizeof cfg.token) return ESP_ERR_INVALID_ARG;
+    for (const char *p = token; *p; ++p)
+        if (*p < '!' || *p > '~') return ESP_ERR_INVALID_ARG;
+    strcpy(cfg.token, token);
+    _lock_acquire(&storage_lock);
+    esp_err_t rc = loaded_generation || loaded_unversioned ? ESP_ERR_INVALID_STATE :
+                   replace(&cfg, ENROLLED, 0, false);
+    _lock_release(&storage_lock);
+    netcfg_setup_clear(&cfg, sizeof cfg);
+    return rc;
+}
+
+esp_err_t netcfg_reset_wifi(void)
+{
+    _lock_acquire(&storage_lock);
+    if (!loaded_generation && !loaded_unversioned) {
+        // Already in setup. Even a repeated hold must leave the record alone.
+        _lock_release(&storage_lock);
+        return ESP_OK;
+    }
+    nvs_handle_t h;
+    esp_err_t rc = nvs_open(NVS_NS, NVS_READONLY, &h);
+    if (rc == ESP_OK) {
+        netcfg_t cfg = {0};
+        record_kind_t kind;
+        uint64_t generation = 0;
+        rc = read_record(h, &cfg, &generation, &kind);
+        if (rc == ESP_ERR_NVS_NOT_FOUND && loaded_unversioned) {
+            // Migrate complete legacy keys only. Never retain a bench default.
+            rc = legacy(h, &cfg);
+            kind = ACTIVE;
+        }
+        nvs_close(h);
+        if (rc == ESP_OK) {
+            memset(cfg.wifi_ssid, 0, sizeof cfg.wifi_ssid);
+            memset(cfg.wifi_pass, 0, sizeof cfg.wifi_pass);
+            // Only the commissioned name is in use on this board.
+            if (netcfg_commissioned()) memset(cfg.station, 0, sizeof cfg.station);
+            if (kind != ACTIVE || generation != loaded_generation || !valid_enrollment(&cfg))
+                rc = ESP_ERR_INVALID_STATE;
+            else rc = replace(&cfg, ENROLLED, generation, false);
+            if (rc == ESP_OK) scrub_retired_values();
+        }
+        netcfg_setup_clear(&cfg, sizeof cfg);
+    }
     _lock_release(&storage_lock);
     return rc;
 }

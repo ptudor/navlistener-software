@@ -4,6 +4,7 @@
 #include "netcfg_portal.h"
 #include "netcfg_form.h"
 #include "netcfg_tunnel.h"
+#include "netcfg_setup.h"
 #include "sdkconfig.h"
 
 #include <stdio.h>
@@ -58,7 +59,7 @@ static bool sharing_fields(const char *body, uint8_t *mask)
     return true;
 }
 
-bool netcfg_portal_decode(const char *body, const netcfg_tunnel_t *stored, netcfg_t *out,
+bool netcfg_portal_decode(const char *body, const netcfg_t *stored, netcfg_t *out,
                           char *err, size_t errcap)
 {
     if (!out) {
@@ -85,9 +86,7 @@ bool netcfg_portal_decode(const char *body, const netcfg_tunnel_t *stored, netcf
     char port[8] = {0};
     form_result_t port_result = netcfg_form_field(body, "port", port, sizeof port);
     if (port_result < 0) return refuse(out, err, errcap, netcfg_form_error(port_result));
-    // atoi's 0-on-garbage lands in the range netcfg_validate rejects, as does an absent
-    // port, so one rule below catches a 99999/negative/garbage/missing port alike.
-    if (port_result == FORM_OK && port[0]) out->port = atoi(port);
+    if (port_result == FORM_OK && strspn(port, "0123456789") == strlen(port)) out->port = atoi(port);
 
     // The station is decoded into its own buffer: on a commissioned board a submitted one is
     // checked, never stored, and an absent one must not be confused with a stored value.
@@ -103,26 +102,6 @@ bool netcfg_portal_decode(const char *body, const netcfg_tunnel_t *stored, netcf
         memcpy(out->station, station, sizeof out->station);
     }
 
-#if CONFIG_NVF_WIREGUARD
-    // The pasted profile is the one multi-line field. Absent keeps the stored profile (a
-    // partial POST), present-but-blank turns the tunnel off and drops its keys, and
-    // anything else must parse and validate whole, or the POST fails with the parser's
-    // fixed reason — never the submitted bytes, which include a private key.
-    char profile[NETCFG_TUNNEL_CONF_CAP];
-    form_result_t wg_result = netcfg_form_field_text(body, "wg", profile, sizeof profile);
-    if (wg_result < 0) return refuse(out, err, errcap, netcfg_form_error(wg_result));
-    if (wg_result == FORM_ABSENT) {
-        if (stored) out->tunnel = *stored;
-    } else if (strspn(profile, " \t\r\n") != strlen(profile)) {
-        char why[NETCFG_ERR_CAP];
-        bool parsed = netcfg_tunnel_parse_conf(profile, &out->tunnel, why, sizeof why);
-        memset(profile, 0, sizeof profile); // the pasted text carries the private key
-        if (!parsed) return refuse(out, err, errcap, why);
-    }
-#else
-    (void)stored;
-#endif
-
 #if CONFIG_NVF_ALLOW_INSECURE_PORTAL
     // The checkbox exists only in a dev/bench build; present means on.
     char ins[8] = {0};
@@ -132,6 +111,32 @@ bool netcfg_portal_decode(const char *body, const netcfg_tunnel_t *stored, netcf
 #endif
     // With the control compiled out (the shipped default) insecure stays false whatever the
     // body or the compiled NVF_INSECURE default says: the portal cannot store a downgrade.
+
+    bool same = stored && !stored->insecure && !out->insecure && stored->port == out->port &&
+                !strcmp(stored->host, out->host) && !strcmp(stored->station, out->station);
+    char reuse[2] = {0};
+    if (netcfg_form_field(body, "reuse", reuse, sizeof reuse) < 0)
+        return refuse(out, err, errcap, "invalid enrollment choice");
+    if (stored && stored->token[0] && (!same || out->token[0] || strcmp(reuse, "1")))
+        return refuse(out, err, errcap, "Enrollment is saved. Reload setup or use USB service.");
+    if (!strcmp(reuse, "1")) {
+        if (!same) return refuse(out, err, errcap, "Enrollment changed. Reload setup.");
+        memcpy(out->token, stored->token, sizeof out->token);
+    }
+#if CONFIG_NVF_WIREGUARD
+    char profile[NETCFG_TUNNEL_CONF_CAP] = {0}, keep[2] = {0};
+    if (netcfg_form_field(body, "keepwg", keep, sizeof keep) < 0)
+        return refuse(out, err, errcap, "invalid WireGuard choice");
+    form_result_t wg = netcfg_form_field_text(body, "wg", profile, sizeof profile);
+    bool pasted = wg == FORM_OK && strspn(profile, " \t\r\n") != strlen(profile);
+    char why[NETCFG_ERR_CAP];
+    bool parsed = !pasted || netcfg_tunnel_parse_conf(profile, &out->tunnel, why, sizeof why);
+    netcfg_setup_clear(profile, sizeof profile);
+    if (wg < 0) return refuse(out, err, errcap, netcfg_form_error(wg));
+    if (!parsed) return refuse(out, err, errcap, why);
+    if (!pasted && same && (wg == FORM_ABSENT || !strcmp(keep, "1")))
+        out->tunnel = stored->tunnel;
+#endif
 
     // The rule netcfg_load applies at boot. Saving a config the boot path would reject is how
     // a unit ends up unprovisionable without a serial cable — refuse it here, with the field

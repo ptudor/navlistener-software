@@ -44,7 +44,7 @@ static bool zeroed(const netcfg_t *c)
     return memcmp(c, &empty, sizeof empty) == 0;
 }
 
-static void expect_refused(const char *name, const char *body, const netcfg_tunnel_t *stored,
+static void expect_refused(const char *name, const char *body, const netcfg_t *stored,
                            const char *want_substr)
 {
     netcfg_t out;
@@ -55,7 +55,7 @@ static void expect_refused(const char *name, const char *body, const netcfg_tunn
     CHECK(zeroed(&out), "%s: refused record was not zeroed", name);
 }
 
-static netcfg_t expect_accepted(const char *name, const char *body, const netcfg_tunnel_t *stored)
+static netcfg_t expect_accepted(const char *name, const char *body, const netcfg_t *stored)
 {
     netcfg_t out;
     memset(&out, 0xAA, sizeof out);
@@ -100,6 +100,7 @@ int main(void)
     expect_refused("omitted station", "ssid=fieldnet&pass=x&host=h&port=5580&token=t", NULL, "station id is empty");
     expect_refused("omitted port", "ssid=fieldnet&pass=x&host=h&station=s&token=t", NULL, "port out of range");
     expect_refused("garbage port", "ssid=fieldnet&pass=x&host=h&port=lots&station=s&token=t", NULL, "port out of range");
+    expect_refused("port suffix", "ssid=fieldnet&host=h&port=5580x&station=s&token=t", NULL, "port out of range");
     expect_refused("port 99999", "ssid=fieldnet&pass=x&host=h&port=99999&station=s&token=t", NULL, "port out of range");
     expect_refused("empty body", "", NULL, "ssid");
     expect_refused("no body", NULL, NULL, "no form");
@@ -142,16 +143,17 @@ int main(void)
     expect_accepted("wired without ssid", "host=h&port=5580&station=s&token=t", NULL);
     netcfg_set_board((netcfg_board_t){0});
 
-    // The tunnel profile is the one stored value the form may keep: absent keeps it,
+    // A tunnel can be kept independently of a new token on the same endpoint. Absent keeps it,
     // present-but-blank turns it off, a pasted profile replaces it and a bad one refuses.
-    netcfg_tunnel_t stored = {.enabled = true, .endpoint_port = 51820, .prefix = 24, .keepalive = 25};
-    memset(stored.private_key, 1, sizeof stored.private_key);
-    memset(stored.peer_public_key, 2, sizeof stored.peer_public_key);
-    snprintf(stored.endpoint_host, sizeof stored.endpoint_host, "%s", "old.collector.invalid");
-    stored.address[0] = 10; stored.address[3] = 9; stored.collector[0] = 10; stored.collector[3] = 1;
+    netcfg_tunnel_t tunnel = {.enabled = true, .endpoint_port = 51820, .prefix = 24, .keepalive = 25};
+    memset(tunnel.private_key, 1, sizeof tunnel.private_key);
+    memset(tunnel.peer_public_key, 2, sizeof tunnel.peer_public_key);
+    snprintf(tunnel.endpoint_host, sizeof tunnel.endpoint_host, "%s", "old.collector.invalid");
+    tunnel.address[0] = 10; tunnel.address[3] = 9; tunnel.collector[0] = 10; tunnel.collector[3] = 1;
+    netcfg_t stored = {.host="collector.host.invalid",.port=5580,.station="navfeeder-AABBCC",.tunnel=tunnel};
     netcfg_t kept = expect_accepted("wg absent", FULL, &stored);
     CHECK(kept.tunnel.enabled && !strcmp(kept.tunnel.endpoint_host, "old.collector.invalid") &&
-          !memcmp(kept.tunnel.private_key, stored.private_key, sizeof stored.private_key),
+          !memcmp(kept.tunnel.private_key, tunnel.private_key, sizeof tunnel.private_key),
           "wg absent: the stored profile was not kept");
     CHECK(!expect_accepted("wg absent, none stored", FULL, NULL).tunnel.enabled, "no stored profile: tunnel enabled");
     char body[sizeof FULL + sizeof WG + 32];
@@ -170,6 +172,30 @@ int main(void)
     expect_refused("wg bad", body, &stored, "PrivateKey");
     // A stored profile never rescues a refused form.
     expect_refused("wg absent, token omitted", "ssid=fieldnet&host=h&port=5580&station=s", &stored, "token");
+
+    strcpy(stored.token, "retained-token");
+    const char *reuse = "ssid=field&host=collector.host.invalid&port=5580&station=navfeeder-AABBCC&reuse=1";
+    snprintf(body, sizeof body, "%s&keepwg=1&wg=", reuse);
+    kept = expect_accepted("network-only setup", body, &stored);
+    CHECK(!strcmp(kept.token, stored.token) && kept.tunnel.enabled &&
+          !memcmp(kept.tunnel.private_key, tunnel.private_key, 32), "saved credentials lost");
+    snprintf(body, sizeof body, "%s&wg=", reuse);
+    CHECK(!expect_accepted("explicit tunnel removal", body, &stored).tunnel.enabled, "tunnel retained");
+    expect_refused("missing enrollment", reuse, NULL, "Enrollment");
+    expect_refused("no opt-in", FULL, &stored, "Enrollment");
+    snprintf(body, sizeof body, "%s&token=replacement", reuse);
+    expect_refused("replace token", body, &stored, "Enrollment");
+    snprintf(body, sizeof body, "%s&insecure=on", reuse);
+    if (CONFIG_NVF_ALLOW_INSECURE_PORTAL) expect_refused("downgrade", body, &stored, "Enrollment");
+    else CHECK(!expect_accepted("TLS enforced", body, &stored).insecure, "TLS disabled");
+    stored.port++;
+    expect_refused("new port", reuse, &stored, "Enrollment");
+    stored.port--;
+    stored.station[0] = 'x';
+    expect_refused("new station", reuse, &stored, "Enrollment");
+    stored.station[0] = 'n';
+    stored.host[0] = 'x';
+    expect_refused("new collector", reuse, &stored, "Enrollment");
 
     // The reason buffer is optional and a short one truncates cleanly.
     netcfg_t out;

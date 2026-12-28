@@ -43,6 +43,7 @@ static const char *TAG = "netcfg_prov";
 typedef struct {
     SemaphoreHandle_t lock;
     netcfg_t app_config;
+    uint64_t enrollment;
     netcfg_tunnel_t tunnel;   // nav-tunnel, optional; merged into the record at save time
     char wifi_ssid[33];
     char wifi_password[65];
@@ -58,6 +59,15 @@ typedef struct {
 } prov_context_t;
 
 static prov_context_t context;
+
+bool netcfg_prov_browser_ready(void)
+{
+    if (!context.lock) return true;
+    xSemaphoreTake(context.lock, portMAX_DELAY);
+    bool ready = !context.wifi_received && !context.saved;
+    xSemaphoreGive(context.lock);
+    return ready;
+}
 
 static void restart_task(void *arg)
 {
@@ -81,14 +91,13 @@ static netcfg_prov_status_t finish_if_ready(void)
     netcfg_t complete = context.app_config;
     memcpy(complete.wifi_ssid, context.wifi_ssid, sizeof complete.wifi_ssid);
     memcpy(complete.wifi_pass, context.wifi_password, sizeof complete.wifi_pass);
-    // nav-config decodes to a record with the tunnel off; a profile that arrived through
-    // nav-tunnel before this save is carried in whichever order the two endpoints came.
+    // An explicit nav-tunnel profile supersedes a retained one in either order.
     if (context.tunnel_received) complete.tunnel = context.tunnel;
     if (!netcfg_validate(&complete, NULL, 0)) {
         ESP_LOGE(TAG, "complete app provisioning record failed validation");
         return NETCFG_PROV_INVALID_REQUEST;
     }
-    esp_err_t err = netcfg_save(&complete);
+    esp_err_t err = netcfg_save_portal(&complete, context.enrollment);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "app provisioning record save failed: %s", esp_err_to_name(err));
         return NETCFG_PROV_STORAGE_FAILED;
@@ -122,11 +131,22 @@ static esp_err_t nav_config_handler(uint32_t session_id,
     netcfg_prov_status_t status = NETCFG_PROV_INVALID_REQUEST;
     if (inlen >= 0 && netcfg_prov_decode(inbuf, (size_t)inlen, &requested,
                                          reason, sizeof reason)) {
-        xSemaphoreTake(context.lock, portMAX_DELAY);
-        context.app_config = requested;
-        context.app_received = true;
-        status = finish_if_ready();
-        xSemaphoreGive(context.lock);
+        netcfg_t saved;
+        uint64_t generation = netcfg_setup_enrollment(&saved);
+        if (!generation || (saved.port == requested.port && !strcmp(saved.host, requested.host) &&
+                            !strcmp(saved.station, requested.station) && !strcmp(saved.token, requested.token))) {
+            // Older app clients supply the token again. Keep the existing
+            // tunnel when no replacement was submitted through nav-tunnel.
+            if (generation) requested.tunnel = saved.tunnel;
+            xSemaphoreTake(context.lock, portMAX_DELAY);
+            context.app_config = requested;
+            context.enrollment = generation;
+            context.app_received = true;
+            status = finish_if_ready();
+            xSemaphoreGive(context.lock);
+        }
+        netcfg_setup_clear(&saved, sizeof saved);
+        netcfg_setup_clear(&requested, sizeof requested);
     } else {
         ESP_LOGW(TAG, "rejected nav-config request: %s", reason[0] ? reason : "invalid length");
     }
@@ -210,10 +230,21 @@ static esp_err_t nav_tunnel_handler(uint32_t session_id,
 }
 #endif
 
+// The IP event task has only 2304 bytes of stack. Run the record comparison
+// and NVS transaction on the same larger stack as browser and app requests.
+static void finish_wifi(void *arg)
+{
+    (void)arg;
+    xSemaphoreTake(context.lock, portMAX_DELAY);
+    netcfg_prov_status_t status = finish_if_ready();
+    xSemaphoreGive(context.lock);
+    if (status == NETCFG_PROV_WAITING_FOR_WIFI)
+        ESP_LOGI(TAG, "Wi-Fi verified, waiting for nav-config endpoint");
+}
+
 static void provisioning_event(void *user_data, network_prov_cb_event_t event,
                                void *event_data)
 {
-    (void)user_data;
     if (event == NETWORK_PROV_WIFI_CRED_RECV) {
         const wifi_sta_config_t *wifi = event_data;
         if (!wifi) return;
@@ -231,13 +262,13 @@ static void provisioning_event(void *user_data, network_prov_cb_event_t event,
     } else if (event == NETWORK_PROV_WIFI_CRED_SUCCESS) {
         xSemaphoreTake(context.lock, portMAX_DELAY);
         context.wifi_connected = true;
-        netcfg_prov_status_t status = finish_if_ready();
         xSemaphoreGive(context.lock);
-        if (status == NETCFG_PROV_WAITING_FOR_WIFI)
-            ESP_LOGI(TAG, "Wi-Fi verified; waiting for nav-config endpoint");
+        if (httpd_queue_work(user_data, finish_wifi, NULL) != ESP_OK)
+            ESP_LOGE(TAG, "could not queue Wi-Fi completion, retry nav-config");
     } else if (event == NETWORK_PROV_WIFI_CRED_FAIL) {
         xSemaphoreTake(context.lock, portMAX_DELAY);
         context.wifi_connected = false;
+        context.wifi_received = false;
         xSemaphoreGive(context.lock);
         esp_err_t err = network_prov_mgr_reset_wifi_sm_state_on_failure();
         if (err == ESP_OK)
@@ -264,11 +295,7 @@ esp_err_t netcfg_prov_start(const netcfg_setup_credentials_t *credentials,
     if (!credentials || !credentials->name[0] || !credentials->username[0] ||
         !credentials->password[0])
         return ESP_ERR_INVALID_ARG;
-#if !NETCFG_BLE_PROVISIONING
     if (!portal || !*portal) return ESP_ERR_INVALID_ARG;
-#else
-    (void)portal;
-#endif
     memset(&context, 0, sizeof context);
     context.lock = xSemaphoreCreateMutex();
     if (!context.lock) return ESP_ERR_NO_MEM;
@@ -303,7 +330,7 @@ esp_err_t netcfg_prov_start(const netcfg_setup_credentials_t *credentials,
 #endif
         .app_event_handler = {
             .event_cb = provisioning_event,
-            .user_data = NULL,
+            .user_data = *portal,
         },
         .network_prov_wifi_conn_cfg = {
             .wifi_conn_attempts = 3,

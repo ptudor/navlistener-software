@@ -1,5 +1,11 @@
 # Unreleased
 
+- ESP32 observers have a dark setup page with an optional light theme.
+  Enrolled stations need only site Wi-Fi in the browser. Setup checks the
+  connection before saving. Hold BOOT until the green row flashes and release
+  to change Wi-Fi. Enrollment survives every hold on firmware 36 and later.
+  Removing it requires a confirmed USB command. See [Wi-Fi recovery](esp32/docs/PROVISIONING.md#wi-fi-recovery).
+
 - The collector now decodes NavIC L5 from ZED-X20P RXM-SFRBX and existing
   GNF1 word records. It uses the same checks, clock and orbit pairing, and
   secondary messages as the mosaic-G5 P3 path. Tests cover synthetic

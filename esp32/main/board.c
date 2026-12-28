@@ -815,6 +815,12 @@ static void panel_refresh_task(void *arg)
         panel_lamps_t lamps;
         if(booting&&(booting=panel_boot_lamps(&boot_sequence,(uint32_t)(esp_timer_get_time()/1000-boot_ms),&lamps))){
             status=lamps.status;green=lamps.green;yellow=lamps.yellow;}
+        // Blink the green row even on a dimmed panel. Leave the saved level alone.
+        if (observer_wifi_reset_armed()) {
+            green = (esp_timer_get_time()/500000) % 2 ? 0xff : 0;
+            yellow = 0;
+            if ((value >> 24) < 20) value = 20u << 24;
+        }
         unsigned frame=(value&0xff000000u)|((unsigned)status<<16)|((unsigned)yellow<<8)|green;
         if(frame!=previous){panel_write(status,green,yellow,value>>24,false);previous=frame;}
         else if(readback&&esp_timer_get_time()/1000>=next_readback&&io_expander_ready()){

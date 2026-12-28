@@ -126,7 +126,7 @@ typedef struct {
     uint32_t boot;         // this boot's number; 0 unknown
     uint32_t heap_free;    // bytes of internal heap
     uint8_t brightness;    // the LED panel's, 1 to 100 percent, which the contrast follows; 0 for full
-    bool reset_armed;      // the configuration reset is armed: BOOT is held and release erases
+    bool reset_armed;      // releasing BOOT reopens Wi-Fi setup
     // What the panel's ATTENTION lamp is lit for, as the board task holds it: the receiver's
     // GNSS_ATTENTION_* flags (gnss_status.h), the reception alarm, and a rail alert
     // (sensors.rail_alert). The ATTENTION page and the mark in every header follow these.

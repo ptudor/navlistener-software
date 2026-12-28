@@ -23,6 +23,7 @@ bool observer_board_sensor_settings(void);
 // 20%; subsequent boots restore the saved setting before enabling PWM.
 void observer_board_set_brightness(unsigned percent);
 void observer_board_cycle_brightness(void);
+bool observer_wifi_reset_armed(void);
 void observer_attention_control(const uint8_t *body, size_t size);
 // Peripheral identification, GNSS-only RTC startup and the two-colour panel.
 esp_err_t observer_board_start(void);

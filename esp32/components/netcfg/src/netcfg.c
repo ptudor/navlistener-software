@@ -4,6 +4,7 @@
 #include "netcfg_serial.h"
 #include "netcfg_form.h"
 #include "netcfg_portal.h"
+#include "netcfg_page.h"
 #include "netcfg_setup.h"
 #include "sdkconfig.h"
 #if CONFIG_NVF_BOARD_GNSS_COLOR
@@ -11,6 +12,7 @@
 #endif
 #include "sensor_settings.h"
 
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -33,101 +35,6 @@
 #include "esp_log.h"
 
 static const char *TAG = "netcfg";
-
-// A Kconfig bool left at 'n' emits no #define.
-#ifndef CONFIG_NVF_INSECURE
-#define CONFIG_NVF_INSECURE 0
-#endif
-#ifndef CONFIG_NVF_ALLOW_INSECURE_PORTAL
-#define CONFIG_NVF_ALLOW_INSECURE_PORTAL 0
-#endif
-#ifndef CONFIG_NVF_WIREGUARD
-#define CONFIG_NVF_WIREGUARD 0
-#endif
-
-// --- provisioning portal -----------------------------------------------------------------
-
-// the "Skip TLS verify" checkbox is a permanent, field-settable MITM downgrade —
-// anyone who can reach the SoftAP portal during provisioning could flip it. It is compiled
-// into the shipped portal only for a dev/bench build (CONFIG_NVF_ALLOW_INSECURE_PORTAL);
-// production builds (the default) never expose the control, though the underlying NVS
-// field/config struct is unchanged for bench use via NVF_INSECURE or a direct NVS write.
-#if CONFIG_NVF_ALLOW_INSECURE_PORTAL
-#define PORTAL_INSECURE_FIELD \
-    "<label><input type=checkbox name=insecure style='width:auto'> Skip TLS verify (dev only)</label>"
-#else
-#define PORTAL_INSECURE_FIELD ""
-#endif
-
-// The optional WireGuard profile (ESP32-S3): the operator pastes the wg-quick .conf their
-// collector operator generated, and the device parses and validates it (netcfg_tunnel).
-// An empty box leaves the tunnel off and clears a stored one; a POST without the field
-// keeps whatever is stored. The C6 build has no tunnel, so it has no field either.
-#if CONFIG_NVF_WIREGUARD
-#define PORTAL_TUNNEL_FIELD \
-    "<label>WireGuard profile (optional: paste the .conf; AllowedIPs is the collector's /32)" \
-    "<textarea name=wg rows=10 maxlength=1000 spellcheck=false autocomplete=off " \
-    "placeholder='[Interface]&#10;PrivateKey = ...&#10;Address = 10.77.0.12/24&#10;&#10;" \
-    "[Peer]&#10;PublicKey = ...&#10;Endpoint = wg.collector.invalid:51820&#10;" \
-    "AllowedIPs = 10.77.0.1/32&#10;PersistentKeepalive = 25'></textarea></label>"
-#else
-#define PORTAL_TUNNEL_FIELD ""
-#endif
-
-// A board with a wired uplink runs without a Wi-Fi network (netcfg_validate).
-static const char PORTAL_SSID_WIRED[] = "<label>WiFi SSID (optional: leave empty to use Ethernet only)"
-    "<input name=ssid maxlength=32></label>";
-static const char PORTAL_SSID_REQUIRED[] = "<label>WiFi SSID<input name=ssid maxlength=32 required></label>";
-
-static const char PORTAL_HTML_OPEN[] =
-    "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>navfeeder-esp setup</title>"
-    "<style>body{font-family:sans-serif;max-width:32em;margin:2em auto;padding:0 1em}"
-    "label{display:block;margin:.8em 0 .2em}input,textarea{width:100%;padding:.5em;box-sizing:border-box}"
-    "textarea{font-family:monospace}fieldset{margin:1.5em 0}input[type=checkbox]{width:auto}"
-    "button{margin-top:1.2em;padding:.7em 1.4em}</style>"
-    "<h2>navfeeder-esp setup</h2>"
-#if CONFIG_NVF_OTA
-    "<p><a href='/ota/settings'>Firmware updates and automatic installation</a></p>"
-#endif
-    "<form method=POST action=/save>";
-static const char PORTAL_HTML_COLLECTOR[] =
-    "<label>WiFi password<input name=pass type=password maxlength=64></label>"
-    "<label>Collector host<input name=host maxlength=63 required placeholder='collector.host.invalid'></label>"
-    "<label>Collector port<input name=port type=number value=5580></label>";
-static const char PORTAL_STATION_FIELD[] = "<label>Station id<input name=station maxlength=32 required></label>";
-static const char PORTAL_HTML_CREDENTIAL[] =
-    "<label>Bearer token<input name=token maxlength=128 required></label>"
-    PORTAL_TUNNEL_FIELD
-    PORTAL_INSECURE_FIELD;
-
-// A commissioned board names itself, so the form shows the name instead of asking for one.
-// The id is board-<kind>-<hex> from nvf_uid_observer: nothing in it needs HTML escaping.
-static void portal_station_name(char *out, size_t cap, const char *observer)
-{
-    snprintf(out, cap, "<label>Station id</label><p><code>%s</code><br>"
-                       "Named by this board's commissioning record. Enroll this name.</p>", observer);
-}
-static const char PORTAL_HTML_TAIL[] = "<button type=submit>Save &amp; reboot</button></form>";
-
-// Per-unit sensor settings for a board that lists the sensors (netcfg_board), with the
-// stored values selected. They are kept apart from the network record, so a network reset
-// leaves them.
-static void portal_sensor_fields(char *out, size_t cap)
-{
-    sensor_settings_t s;
-    if (sensor_settings_load(&s) != ESP_OK) s = SENSOR_SETTINGS_DEFAULT;
-    const char *on = " selected";
-    snprintf(out, cap,
-        "<label>Mains frequency where the thermocouple is used<select name=mains_hz>"
-        "<option value=60%s>60 Hz</option><option value=50%s>50 Hz</option></select></label>"
-        "<label>Motion profile<select name=motion>"
-        "<option value=surface%s>Surface: vehicles and vessels (12.5 Hz still, 50 Hz moving)</option>"
-        "<option value=aerial%s>Aerial: aircraft and drones (12.5 Hz still, 100 Hz moving)</option>"
-        "</select></label>",
-        s.mains_hz == 60 ? on : "", s.mains_hz == 50 ? on : "",
-        s.motion == SENSOR_MOTION_SURFACE ? on : "", s.motion == SENSOR_MOTION_AERIAL ? on : "");
-}
 
 // The setup form's sensor settings; an absent field keeps the stored setting. Sends the
 // error response itself on a refusal.
@@ -163,68 +70,107 @@ static void restart_task(void *arg)
     esp_restart();
 }
 
-static esp_err_t portal_sharing(httpd_req_t *req)
+// The setup server only accepts sockets on the provisioning AP. Check the
+// interface again per request, even for the two local, credential-free assets.
+extern const char portal_html[] asm("_binary_portal_html_start");
+extern const char setup_css[] asm("_binary_setup_css_start");
+extern const char setup_js[] asm("_binary_setup_js_start");
+static char portal_name[NETCFG_PROVISIONING_NAME_CAP];
+
+static bool portal_request(httpd_req_t *req)
 {
-    static const char *const labels[] = {
-        "Receiver position and height", "Satellite azimuth and elevation",
-        "Pseudorange residuals", "Raw pseudoranges", "Carrier phase",
-        "Signal strength (C/N0)", "Environmental sensors, including pressure",
-    };
-    uint8_t mask = netcfg_setup_withhold();
-    char line[256];
-    snprintf(line, sizeof line,
-        "<fieldset id=uploads><legend>Share with the collector</legend>"
-        "<input type=hidden name=sharing value=1>"
-        "<button type=button onclick='preset(0)'>Full</button> "
-        "<button type=button onclick='preset(%u)'>Limited</button>", SHARING_LIMITED);
-    esp_err_t err = httpd_resp_send_chunk(req, line, HTTPD_RESP_USE_STRLEN);
-    for (unsigned i = 0; err == ESP_OK && i < sizeof labels / sizeof labels[0]; i++) {
-        snprintf(line, sizeof line, "<label><input type=checkbox name=share%u value=1%s> %s</label>",
-                 i, mask & (1u << i) ? "" : " checked", labels[i]);
-        err = httpd_resp_send_chunk(req, line, HTTPD_RESP_USE_STRLEN);
+    if (!nvf_socket_on_setup_ap(httpd_req_to_sockfd(req))) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "setup requires the provisioning AP");
+        return false;
     }
-    if (err != ESP_OK) return err;
-    return httpd_resp_send_chunk(req,
-        "<p>Limited keeps receiver coordinates, raw ranges and phase off the collector. "
-        "Angles and residuals can still reveal location. Adjust individual checks as needed.</p>"
-        "<p>Broadcast navigation and station health stay on. P3 raw measurements require pseudoranges, phase and signal strength together. "
-        "The optional local recorder mirror is separate and unfiltered.</p></fieldset>"
-        "<script>function preset(m){document.querySelectorAll('#uploads input[type=checkbox]')"
-        ".forEach((box,i)=>box.checked=!(m&(1<<i)))}</script>", HTTPD_RESP_USE_STRLEN);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (req->method == HTTP_GET) httpd_resp_set_hdr(req, "Content-Security-Policy",
+        "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    return true;
+}
+
+static esp_err_t asset_get(httpd_req_t *req)
+{
+    if (!portal_request(req)) return ESP_FAIL;
+    bool css = req->user_ctx == (void *)setup_css;
+    httpd_resp_set_type(req, css ? "text/css" : "text/javascript; charset=utf-8");
+    return httpd_resp_sendstr(req, (const char *)req->user_ctx);
+}
+
+static esp_err_t send_page(void *ctx, const char *data, size_t size)
+{
+    return httpd_resp_send_chunk(ctx, data, size);
 }
 
 static esp_err_t root_get(httpd_req_t *req)
 {
-    if (!nvf_socket_on_setup_ap(httpd_req_to_sockfd(req))) {
-        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
-                            "setup requires the provisioning AP");
-        return ESP_FAIL;
-    }
-    httpd_resp_set_type(req, "text/html");
-    const netcfg_board_t board = netcfg_board();
-    esp_err_t err = httpd_resp_send_chunk(req, PORTAL_HTML_OPEN, HTTPD_RESP_USE_STRLEN);
-    if (err == ESP_OK)
-        err = httpd_resp_send_chunk(req, board.wired_uplink ? PORTAL_SSID_WIRED : PORTAL_SSID_REQUIRED,
-                                    HTTPD_RESP_USE_STRLEN);
-    if (err == ESP_OK) err = httpd_resp_send_chunk(req, PORTAL_HTML_COLLECTOR, HTTPD_RESP_USE_STRLEN);
-    if (err == ESP_OK && board.observer[0]) {
-        char station[sizeof board.observer + 128];
-        portal_station_name(station, sizeof station, board.observer);
-        err = httpd_resp_send_chunk(req, station, HTTPD_RESP_USE_STRLEN);
-    } else if (err == ESP_OK) {
-        err = httpd_resp_send_chunk(req, PORTAL_STATION_FIELD, HTTPD_RESP_USE_STRLEN);
-    }
-    if (err == ESP_OK) err = httpd_resp_send_chunk(req, PORTAL_HTML_CREDENTIAL, HTTPD_RESP_USE_STRLEN);
-    if (err == ESP_OK) err = portal_sharing(req);
-    if (err == ESP_OK && board.sensor_settings) {
-        char sensors[640];
-        portal_sensor_fields(sensors, sizeof sensors);
-        err = httpd_resp_send_chunk(req, sensors, HTTPD_RESP_USE_STRLEN);
-    }
-    if (err == ESP_OK) err = httpd_resp_send_chunk(req, PORTAL_HTML_TAIL, HTTPD_RESP_USE_STRLEN);
+    if (!portal_request(req)) return ESP_FAIL;
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    sensor_settings_t sensors = SENSOR_SETTINGS_DEFAULT;
+    if (netcfg_board().sensor_settings) (void)sensor_settings_load(&sensors);
+    netcfg_t saved;
+    bool enrolled = netcfg_setup_enrollment(&saved) != 0;
+    netcfg_page_t page = {
+        .name = portal_name, .enrolled = enrolled,
+        .host = enrolled ? saved.host : NETCFG_COLLECTOR_HOST,
+        .port = enrolled ? saved.port : NETCFG_COLLECTOR_PORT,
+        .station = saved.station, .tunnel = saved.tunnel.enabled,
+        .withhold = enrolled ? saved.withhold : netcfg_setup_withhold(),
+        .hz50 = sensors.mains_hz == 50, .aerial = sensors.motion == SENSOR_MOTION_AERIAL,
+    };
+    netcfg_setup_clear(saved.token, sizeof saved.token);
+    netcfg_setup_clear(&saved.tunnel, sizeof saved.tunnel);
+    esp_err_t err = netcfg_page_render(&page, portal_html, send_page, req);
     if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
     return err;
 }
+
+// The browser and the SoftAP provisioning endpoints share a single HTTP
+// task. Test the submitted station in RAM only. Do not feed a browser join
+// into the Station app's independent provisioning transaction.
+static atomic_bool got_address;
+static void station_address(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg; (void)base; (void)id; (void)data;
+    atomic_store(&got_address, true);
+}
+
+static bool verify_network(const netcfg_t *cfg)
+{
+    if (!netcfg_has_wifi(cfg)) return true; // validated wired-only configuration
+    wifi_config_t station = {0};
+    memcpy(station.sta.ssid, cfg->wifi_ssid, sizeof station.sta.ssid);
+    memcpy(station.sta.password, cfg->wifi_pass, sizeof station.sta.password);
+    station.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    station.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    station.sta.failure_retry_cnt = 1;
+    atomic_store(&got_address, false);
+    bool started = esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
+                   esp_wifi_set_config(WIFI_IF_STA, &station) == ESP_OK &&
+                   esp_wifi_connect() == ESP_OK;
+    netcfg_setup_clear(&station, sizeof station);
+    if (started) {
+        for (int i = 0; i < 150; i++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            if (!atomic_load(&got_address)) continue;
+            wifi_ap_record_t ap;
+            if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+                !strncmp((const char *)ap.ssid, cfg->wifi_ssid, sizeof station.sta.ssid) &&
+                esp_wifi_get_config(WIFI_IF_STA, &station) == ESP_OK) {
+                bool match = !strncmp((const char *)station.sta.password, cfg->wifi_pass,
+                                      sizeof station.sta.password);
+                netcfg_setup_clear(&station, sizeof station);
+                if (match) return true;
+            }
+        }
+    }
+    (void)esp_wifi_disconnect();
+    netcfg_setup_clear(&station, sizeof station);
+    (void)esp_wifi_set_config(WIFI_IF_STA, &station);
+    return false;
+}
+
 
 // body_cap must exceed the worst-case URL-encoded form: token[129] + wifi_pass[65] +
 // host[64] + wifi_ssid[33] + station[33] fields, each up to 3x under %XX-encoding, plus
@@ -255,13 +201,58 @@ static bool origin_ok(httpd_req_t *req)
     return false; // neither header present: fail closed
 }
 
-static esp_err_t save_post(httpd_req_t *req)
+static esp_err_t save_record(httpd_req_t *req, const char *body, netcfg_t *cfg)
 {
-    if (!nvf_socket_on_setup_ap(httpd_req_to_sockfd(req))) {
-        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
-                            "setup requires the provisioning AP");
+    netcfg_t stored;
+    uint64_t generation = netcfg_setup_enrollment(&stored);
+    char reason[NETCFG_PORTAL_ERR_CAP];
+    bool decoded = netcfg_portal_decode(body, generation ? &stored : NULL, cfg, reason, sizeof reason);
+    netcfg_setup_clear(&stored, sizeof stored);
+    if (!decoded) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, reason);
         return ESP_FAIL;
     }
+#if CONFIG_NVF_BOARD_GNSS_COLOR
+    if (!netcfg_prov_browser_ready()) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Station app setup is in progress. Finish there or restart the station.");
+        return ESP_FAIL;
+    }
+#endif
+    if (!verify_network(cfg)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Could not join Wi-Fi. Check the network name and password, then try again.");
+        return ESP_FAIL;
+    }
+    if (netcfg_board().sensor_settings && save_sensor_settings(req, body) != ESP_OK) {
+        (void)esp_wifi_disconnect();
+        return ESP_FAIL;
+    }
+    esp_err_t err = netcfg_save_portal(cfg, generation);
+    if (err != ESP_OK) {
+        (void)esp_wifi_disconnect();
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not confirm the save. Reload setup and try again.");
+        return err;
+    }
+    BaseType_t started = xTaskCreate(restart_task, "restart", 2048, NULL, 5, NULL);
+    const char *message = started == pdPASS
+        ? "<h1>Restarting your station</h1><p>The setup network will close. Check the station for its collector connection.</p>"
+        : "<h1>Settings saved</h1><p>Power-cycle the station to apply the new settings.</p>";
+    ESP_LOGI(TAG, "provisioned, tunnel=%s, restart=%s", cfg->tunnel.enabled ? "on" : "off",
+             started == pdPASS ? "scheduled" : "manual");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    // Inline a minimal result style since the AP may close before another request.
+    httpd_resp_set_hdr(req, "Content-Security-Policy",
+                       "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+    char page[560];
+    snprintf(page, sizeof page, "<!doctype html><html lang=en><meta name=viewport content='width=device-width,initial-scale=1'>"
+             "<title>NavListen</title><style>body{background:#0a0a1a;color:#e6edf3;font:17px/1.5 system-ui;"
+             "margin:3em auto;padding:0 1.5em;max-width:26em}h1{font-size:1.5em;color:#bba6ff}</style>%s</html>", message);
+    return httpd_resp_sendstr(req, page);
+}
+
+
+static esp_err_t save_post(httpd_req_t *req)
+{
+    if (!portal_request(req)) return ESP_FAIL;
     if (!origin_ok(req)) {
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "cross-origin request rejected");
         return ESP_FAIL;
@@ -273,72 +264,25 @@ static esp_err_t save_post(httpd_req_t *req)
 
     char body[SAVE_POST_BODY_CAP];
     int total = 0;
-    while (total < (int)sizeof(body) - 1) {
-        int r = httpd_req_recv(req, body + total, sizeof(body) - 1 - total);
+    while (total < (int)req->content_len) {
+        int r = httpd_req_recv(req, body + total, req->content_len - total);
         if (r <= 0) break;
         total += r;
     }
     body[total > 0 ? total : 0] = '\0';
 
-    // the read loop breaks on r<=0, which includes httpd's recv timeout and peer
-    // disconnect — a lost TCP segment yields a body cut mid-value. Reject a short read before
-    // parsing, or a truncated ssid+host could persist a provisioned-but-unconnectable config
-    // that never re-raises the portal (recoverable only by an NVS erase).
-    if (total != (int)req->content_len) {
+    // Reject timeouts, disconnects and embedded NULs before parsing any fields.
+    esp_err_t err;
+    if (total != (int)req->content_len || memchr(body, 0, total)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "incomplete form body");
-        return ESP_FAIL;
+        err = ESP_FAIL;
+    } else {
+        netcfg_t cfg;
+        err = save_record(req, body, &cfg);
+        netcfg_setup_clear(&cfg, sizeof cfg);
     }
-
-    // Every field of the record starts empty (netcfg_portal_decode): a POST that omits one
-    // — a crafted request, or a stale page — must not commit whatever the development
-    // Kconfig holds, which is what seeding the record from netcfg_load() did, and the
-    // compiled NVF_INSECURE default must not reach NVS. Older forms retain
-    // the stored tunnel and sharing settings when those sections are absent.
-    // The decoder refuses the whole POST before anything reaches
-    // NVS, with the field named and no submitted bytes echoed, under the same rule
-    // netcfg_load applies at boot — saving a config the boot path would reject is how a
-    // unit ends up unprovisionable without a serial cable.
-    netcfg_t stored, cfg;
-    (void)netcfg_load(&stored, NULL, 0); // an INVALID stored config is the normal case here
-    char reason[NETCFG_PORTAL_ERR_CAP];
-    bool decoded = netcfg_portal_decode(body, &stored.tunnel, &cfg, reason, sizeof reason);
-    memset(&stored, 0, sizeof stored);
-    if (!decoded) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, reason);
-        return ESP_FAIL;
-    }
-    // A board that lists no sensors with settings keeps its stored ones whatever the form
-    // carries. They are saved before the network record, so a refused sensor setting leaves
-    // the whole form to be submitted again.
-    if (netcfg_board().sensor_settings && save_sensor_settings(req, body) != ESP_OK) return ESP_FAIL;
-
-    esp_err_t err = netcfg_save(&cfg);
-    if (err != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "save failed");
-        return err;
-    }
-    // schedule the reboot BEFORE promising it. The return value used
-    // to be discarded, so under heap/task exhaustion the config was committed and
-    // the operator was told the unit was rebooting while it sat in provisioning
-    // mode indefinitely, waiting for a power cycle nobody knew to perform. The
-    // save is atomic and already succeeded, so it is never rolled back; only the
-    // message changes. restart_task's own delay is what lets the response flush.
-    BaseType_t started = xTaskCreate(restart_task, "restart", 2048, NULL, 5, NULL);
-    httpd_resp_set_type(req, "text/html");
-    if (started != pdPASS) {
-        ESP_LOGE(TAG, "configuration saved but the restart task could not be created; "
-                      "power-cycle the device to apply it");
-        httpd_resp_sendstr(req, "<meta name=viewport content='width=device-width'>"
-                                "<h3>Saved, but the reboot could not be scheduled.</h3>"
-                                "<p>Power-cycle the device to apply the new configuration.</p>");
-        return ESP_OK;
-    }
-    httpd_resp_sendstr(req, "<meta name=viewport content='width=device-width'>"
-                            "<h3>Saved. Rebooting into station mode...</h3>");
-    ESP_LOGI(TAG, "provisioned: ssid='%s' host='%s:%d' station='%s'%s — rebooting",
-             cfg.wifi_ssid, cfg.host, cfg.port, netcfg_station(&cfg),
-             cfg.tunnel.enabled ? " tunnel=on" : "");
-    return ESP_OK;
+    netcfg_setup_clear(body, sizeof body);
+    return err;
 }
 
 // The setup web server. Over the SoftAP, app provisioning registers its endpoints here and
@@ -368,10 +312,10 @@ static esp_err_t portal_start(void)
     // calls underneath the handler are added. Size it generously rather than heap-allocating
     // the body (the portal runs pre-provisioning, when RAM is otherwise idle). App
     // provisioning's Security 2 handshake runs on this task too.
-    hcfg.stack_size = 12288;
-    // Two form routes, three OTA routes, five standard provisioning endpoints
+    hcfg.stack_size = 14336;
+    // Two form routes, CSS, JS, three OTA routes, five standard provisioning endpoints
     // and up to three station endpoints share the SoftAP HTTP server.
-    hcfg.max_uri_handlers = 13;
+    hcfg.max_uri_handlers = 15;
     // A phone that leaves while the AP follows the station to another channel can strand
     // its sockets; reuse the oldest rather than refuse the next connection.
     hcfg.lru_purge_enable = true;
@@ -380,6 +324,10 @@ static esp_err_t portal_start(void)
     httpd_uri_t save = { .uri = "/save", .method = HTTP_POST, .handler = save_post };
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_portal, &root), TAG, "register setup root");
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_portal, &save), TAG, "register setup save");
+    httpd_uri_t css = { .uri = "/setup.css", .method = HTTP_GET, .handler = asset_get, .user_ctx = (void *)setup_css };
+    httpd_uri_t js = { .uri = "/setup.js", .method = HTTP_GET, .handler = asset_get, .user_ctx = (void *)setup_js };
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_portal, &css), TAG, "register setup style");
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_portal, &js), TAG, "register setup script");
     return nvf_ota_register_pairing(s_portal);
 }
 
@@ -431,12 +379,13 @@ esp_err_t netcfg_start_provisioning(netcfg_provisioning_info_t *info)
 
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "initialize network stack");
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "create event loop");
-#if CONFIG_NVF_BOARD_GNSS_COLOR
-    // App provisioning verifies the submitted network by joining it as a station.
+    memcpy(portal_name, info->name, sizeof portal_name);
+    // Both setup paths verify the submitted network before saving.
     esp_netif_t *sta = esp_netif_create_default_wifi_sta();
     if (!sta) return ESP_ERR_NO_MEM;
     ESP_ERROR_CHECK_WITHOUT_ABORT(netcfg_apply_dhcp_hostname(sta));
-#endif
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                        station_address, NULL), TAG, "register setup address event");
     if (!esp_netif_create_default_wifi_ap()) return ESP_ERR_NO_MEM;
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&ic), TAG, "initialize Wi-Fi");
@@ -448,18 +397,19 @@ esp_err_t netcfg_start_provisioning(netcfg_provisioning_info_t *info)
     // applied to stopped Wi-Fi raises nothing, so the order is mode, configuration, start.
     // App provisioning starts Wi-Fi station-only and clears only the station credentials;
     // the AP configuration stays in the driver until APSTA raises it.
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_APSTA), TAG, "select setup AP");
+    // App provisioning can leave a second copy of the previous station
+    // credentials in driver NVS. An observer in setup no longer uses them.
     wifi_config_t ap = {0};
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &ap), TAG, "forget previous Wi-Fi");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "keep setup AP in RAM");
+    memset(&ap, 0, sizeof ap);
     snprintf((char *)ap.ap.ssid, sizeof ap.ap.ssid, "%s", setup.name);
     ap.ap.ssid_len = strlen(setup.name);
     snprintf((char *)ap.ap.password, sizeof ap.ap.password, "%s", setup.password);
     ap.ap.max_connection = 2;
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
     ap.ap.channel = 1;
-#if CONFIG_NVF_BOARD_GNSS_COLOR
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_APSTA), TAG, "select setup AP");
-#else
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "select setup AP");
-#endif
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap), TAG, "configure setup AP");
 
     // The portal starts first: over the SoftAP, app provisioning adds its endpoints to it.
@@ -482,10 +432,10 @@ esp_err_t netcfg_start_provisioning(netcfg_provisioning_info_t *info)
 #endif
 
     // With app provisioning active Wi-Fi is already running: over the SoftAP its scheme has
-    // raised the AP, over BLE this raises it beside the station. Otherwise the AP-only mode is
+    // raised the AP, over BLE this raises it beside the station. Otherwise APSTA mode is
     // applied to stopped Wi-Fi and started. The SoftAP scheme configures its AP as WPA/WPA2
     // for five clients, so this AP's own configuration is applied again either way.
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(info->app_setup_active ? WIFI_MODE_APSTA : WIFI_MODE_AP),
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_APSTA),
                         TAG, "enable setup AP");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap), TAG, "configure setup AP");
     if (!info->app_setup_active)

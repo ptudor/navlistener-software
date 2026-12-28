@@ -660,8 +660,8 @@ board marker (0 for the universal image, otherwise the `CAT_INTSAT` ID: 1 NEO, 2
 test image to its own board, while the universal image installs on any. None of the ZED/X20,
 MAX or P3 paths has yet run on assembled hardware.
 
-The ordinary eight-second configuration-reset gesture erases only `navfeeder`; it does not
-erase `hwmanifest`. The custom-board build also refuses the generic fallback that automatically
+Wi-Fi recovery preserves collector enrollment and `hwmanifest`.
+The custom-board build also refuses the generic fallback that automatically
 erases the complete default NVS partition when its format is incompatible or full, because that
 would discard the locally known identity and weaken the replacement check. A deliberate
 whole-flash erase can still remove local history; once control-plane reporting lands, the
@@ -1402,17 +1402,14 @@ internally common pad pairs; connect one contact pair to the signal and the oppo
 pair to GND.
 
 Do not add a third Wi-Fi-reset switch or jumper. While the application is running,
-holding **BOOT/DOWNLOAD** for eight seconds is the physical configuration-recovery
-gesture. The TLC status panel must show an unmistakable confirmation pattern before
-the action is armed; erase the `navfeeder` configuration namespace only after the
-button is released, then reboot into the password-protected SoftAP provisioning
-portal. This clears Wi-Fi, collector, station and bearer-token settings, but must not
-erase the ATECC key, RTC or manifest identities, or enrollment material stored outside
-that namespace. Do not define the gesture as “hold BOOT during reset”: GPIO0 low at
-reset intentionally enters the ESP ROM downloader instead of the application. If the
-application is too damaged to recognize the long press, use BOOT plus RESET to enter
-the ROM downloader over native USB and erase only the configuration NVS; a complete
-firmware reflash is not required for credential recovery.
+hold **BOOT/DOWNLOAD** until the TLC panel's green row flashes, about eight
+seconds. Release to clear site Wi-Fi, retire local recorder access and restart
+the password-protected setup portal. On firmware 36 and later no hold length
+erases enrollment. The collector, station, token, tunnel, sharing choice,
+setup label and hardware identities survive. Enrollment erasure requires
+[explicit USB service](../esp32/docs/COMMISSIONING.md#collector-enrollment).
+GPIO0 low during reset selects the ROM downloader on Open units. For locked
+devices follow [locked service](../esp32/docs/LOCKED-OBSERVERS.md).
 
 Native USB is the primary downloader/debug interface, so this board does not need
 a USB-to-UART bridge or its DTR/RTS transistor auto-reset circuit. Preserve UART0

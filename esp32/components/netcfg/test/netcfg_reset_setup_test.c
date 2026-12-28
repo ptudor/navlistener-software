@@ -183,7 +183,7 @@ int main(void)
         .insecure = false,
     };
     assert(netcfg_save(&config) == ESP_OK);
-    assert(netcfg_reset_provisioning() == ESP_OK);
+    assert(netcfg_erase_enrollment(mac, "020000a1b2c3 CONFIRM") == ESP_OK);
 
     char serial[NETCFG_SERIAL_CAP];
     esp_netif_t netif = {0};

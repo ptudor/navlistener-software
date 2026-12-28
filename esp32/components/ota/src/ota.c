@@ -130,15 +130,17 @@ static esp_err_t setup_updates(httpd_req_t *req)
     const char *mode=s.mode==UP_INSTALL?"Install automatically":s.mode==UP_DOWNLOAD?"Download only":"Manual";
     char page[1152];
     snprintf(page,sizeof page,"<!doctype html><html lang=en><meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<title>Firmware updates</title><h1>Firmware updates</h1>%s<p>Current setting: %s.</p>%s"
-        "<form method=post><p><button name=action value=install>Enable automatic installation</button></p>"
-        "<p><button name=action value=manual>Turn off automatic updates</button></p>"
-        "<p><button name=action value=postpone>Postpone automatic installation for 24 hours</button></p></form>"
-        "<a href='/'>Network setup</a></html>",message,mode,
+        "<title>Firmware updates</title><link rel=stylesheet href='/setup.css'>"
+        "<main class='stack output'><a href='/'>&larr; Network setup</a><h2>Firmware updates</h2>"
+        "%s<p>Current setting: %s.</p>%s<form class=stack method=post>"
+        "<button class=secondary name=action value=install>Install automatically</button>"
+        "<button class=secondary name=action value=manual>Turn off automatic updates</button>"
+        "<button class=secondary name=action value=postpone>Postpone installation for 24 hours</button>"
+        "</form></main></html>",message,mode,
         s.available.sequence>s.running && s.error/1000!=3?"<p>A signed firmware update is available.</p>":"");
     httpd_resp_set_type(req,"text/html; charset=utf-8");
     httpd_resp_set_hdr(req,"Cache-Control","no-store");
-    httpd_resp_set_hdr(req,"Content-Security-Policy","default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+    httpd_resp_set_hdr(req,"Content-Security-Policy","default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'");
     return httpd_resp_sendstr(req,page);
 }
 esp_err_t nvf_ota_register_pairing(httpd_handle_t server)

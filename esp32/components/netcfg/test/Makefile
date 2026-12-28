@@ -18,6 +18,7 @@ CHECK   := ../src/netcfg_check.c ../src/netcfg_tunnel.c
 CHECK_H := ../include/netcfg_check.h ../include/netcfg_tunnel.h
 
 TESTS   := netcfg_validate_test netcfg_storage_test netcfg_setup_test \
+	netcfg_page_bench_test netcfg_page_test \
 	netcfg_reset_setup_test netcfg_form_test netcfg_prov_payload_test \
 	netcfg_tunnel_test netcfg_portal_test netcfg_portal_insecure_test netcfg_ap_address_test
 
@@ -35,6 +36,12 @@ run: $(addprefix $(BUILD)/,$(TESTS))
 	@set -e; for t in $(addprefix $(BUILD)/,$(TESTS)); do echo "==> $$t"; ./$$t; done
 	python3 ../../../tools/test_provisioning_label.py
 	python3 ../../../tools/test_locked_label.py
+
+$(BUILD)/netcfg_page_bench_test: PAGE_FLAGS := -DCONFIG_NVF_ALLOW_INSECURE_PORTAL=1
+$(BUILD)/netcfg_page_test: PAGE_FLAGS := -DCONFIG_NVF_WIREGUARD=1 -DCONFIG_NVF_OTA=1
+$(BUILD)/netcfg_page_bench_test $(BUILD)/netcfg_page_test: netcfg_page_test.c ../src/netcfg_page.c ../src/netcfg_page.h ../portal.html $(CHECK) $(CHECK_H)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(PAGE_FLAGS) -Imocks -I../include -I../src -o $@ $< ../src/netcfg_page.c $(CHECK)
 
 $(BUILD)/netcfg_portal_test: netcfg_portal_test.c $(PORTAL) $(PORTAL_H) $(wildcard mocks/*.h mocks/sys/*.h)
 	@mkdir -p $(BUILD)

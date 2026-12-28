@@ -86,7 +86,7 @@ static uint64_t update_synced_time(void) {
 }
 static bool uplink_online(void) { return atomic_load_explicit(&s_uplinks, memory_order_relaxed) != 0; }
 static atomic_bool s_config_reset_armed;
-static bool config_reset_armed(void) { return atomic_load_explicit(&s_config_reset_armed, memory_order_relaxed); }
+bool observer_wifi_reset_armed(void) { return atomic_load_explicit(&s_config_reset_armed, memory_order_relaxed); }
 static char s_collector[80];      // "host:port" once provisioned, else empty
 static netcfg_t g_cfg;            // live config (NVS over Kconfig defaults)
 static ubx_parser_t s_parser;     // static: its buffers are too large for a task stack
@@ -127,7 +127,7 @@ static size_t session_evidence(const uint8_t *exported, uint8_t *out, size_t cap
 #if CONFIG_NVF_CONFIG_RESET_GPIO >= 0
 #define CONFIG_RESET_POLL_MS 20u
 
-// config_reset_task recognizes the destructive gesture independently of Wi-Fi/link state,
+// config_reset_task recognizes the Wi-Fi recovery gesture independently of Wi-Fi/link state,
 // so a complete-but-wrong configuration remains recoverable. GPIO0 is sampled only after
 // ROM has already latched the S3 boot straps; holding it across reset still enters the ROM
 // downloader and never reaches this task, which is the intended emergency fallback.
@@ -174,16 +174,15 @@ static void config_reset_task(void *arg)
             config_recovery_update(&gesture, pressed, CONFIG_RESET_POLL_MS);
         if (event == CONFIG_RECOVERY_EVENT_ARMED) {
             atomic_store_explicit(&s_config_reset_armed, true, memory_order_relaxed);
-            ESP_LOGW(TAG, "configuration reset armed; release BOOT to erase settings");
+            ESP_LOGW(TAG, "release BOOT for Wi-Fi setup, enrollment retained");
         } else if (event == CONFIG_RECOVERY_EVENT_CONFIRMED) {
-            ESP_LOGW(TAG, "physical configuration reset confirmed; erasing navfeeder settings");
-            err = netcfg_reset_provisioning();
+            ESP_LOGW(TAG, "Wi-Fi reset confirmed, retaining enrollment");
+            err = netcfg_reset_wifi();
             if (err != ESP_OK) {
                 atomic_store_explicit(&s_config_reset_armed, false, memory_order_relaxed);
                 ESP_LOGE(TAG, "configuration reset failed: %s", esp_err_to_name(err));
             } else {
-                // Give the display/RMT transfer and the final log line time to complete. The
-                // reset marker suppresses compiled defaults, so the next boot enters setup.
+                // The pending enrollment keeps the board in setup, even on Ethernet.
                 vTaskDelay(pdMS_TO_TICKS(250));
                 esp_restart();
             }
@@ -194,13 +193,9 @@ static void config_reset_task(void *arg)
 
 static void config_reset_start(void)
 {
-    // 4 KiB, not 3: since regression fix netcfg_reset_provisioning() encodes and
-    // CRCs the 348-byte record on the stack (replace + read_record frames
-    // ~1.4 KiB measured with -fstack-usage) on top of the ESP-IDF NVS write
-    // path — and this is the recovery gesture an operator reaches for when
-    // the unit is already misbehaving, so it must not be the task that
-    // overflows.
-    if (xTaskCreate(config_reset_task, "cfg_reset", 4096, NULL, 5, NULL) != pdPASS)
+    // Wi-Fi recovery holds both decoded records and the encoded enrollment
+    // across the NVS write. Leave room for the storage driver on this task.
+    if (xTaskCreate(config_reset_task, "cfg_reset", 6144, NULL, 5, NULL) != pdPASS)
         ESP_LOGE(TAG, "failed to create configuration-reset task");
 }
 #else
@@ -264,7 +259,7 @@ static void ui_task(void *arg)
     led_state_t last_led = LED_BOOT;
     for (;;) {
         if (atomic_load_explicit(&s_config_reset_armed, memory_order_relaxed)) {
-            // The erase happens only on release. Until then this persistent screen/color is
+            // Wi-Fi resets only on release. Until then this persistent screen/color is
             // the operator's chance to cancel by power-cycling without releasing into the app.
             display_show_config_reset_armed();
             status_led_set_rgb(255, 0, 255); // magenta: deliberately unlike every run state
@@ -539,7 +534,7 @@ void app_main(void)
     if (observer_board_start() != ESP_OK)
         ESP_LOGW(TAG, "observer panel/diagnostics task unavailable");
     // The status display, on a board with a display header: fitted or not, the board runs.
-    (void)observer_oled_start(config_reset_armed);
+    (void)observer_oled_start(observer_wifi_reset_armed);
 #if CONFIG_NVF_ETHERNET_W5500
     // Report the port identity at boot before starting its DHCP client.
     if (observer_board_wired_uplink()) (void)ethernet_identify(observer_board_current());

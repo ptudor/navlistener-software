@@ -6,6 +6,7 @@ set(netcfg_sources
     "src/netcfg_check.c"
     "src/netcfg_form.c"
     "src/netcfg_portal.c"
+    "src/netcfg_page.c"
     "src/netcfg_tunnel.c"
 )
 set(netcfg_private_requires
@@ -20,6 +21,7 @@ endif()
 idf_component_register(
     SRCS ${netcfg_sources}
     INCLUDE_DIRS "include"
+    EMBED_TXTFILES "portal.html" "setup.css" "setup.js"
     REQUIRES esp_netif
     PRIV_REQUIRES ${netcfg_private_requires}
 )

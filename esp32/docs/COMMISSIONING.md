@@ -25,9 +25,8 @@ Follow the
 | commissioning record | same namespace, 252 bytes | signed by the manufacturer; installed at the bench |
 
 `update_meta` is the updater's NVS partition. It is encrypted on a production
-build, and no configuration-reset or provisioning path erases it: the BOOT
-gesture removes individual provisioning keys from the default `nvs` partition
-only. Keep the copy of the ciphertext in `commission report` for same-chip
+build and remains intact during Wi-Fi recovery and enrollment changes.
+Keep the copy of the ciphertext in `commission report` for same-chip
 restore. Never erase a locked chip. Recovery needs a working signed app,
 the original eFuse key, and intact encrypted storage.
 
@@ -56,6 +55,8 @@ CSR reply also prints the PEM request on the following lines.
 | `commission report` | print `NVF-COMMISSION-REPORT {json}` |
 | `commission security` | read S3 protection flags, key purposes, and public boot digests |
 | `commission label` | query attended setup mode, MAC, and AP name. Use the [private label tool](LOCKED-OBSERVERS.md#4-recoverable-setup-and-the-device-key) for installation |
+| `commission enroll <observer-id> <token>` | [prepare an observer](#collector-enrollment) for Wi-Fi-only setup |
+| `commission erase-enrollment <mcu_mac> CONFIRM` | retire local enrollment and network credentials and restart setup |
 | `update status` | read the running slot, layout, updater protections, and update state |
 | `commission serial [FACTORY-SERIAL]` | read or set the printed unit serial used for DHCP |
 | `commission csr` | sign a CSR for the live observer ID with the existing ATECC slot-0 key |
@@ -103,7 +104,7 @@ satellite's elevation, as one `NVF-RF-SIGNALS` line
    line. Wait for `NVF-COMMISSION-OK credentials`. A single argument installs
    a single leaf. The install atomically replaces the previous set in
    `update_meta`. Slot 0 retains the private key. Install the enrollment token
-   with the regular provisioning form and reconnect.
+   over USB or with the provisioning form and reconnect.
 
    The collector and firmware HTTPS clients pass the selected leaf and an
    opaque PSA slot-0 key reference to ESP-TLS. Each connection records its
@@ -114,6 +115,40 @@ satellite's elevation, as one `NVF-RF-SIGNALS` line
    the same enrollment and the other issuer and leaf fingerprint. Repeat with
    the issuers reversed. With neither issuer accepted, the GPS must receive
    no positive WELCOME. Issuing units can stay powered off throughout the test.
+
+### Collector enrollment
+
+Hardware commissioning establishes the observer ID. Collector enrollment
+separately authorizes uploads. On firmware 36 and later, after installing
+the signed record and setup label, boot normally. To prepare an observer
+for Wi-Fi-only setup, send this line over the private USB console.
+
+```text
+commission enroll <observer-id> <token>
+```
+
+Use the exact commissioned ID and the unique token issued for it by
+`in.intsat.net` on port `5580`. Keep terminal logging off. The command
+accepts a single token of up to 128 printable ASCII characters without
+spaces. It refuses an existing enrollment. Wait for `NVF-COMMISSION-OK
+enroll`, then reload setup. The station stays in setup until the site
+network is saved. Confirm a collector session after installation. A token
+can be stored locally even if the collector would reject it.
+
+To retire or replace enrollment, first arrange any replacement token.
+Check `mcu_mac` in `commission report` on the attached device. Use its
+12 lowercase hex digits without separators and the literal uppercase
+confirmation on the same line.
+
+```text
+commission erase-enrollment <mcu_mac> CONFIRM
+```
+
+This removes the local collector, token, manual name, tunnel, Wi-Fi and
+recorder permission, then restarts setup. It preserves the hardware identity,
+certificates, signed commissioning record, label, sharing choice and updater.
+Revoke the old token separately at the collector. For a network change, use
+[BOOT recovery](PROVISIONING.md#wi-fi-recovery) instead.
 
 ### The report
 

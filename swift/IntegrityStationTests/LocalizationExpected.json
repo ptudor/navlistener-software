@@ -368,7 +368,7 @@
   "setup.open": "Set up an ESP32-S3 observer",
   "setup.provision": "Save collector and Wi-Fi settings",
   "setup.reconnect": "Reconnect to observer",
-  "setup.recovery.instructions": "If app setup is unavailable, join the observer’s navfeeder-XXYYZZ Wi-Fi network using the password on its label, then open the setup portal at http://192.168.4.1/. Holding BOOT for eight seconds clears operating settings and preserves the setup password.",
+  "setup.recovery.instructions": "If app setup is unavailable, join the observer’s navfeeder-XXYYZZ Wi-Fi network using the password on its label, then open the setup portal at http://192.168.4.1/. On firmware 36 or later, hold BOOT until the green row flashes, then release to change Wi-Fi. Enrollment and the setup password are kept. Earlier firmware can erase enrollment.",
   "setup.recovery.portal": "Open setup portal",
   "setup.recovery.title": "Browser recovery",
   "setup.scan": "Scan setup label",

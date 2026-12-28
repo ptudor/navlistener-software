@@ -20,8 +20,8 @@ to the public collector endpoint otherwise
 
 ## Collector sharing
 
-In the setup page or the Station app, open **Share with the collector**.
-Pick a preset, then adjust individual switches before saving. A checked
+Open **Sharing** in the browser or **Share with the collector** in the
+Station app. Pick a preset or use **Custom** to adjust individual switches. A checked
 switch allows that field when available. The selection applies after reboot.
 
 | Choice | What the observer sends |
@@ -63,9 +63,9 @@ and local diagnostics continue to work.
 ### Changing or verifying the selection
 
 Firmware upgrades preserve the selection. Earlier configurations retain
-Full. To change it, have the network and enrollment credentials ready, use
-the ordinary eight-second BOOT setup reset and provision again. The reset
-clears those credentials and the recorder permission but keeps the upload
+Full. To change it, have the site Wi-Fi credentials ready, use
+[Wi-Fi recovery](#wi-fi-recovery) and open **Sharing** before saving.
+Recovery retires the local recorder permission and keeps the upload
 selection. An older setup client leaves that selection in place. Erasing
 the entire configuration store loses it.
 
@@ -101,8 +101,7 @@ all of the following:
 - the Security 2 password (`pop`) used by the app; and
 - the device's physical setup recovery secret.
 
-The ordinary eight-second BOOT configuration reset clears the operating
-configuration but preserves `nvf_setup`, so the label and any stored app credential
+Wi-Fi recovery preserves `nvf_setup`, so the label and any stored app credential
 continue to work. Never erase the complete NVS partition on locked hardware.
 
 Development builds print the persistent setup credential on every setup boot,
@@ -172,11 +171,35 @@ may already exist. Development builds with password logging enabled can
 reprint it on return to setup. A whole-NVS erase on Open hardware destroys
 identity history and the setup secret and requires a new label.
 
+## Wi-Fi recovery
+
+On firmware 36 and later, let the S3 start normally. Hold **BOOT** until
+the green row flashes or the display prompts you to release, about eight
+seconds. Release to forget the site Wi-Fi and restart setup. A longer hold
+has the same effect. The observer keeps its collector address, station ID,
+enrollment token, WireGuard profile, sharing selection and setup password.
+Authorize the LAN recorder again only if the new network is trusted.
+
+**Check the installed firmware before using BOOT.** Earlier versions can
+erase the token. On those versions, update first or have a replacement
+token available. On current firmware only the
+[USB service command](COMMISSIONING.md#collector-enrollment) removes
+saved enrollment during ordinary operation.
+
 ## Browser setup
 
 Join `navfeeder-XXYYZZ` with the password printed on the label (or scan its QR),
-then open `http://192.168.4.1/`. Submit Wi-Fi, collector host/port, station ID,
-and enrollment token. The station ID depends on the observer:
+then open `http://192.168.4.1/`. On an enrolled observer enter the local
+2.4 GHz network name and password. Review **Sharing** and choose
+**Save & restart**. Stay on the setup network while the observer joins
+Wi-Fi and obtains an address. This can take 15 seconds. If it fails, check
+the credentials and retry. The phone may briefly disconnect when the
+observer changes channels. This check does not verify collector access.
+
+For a new enrollment the form also asks for the token. **Collector** defaults
+to `in.intsat.net` on port `5580`. Change it before entering a token if using
+another collector. For a saved enrollment the destination is read-only and
+the browser never receives the saved token or private tunnel keys.
 
 - An observer **without** a commissioning record needs one: the name its
   enrollment token was issued for.
@@ -189,14 +212,13 @@ and enrollment token. The station ID depends on the observer:
   commissioned.
 
 A commissioned observer that still holds a station provisioned before it was
-commissioned ignores it and logs a warning at boot. That name's enrollment token
-is for a different observer, so provision the unit again with the token enrolled
-for its own name.
+commissioned ignores it and logs a warning at boot. If the token was issued
+for the old name, use USB service to replace the enrollment.
 
-On an `NVF_WIREGUARD` build the form also has an optional **WireGuard profile**
-box: paste the wg-quick `.conf` described under [WireGuard profile](#wireguard-profile)
-to enable the tunnel, leave it empty to connect over the public endpoint, or
-clear a stored profile by submitting the box empty. The portal validates the
+On an `NVF_WIREGUARD` build open **Collector → WireGuard** to paste the
+per-device [WireGuard profile](#wireguard-profile). A new enrollment defaults
+to direct TLS. A saved profile stays in place unless you replace it or uncheck
+**Keep saved WireGuard profile** and leave the box empty. The portal validates the
 complete record, saves it atomically, then reboots. Update-key pairing remains
 available only through this protected setup AP.
 
@@ -259,6 +281,11 @@ accepted and ignored; any other key, a second section, or an IPv6 literal is
 refused. Treat the profile as a secret: it contains the observer's private key.
 
 ## Station app setup
+
+The current app protocol requires the token even for Wi-Fi recovery. Supply
+the same collector, station and token. A saved tunnel stays in place unless
+the app supplies a replacement. Use the browser for Wi-Fi-only changes
+without the token.
 
 The app uses Espressif's [`ESPProvision` Swift package][ios] with its SoftAP
 transport and Security 2. The observer serves Unified Provisioning's endpoints

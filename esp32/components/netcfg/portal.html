@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NavListen station setup</title>
+<link rel="stylesheet" href="/setup.css">
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
+  <symbol id="wifi" viewBox="0 0 24 24"><path d="M2 8a16 16 0 0 1 20 0M5.5 12a10.5 10.5 0 0 1 13 0M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.5" r=".65" fill="currentColor"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2.6"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 14.5v2"/></symbol>
+  <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.4"/></symbol>
+  <symbol id="hide" viewBox="0 0 24 24"><path d="M3 3l18 18M9 5q7-2 13 7l-3 4M5.4 7.3 2 12q5 9 13 7M10 10a3 3 0 0 0 4 4"/></symbol>
+  <symbol id="cloud" viewBox="0 0 24 24"><path d="M5.7 19a4.7 4.7 0 1 1 .6-9.36A7 7 0 0 1 20 11a4.2 4.2 0 0 1-2 8Z"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 20 5v6q-.1 7-8 11-7.9-4-8-11V5Z"/><path d="m9 11.8 2 2 4-4.5"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="update" viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 15.5-5.2l2 2M21 13a9 9 0 0 1-15.5 5.2l-2-2M21 3v5h-5M3 21v-5h5"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h9m6 0h3M3 17h3m6 0h9"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></symbol>
+</svg>
+  <main class="screen">
+    <header class="hstack">
+      <div class="hstack brand"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><circle cx="256" cy="256" r="256" fill="#0d1117"/><g transform="rotate(-90 256 256)"><circle cx="256" cy="256" r="165" fill="none" stroke="#2dd4bf" stroke-width="75"stroke-dasharray="247.66 789.06" stroke-dashoffset="-5.76"/><circle cx="256" cy="256" r="165" fill="none" stroke="#f0883e" stroke-width="75"stroke-dasharray="247.66 789.06" stroke-dashoffset="-264.94"/><circle cx="256" cy="256" r="165" fill="none" stroke="#58a6ff" stroke-width="75"stroke-dasharray="247.66 789.06" stroke-dashoffset="-524.12"/><circle cx="256" cy="256" r="165" fill="none" stroke="#bc8cff" stroke-width="75"stroke-dasharray="247.66 789.06" stroke-dashoffset="-783.30"/></g><line x1="256" y1="22" x2="256" y2="50" stroke="rgba(230,237,243,0.7)" stroke-width="6" stroke-linecap="round"/><line x1="462" y1="256" x2="490" y2="256" stroke="rgba(230,237,243,0.7)" stroke-width="6" stroke-linecap="round"/><line x1="256" y1="462" x2="256" y2="490" stroke="rgba(230,237,243,0.7)" stroke-width="6" stroke-linecap="round"/><line x1="22" y1="256" x2="50" y2="256" stroke="rgba(230,237,243,0.7)" stroke-width="6" stroke-linecap="round"/><line x1="256" y1="131" x2="256" y2="220" stroke="rgba(230,237,243,0.4)" stroke-width="4" stroke-linecap="round"/><line x1="292" y1="256" x2="381" y2="256" stroke="rgba(230,237,243,0.4)" stroke-width="4" stroke-linecap="round"/><line x1="256" y1="292" x2="256" y2="381" stroke="rgba(230,237,243,0.4)" stroke-width="4" stroke-linecap="round"/><line x1="131" y1="256" x2="220" y2="256" stroke="rgba(230,237,243,0.4)" stroke-width="4" stroke-linecap="round"/><circle cx="256" cy="256" r="26" fill="#e6edf3"/></svg>NavListen</div>
+      <span class="mono muted trailing">{{name}}</span>
+      <button type="button" id="theme" class="hstack muted" hidden aria-label="Light mode"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    </header>
+    <form id="setup" action="/save" method="post" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <div class="intro">
+        <svg class="sat" viewBox="0 0 124 129" fill="none" aria-hidden="true">
+          <g stroke="var(--orb)" stroke-width=".8">
+            <path opacity=".38" d="M8 121Q24 42 124 12"/>
+            <path opacity=".35" d="M3 111Q41 85 133 84"/>
+            <path opacity=".5" d="M27 124Q63 94 137 94"/>
+            <path opacity=".18" d="M41 124Q76 105 133 105M82 99Q65 108 61 120M110 95Q97 103 96 120"/>
+          </g>
+          <g fill="currentColor"><circle cx="15" cy="41" r="1.2"/><circle cx="58" cy="12" r="1"/><circle cx="112" cy="53" r="1.3"/><circle cx="24" cy="92" r="1.8" fill="var(--teal)"/><circle cx="92" cy="97" r="1.6"/></g>
+          <path d="M29 19v7m-3.5-3.5h7M104 68v6m-3-3h6" stroke="var(--blue)" stroke-width="1.2" stroke-linecap="round"/>
+          <g transform="translate(66 47) rotate(31)" stroke-linejoin="round" stroke-linecap="round">
+            <path stroke="currentColor" stroke-width="2" d="M-19 0h38M0-11v-6"/>
+            <circle cy="-17" r="2.2" fill="var(--teal)"/>
+            <g stroke="var(--blue)" fill="var(--sky)" stroke-width="1.5">
+              <rect x="-37" y="-7" width="22" height="14" rx="1.5"/><rect x="15" y="-7" width="22" height="14" rx="1.5"/>
+              <path stroke-width=".85" d="M-30-7v14m8-14v14M22-7v14m8-14v14M-37 0h22m30 0h22"/>
+            </g>
+            <rect x="-9" y="-10" width="18" height="20" rx="3" fill="var(--sky)" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M-5-6h10M-5-2h10" stroke="currentColor" stroke-width="1" opacity=".6"/>
+            <path fill="currentColor" d="M-10 15q10-16 20 0Z"/>
+            <path stroke="var(--teal)" stroke-width="1.9" d="M-4 21q4 3 8 0m-13 5q9 7 18 0m-23 5q14 11 28 0"/>
+          </g>
+        </svg>
+        <h1 id="title">{{title}}</h1>
+        <p id="intro">{{intro}}</p>
+      </div>
+      <label class="hstack tick" id="wired" hidden><input type="checkbox" id="backup">Add Wi-Fi as a backup</label>
+      <div class="fields" id="network">
+        <div>
+          <label for="ssid">Wi-Fi network</label>
+          <div class="input hstack"><svg class="icon" aria-hidden="true"><use href="#wifi"/></svg>
+            <input id="ssid" name="ssid" placeholder="Network name" maxlength="32" {{required}} autocapitalize="none" autocorrect="off" spellcheck="false">
+          </div>
+        </div>
+        <div>
+          <label for="password">Password</label>
+          <div class="input hstack"><svg class="icon" aria-hidden="true"><use href="#lock"/></svg>
+            <input id="password" name="pass" type="password" autocomplete="off" placeholder="Wi-Fi password" maxlength="64" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <button type="button" id="reveal" hidden aria-label="Show password"><svg class="icon" aria-hidden="true"><use href="#eye"/></svg></button>
+          </div>
+        </div>
+      </div>
+      {{?manual}}
+      <div class="compact">
+        <label for="station">Station ID</label>
+        <div class="input hstack"><input name="station" id="station" maxlength="32" required placeholder="Name on your enrollment"></div>
+      </div>
+      {{/}}
+      {{?enrolled}}<input type="hidden" name="reuse" value="1">{{/}}
+      {{?fresh}}
+      <div class="compact" id="credential">
+        <label for="token">Enrollment token</label>
+        <div class="input hstack">
+          <input name="token" id="token" type="password" maxlength="128" placeholder="Paste your token" required>
+        </div>
+        <small>Use the token issued for this station.</small>
+      </div>
+      {{/}}
+      <div class="summary">
+        <details>
+          <summary class="row hstack">
+            <svg class="icon" aria-hidden="true"><use href="#cloud"/></svg>Collector
+            <span class="value" id="destination">{{host}}</span><svg class="icon" aria-hidden="true"><use href="#chev"/></svg>
+          </summary>
+          <div class="stack">
+            {{?named}}<p>Station ID <span class="mono">{{observer}}</span></p>{{/}}
+            {{?retained}}
+            <label>Station ID<span class="input hstack"><input id="station" name="station" required maxlength="32" value="{{station}}" readonly></span></label>
+            {{/}}
+            <div class="host">
+              <label>Host<span class="input hstack"><input name="host" id="host" required maxlength="63" value="{{host}}" {{lock}} autocorrect="off"></span></label>
+              <label>Port<span class="input hstack"><input name="port" id="port" type="number" inputmode="numeric" min="1" max="65535" value="{{port}}" {{lock}} required></span></label>
+            </div>
+            {{?enrolled}}<p>This station is enrolled. To change its collector, use USB service.</p>{{/}}
+            {{?bench}}<label class="tick hstack"><input id="insecure" name="insecure" type="checkbox">Skip TLS verification (development only)</label>{{/}}
+            {{?tunnel}}
+            <details>
+              <summary class="row hstack">WireGuard<span class="value" id="tunnel">{{profile}}</span><svg class="icon" aria-hidden="true"><use href="#chev"/></svg></summary>
+              <div class="stack">
+                <p>Use a profile issued for this station. If the tunnel goes down, the station connects directly over TLS.</p>
+                <label>Optional profile<textarea name="wg" id="wg" rows="6" maxlength="1000" autocomplete="off" autocorrect="off" placeholder="Paste your WireGuard profile"></textarea></label>
+                <small>AllowedIPs must specify the collector’s single /32 address.</small>
+              </div>
+            </details>
+            {{/}}
+            {{?hasTunnel}}<label class="tick hstack"><input name="keepwg" id="keepwg" type="checkbox" value="1" checked>Keep saved WireGuard profile unless replaced</label>{{/}}
+          </div>
+        </details>
+        <details>
+          <summary class="row hstack">
+            <svg class="icon" aria-hidden="true"><use href="#shield"/></svg>Sharing
+            <span class="value" id="choice">{{sharing}}</span><svg class="icon" aria-hidden="true"><use href="#chev"/></svg>
+          </summary>
+          <div class="stack">
+            <p>Choose what this station sends to the collector. Satellite broadcasts and basic station health are always shared.</p>
+            <div class="presets hstack" id="presets" hidden>
+              <button type="button" id="full">Full</button>
+              <button type="button" id="limited" data-mask="{{limited}}">Limited</button>
+              <button type="button" id="custom">Custom</button>
+            </div>
+            <input type="hidden" name="sharing" value="1">
+            <div id="checks" class="checklist">{{checks}}</div>
+            <p id="description">Limited excludes position, raw pseudoranges and carrier phase.</p>
+            <p>Angles, residuals and timing can still reveal location.</p>
+            <small>P3 raw measurements require pseudoranges, phase and signal strength together. Local recording is separate and unfiltered.</small>
+          </div>
+        </details>
+        {{?sensors}}
+        <details>
+          <summary class="row hstack">
+            <svg class="icon" aria-hidden="true"><use href="#sliders"/></svg>Sensors
+            <span class="value" id="sensor"></span><svg class="icon" aria-hidden="true"><use href="#chev"/></svg>
+          </summary>
+          <div class="stack">
+            <label>Thermocouple mains frequency<span class="input hstack"><select name="mains_hz" id="hz"><option value="60">60 Hz</option><option value="50" {{hz50}}>50 Hz</option></select></span></label>
+            <label>Motion profile<span class="input hstack"><select name="motion" id="motion"><option value="surface">Surface</option><option value="aerial" {{aerial}}>Aerial</option></select></span></label>
+            <small>Use Surface for vehicles and vessels, or Aerial for aircraft and drones.</small>
+          </div>
+        </details>
+        {{/}}
+      </div>
+      <p class="warn" role="status" id="message"></p>
+      <button class="primary" id="save" type="submit">Save &amp; restart</button>
+      {{?ota}}<a class="foot hstack" href="/ota/settings"><svg class="icon" aria-hidden="true"><use href="#update"/></svg>Firmware updates</a>{{/}}
+    </form>
+  </main>
+<script src="/setup.js"></script>
+</body>
+</html>

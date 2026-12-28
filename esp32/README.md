@@ -609,8 +609,8 @@ of 21 characters follow. The pages change every six seconds:
 | ATTENTION | what the ATTENTION lamp is lit for, one cause to a line; shown only while it is lit, and at once when a new cause joins |
 
 A page with nothing to show is left out. The first four seconds show a start screen with
-the board, its serial and the firmware version. While the configuration reset is armed
-(BOOT held for eight seconds) the whole display says so, and how to cancel. A short press
+the board, its serial and the firmware version. When Wi-Fi recovery is armed
+(BOOT held for eight seconds) the display shows how to continue or cancel. A short press
 of BOOT shows the next page and holds it for a minute; on a NEO, where that press steps the
 panel brightness, it still does.
 
@@ -743,7 +743,7 @@ whenever the state changes, beginning with the first window: `RTK_STAT high: no
 carrier-phase solution`, `RTK_STAT low: RTK fixed`, or `RTK_STAT toggling, N changes in
 10 s: corrections received and used, RTK not fixed`, after the receiver's own reading of
 the pin (ZED-X20P integration manual, section 2.4.7). On that board GPIO14 reads the console port's VBUS and GPIO3
-the MCP23008 expander's interrupt (see the next paragraph). The eight-second network configuration-reset
+the MCP23008 expander's interrupt (see the next paragraph). The eight-second Wi-Fi recovery
 hold preserves this preference. The dedicated PPS and power LEDs have separate hardware
 paths and are not dimmed. PWM pauses during TLC5916 serial/latch writes because
 OE also participates in mode selection; see [TLC5916 section 9.4](https://www.ti.com/lit/ds/symlink/tlc5916.pdf).
@@ -942,19 +942,26 @@ password-protected AP `navfeeder-XXYYZZ`. Scan the label's Wi-Fi QR in the
 Station app, which joins that network and sends WiFi, the collector, the station
 and the enrollment token over ESP-IDF Security 2 provisioning. Or join the
 network with a phone camera or the password printed on the label, then open
-`http://192.168.4.1/` and submit the same settings in the browser form. Either
+`http://192.168.4.1/`. An [enrolled observer](docs/COMMISSIONING.md#collector-enrollment)
+needs just the site Wi-Fi name and password in the browser. The form checks
+the network before saving. Open **Collector** for WireGuard or a custom
+destination on a new enrollment. Open **Sharing** to review uploads. Either
 path writes one validated NVS record and reboots into station mode. Bluetooth
 is off. The firmware/Swift/label contract is [documented here](docs/PROVISIONING.md). (For
 development, configuration can still be pre-seeded through `idf.py menuconfig`
 → "navfeeder-esp".)
 
-**Configuration-reset recovery:** on the custom ESP32-S3 observer, boot the application
-normally, then hold **BOOT/DOWNLOAD for eight seconds**. Once the status panel shows the
-armed pattern, release the button. Firmware erases only the `navfeeder`
-configuration namespace, reboots, and returns to browser setup with
-the **same** label password. On the NEO, short presses continue to cycle panel
-brightness. Merely reaching the hold threshold does not erase anything until a
-debounced release.
+**Wi-Fi recovery on firmware 36 and later.** Boot the custom ESP32-S3
+normally, then hold **BOOT/DOWNLOAD** until the green row flashes or the
+display prompts you, about eight seconds. Release to forget site Wi-Fi
+and return to setup with the same label password. Holding longer always
+does the same thing. The collector, token, station name, WireGuard profile
+and sharing choice survive. Local recorder permission expires. On the NEO,
+short presses still cycle panel brightness. Earlier firmware can erase
+the token on release. Check the installed version before using BOOT.
+
+To remove enrollment, use the [confirmed USB service command](docs/COMMISSIONING.md#collector-enrollment).
+It requires the attached unit's MCU MAC and keeps hardware commissioning intact.
 
 Do not hold BOOT while resetting for this gesture. That enters the ROM downloader.
 On locked devices use [locked service and label recovery](docs/LOCKED-OBSERVERS.md).
@@ -1329,17 +1336,22 @@ versions and final blob-index publication, not on `nvs_commit` rolling back
 failed setters. A failed save can leave the complete old or complete new
 configuration durable. Full flash, write errors and interruptions cannot pair
 a new host with an old token. Storage operations are serialized. A malformed or
-unreadable blob forces provisioning with empty credentials; it never uncovers
-stale keys/defaults. A complete explicit save or physical reset can replace a
-malformed blob, while transient read errors refuse writes.
+unreadable blob forces provisioning with empty credentials. It never uncovers
+stale defaults. A malformed blob requires USB service before setup can save.
+Transient read errors refuse writes.
 
-Physical reset publishes an empty record with its reset flag in that same
-transaction, suppressing compiled development credentials until a complete save
-replaces it. This is logical retirement, not secure flash erasure: legacy keys
-and flash history may remain. Factory identity and hardware-manifest namespaces
-are untouched. Downgrading to firmware that only understands individual keys
-requires explicit configuration erasure/reprovisioning; old firmware cannot
-interpret this format or its reset flag.
+Wi-Fi recovery and USB enrollment publish a pending format 4 record in
+the same transaction. It retains the verified collector credentials and
+sharing choice, binds them to the commissioned ID when present and zeroes
+both Wi-Fi fields. The observer remains in setup even on Ethernet. Setup
+checks the pending generation, name, endpoint and token before writing an
+active format 2 or 3 record. Older firmware cannot read the pending record.
+Do not reprovision it on older firmware. BOOT cannot migrate insecure
+development settings or turn compiled defaults into enrollment.
+
+USB enrollment erasure publishes a reset marker that suppresses legacy
+keys and development defaults. Flash history may remain. Factory identity
+and hardware-manifest namespaces are untouched.
 
 The independent `nvf_setup/credential_v1` record contains the random setup
 password of the setup AP and of the app's Security 2 session. It is created once, checked
