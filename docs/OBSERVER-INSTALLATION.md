@@ -45,7 +45,10 @@ max_position_accuracy_m = 10
 Motion overrides also accept `reported_speed`, `max_lateral_acceleration_mps2`
 and `max_vertical_speed_mps`. Zero disables an optional numerical limit. Named
 policies default to maximum speed accuracy 2 m/s and position accuracy 25 m;
-invalid/missing/nonfinite inputs remain unavailable. `mode = "mobile"` can also
+invalid/missing/nonfinite inputs remain unavailable. A receiver can report a
+3D fix without a speed accuracy estimate, as with Septentrio PVTGeodetic.
+In that case the checks report `no_speed_accuracy`. A missing or invalid 3D
+fix produces `no_3d_fix`. `mode = "mobile"` can also
 opt into individual motion fields. An incompatible explicit mode is rejected.
 
 ## Gaps and declared relocation

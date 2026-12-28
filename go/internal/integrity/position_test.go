@@ -104,8 +104,51 @@ func TestStationaryVelocity(t *testing.T) {
 		want  State
 	}{{0.1, Assured}, {1, Inconsistent}, {3, Unassured}} {
 		s := solutionAt(0, 0, 0, 0, tc.speed, 0, 0)
-		if v := stationaryVelocity(s, true, bands); v.State != tc.want {
+		if v := stationaryVelocity(s, nil, bands); v.State != tc.want {
 			t.Errorf("speed %g: %+v, want %s", tc.speed, v, tc.want)
+		}
+	}
+}
+
+func TestPositionUnavailableReasons(t *testing.T) {
+	mobile, err := InstallationDefaults(PortableTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := fixedProfile()
+	fixed.Fixed = FixedPolicy{MinSV: 6}
+	for _, tc := range []struct {
+		name    string
+		change  func(*Solution)
+		reasons []string
+	}{
+		{"no fix", func(s *Solution) { s.FixOK = false }, []string{ReasonNo3DFix}},
+		{"no speed accuracy", func(s *Solution) { s.SAccMPS = 0 }, []string{ReasonNoSpeedAccuracy}},
+		{"both accuracies", func(s *Solution) { s.SAccMPS, s.VAccM = 0, 26 }, []string{ReasonNoSpeedAccuracy, ReasonInsufficientAccuracy}},
+		{"poor position accuracy", func(s *Solution) { s.VAccM = 26 }, []string{ReasonInsufficientAccuracy}},
+		{"missing velocity", func(s *Solution) { s.VelN = math.NaN() }, []string{ReasonSolutionQuality}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := solutionAt(0, 0, 0, 0, 0, 0, 0)
+			tc.change(&s)
+			p := newPositionChecks(mobile)
+			p.accept(s)
+			results := p.evaluate(s, DefaultProfile())
+			for _, name := range []string{CheckMotionBound, CheckMotionKinematics, CheckPositionVelocity} {
+				if v := results[name]; v.State != Unavailable || !slices.Equal(v.Reasons, tc.reasons) {
+					t.Errorf("%s: %+v, want unavailable with %v", name, v, tc.reasons)
+				}
+			}
+			if p.haveUsable || p.reference != nil || len(p.history) != 0 {
+				t.Error("unusable epoch entered position history")
+			}
+		})
+	}
+	s := solutionAt(0, 0, 0, 0, 0, 0, 0)
+	s.NumSV = 5
+	for name, v := range newPositionChecks(fixed).evaluate(s, DefaultProfile()) {
+		if v.State != Unavailable || !slices.Equal(v.Reasons, []string{ReasonSolutionQuality}) {
+			t.Errorf("%s: %+v, want unavailable for satellite count", name, v)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package integrity
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/ptudor/gnss"
@@ -30,6 +31,7 @@ var (
 const (
 	ReasonNoSurveyedPosition = "no_surveyed_position"
 	ReasonNo3DFix            = "no_3d_fix"
+	ReasonNoSpeedAccuracy    = "no_speed_accuracy"
 	ReasonNoMaxSpeed         = "no_max_speed"
 	ReasonHorizontalError    = "horizontal_error"
 	ReasonVerticalError      = "vertical_error"
@@ -235,21 +237,40 @@ func (p *positionChecks) reset() {
 	p.history, p.sumENU, p.countENU = p.history[:0], [3]float64{}, 0
 }
 
+// A valid 3D fix can still lack inputs required by the installation.
+// For example, SBF PVTGeodetic reports velocity without its accuracy.
+func (p *positionChecks) solutionIssues(s Solution) []string {
+	if !s.Usable3D() {
+		return []string{ReasonNo3DFix}
+	}
+	m, f := p.station.Motion, p.station.Fixed
+	if m == (MotionPolicy{}) && f == (FixedPolicy{}) {
+		return nil
+	}
+	var issues []string
+	if !validCoordinates(s) || !finite(s.VelN) || !finite(s.VelE) || !finite(s.VelD) ||
+		(f != (FixedPolicy{}) && (s.NumSV < f.MinSV || (f.RequireGNSSOnly && s.FixType != Fix3D))) {
+		issues = append(issues, ReasonSolutionQuality)
+	}
+	if !finite(s.SAccMPS) || s.SAccMPS <= 0 {
+		issues = append(issues, ReasonNoSpeedAccuracy)
+	}
+	if !finite(s.HAccM) || !finite(s.VAccM) || s.HAccM <= 0 || s.VAccM <= 0 ||
+		(m.MaxPositionAccuracyM > 0 && math.Max(s.HAccM, s.VAccM) > m.MaxPositionAccuracyM) ||
+		(f.MaxHorizontalAccuracyM > 0 && s.HAccM > f.MaxHorizontalAccuracyM) ||
+		(f.MaxVerticalAccuracyM > 0 && s.VAccM > f.MaxVerticalAccuracyM) {
+		issues = append(issues, ReasonInsufficientAccuracy)
+	}
+	// Each check may append its own tracker reasons.
+	return slices.Clip(issues)
+}
+
 // evaluate returns every applicable verdict for one accepted solution.
 func (p *positionChecks) evaluate(s Solution, prof Profile) map[string]Verdict {
 	out := map[string]Verdict{}
-	usable := s.Usable3D()
-	if p.station.Motion != (MotionPolicy{}) || p.station.Fixed != (FixedPolicy{}) {
-		usable = usable && validCoordinates(s) && finite(s.HAccM) && finite(s.VAccM) && s.HAccM > 0 && s.VAccM > 0 && finite(s.SAccMPS) && s.SAccMPS > 0 && finite(s.VelN) && finite(s.VelE) && finite(s.VelD)
-	}
-	if p.station.Motion.MaxPositionAccuracyM > 0 && math.Max(s.HAccM, s.VAccM) > p.station.Motion.MaxPositionAccuracyM {
-		usable = false
-	}
-	f := p.station.Fixed
-	if f != (FixedPolicy{}) && (s.NumSV < f.MinSV || (f.RequireGNSSOnly && s.FixType != Fix3D) || (f.MaxHorizontalAccuracyM > 0 && s.HAccM > f.MaxHorizontalAccuracyM) || (f.MaxVerticalAccuracyM > 0 && s.VAccM > f.MaxVerticalAccuracyM)) {
-		usable = false
-	}
-	if !usable && (p.station.Motion != (MotionPolicy{}) || f != (FixedPolicy{})) {
+	issues := p.solutionIssues(s)
+	usable := len(issues) == 0
+	if !usable && (p.station.Motion != (MotionPolicy{}) || p.station.Fixed != (FixedPolicy{})) {
 		p.reset()
 	}
 	var e epoch
@@ -269,15 +290,15 @@ func (p *positionChecks) evaluate(s Solution, prof Profile) map[string]Verdict {
 
 	switch p.station.Mode {
 	case ModeFixed:
-		out[CheckStaticPosition] = p.staticPosition(s, e, usable, prof.StaticPosition)
-		out[CheckStationaryVelocity] = stationaryVelocity(s, usable, prof.StationaryVelocity)
+		out[CheckStaticPosition] = p.staticPosition(s, e, issues, prof.StaticPosition)
+		out[CheckStationaryVelocity] = stationaryVelocity(s, issues, prof.StationaryVelocity)
 	case ModeMobile:
-		out[CheckMotionBound] = p.motionBound(e, usable, prof.MotionBound)
+		out[CheckMotionBound] = p.motionBound(e, issues, prof.MotionBound)
 		if p.station.Motion != (MotionPolicy{}) {
-			out[CheckMotionKinematics] = p.kinematics(s, e, usable)
+			out[CheckMotionKinematics] = p.kinematics(s, e, issues)
 		}
 	}
-	out[CheckPositionVelocity] = p.positionVelocity(e, usable, prof.PositionVelocity)
+	out[CheckPositionVelocity] = p.positionVelocity(e, issues, prof.PositionVelocity)
 	if p.resynced {
 		for name, v := range out {
 			v.Reasons = appendReason(v.Reasons, ReasonReceiverTimeReset)
@@ -313,16 +334,12 @@ func (p *positionChecks) trim(cutoff int64) {
 	p.history = p.history[n:]
 }
 
-func (p *positionChecks) staticPosition(s Solution, e epoch, usable bool, prof StaticPositionProfile) Verdict {
+func (p *positionChecks) staticPosition(s Solution, e epoch, issues []string, prof StaticPositionProfile) Verdict {
 	switch {
 	case p.station.Position == nil:
 		return Verdict{State: Unavailable, Reasons: []string{ReasonNoSurveyedPosition}}
-	case !usable:
-		reasons := []string{ReasonNo3DFix}
-		if p.station.Fixed != (FixedPolicy{}) {
-			reasons = append(reasons, ReasonInsufficientAccuracy, ReasonSolutionQuality)
-		}
-		return Verdict{State: Unavailable, Reasons: reasons}
+	case len(issues) > 0:
+		return Verdict{State: Unavailable, Reasons: issues}
 	}
 	if p.station.Fixed.DisplacementM > 0 || p.station.Fixed.VerticalDisplacementM > 0 {
 		return p.displacement(s, e)
@@ -370,9 +387,9 @@ func (p *positionChecks) staticPosition(s Solution, e epoch, usable bool, prof S
 	return verdict
 }
 
-func stationaryVelocity(s Solution, usable bool, bands ScaledBands) Verdict {
-	if !usable {
-		return Verdict{State: Unavailable, Reasons: []string{ReasonNo3DFix}}
+func stationaryVelocity(s Solution, issues []string, bands ScaledBands) Verdict {
+	if len(issues) > 0 {
+		return Verdict{State: Unavailable, Reasons: issues}
 	}
 	speed := math.Sqrt(s.VelN*s.VelN + s.VelE*s.VelE + s.VelD*s.VelD)
 	state, inc, un := bands.classify(speed, s.SAccMPS)
@@ -387,12 +404,12 @@ func stationaryVelocity(s Solution, usable bool, bands ScaledBands) Verdict {
 	return v
 }
 
-func (p *positionChecks) motionBound(e epoch, usable bool, prof MotionBoundProfile) Verdict {
+func (p *positionChecks) motionBound(e epoch, issues []string, prof MotionBoundProfile) Verdict {
 	switch {
 	case p.station.MaxSpeedMPS <= 0:
 		return Verdict{State: Unavailable, Reasons: []string{ReasonNoMaxSpeed}}
-	case !usable:
-		return Verdict{State: Unavailable, Reasons: []string{ReasonNo3DFix}}
+	case len(issues) > 0:
+		return Verdict{State: Unavailable, Reasons: issues}
 	case p.reference == nil || time.Duration(e.t-p.reference.t)*time.Millisecond > prof.MaxReferenceAge:
 		ref := e
 		p.reference = &ref
@@ -416,9 +433,9 @@ func (p *positionChecks) motionBound(e epoch, usable bool, prof MotionBoundProfi
 	return v
 }
 
-func (p *positionChecks) positionVelocity(e epoch, usable bool, prof PositionVelocityProfile) Verdict {
-	if !usable {
-		return Verdict{State: Unavailable, Reasons: []string{ReasonNo3DFix}}
+func (p *positionChecks) positionVelocity(e epoch, issues []string, prof PositionVelocityProfile) Verdict {
+	if len(issues) > 0 {
+		return Verdict{State: Unavailable, Reasons: issues}
 	}
 	window, slack := prof.Window.Milliseconds(), prof.MaxSlack.Milliseconds()
 	base := -1

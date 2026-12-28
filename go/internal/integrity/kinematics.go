@@ -23,10 +23,10 @@ func (p *positionChecks) displacement(s Solution, e epoch) Verdict {
 	return out
 }
 
-func (p *positionChecks) kinematics(s Solution, e epoch, usable bool) Verdict {
+func (p *positionChecks) kinematics(s Solution, e epoch, issues []string) Verdict {
 	m := p.station.Motion
-	if !usable {
-		return Verdict{State: Unavailable, Reasons: []string{ReasonNo3DFix, ReasonInsufficientAccuracy}}
+	if len(issues) > 0 {
+		return Verdict{State: Unavailable, Reasons: issues}
 	}
 	if m.MaxSpeedAccuracyMPS > 0 && s.SAccMPS > m.MaxSpeedAccuracyMPS {
 		return Verdict{State: Unavailable, Reasons: []string{ReasonInsufficientAccuracy}}
