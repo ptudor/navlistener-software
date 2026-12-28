@@ -3,10 +3,14 @@
 **Deployment standard.** New monitoring stations require a locked ESP32-S3,
 a current Trusted commissioning record, and a live collector verdict of
 `trusted`. Keep existing Open stations online until their individual service
-windows. Keep at least one identified Open development board of each design,
-including each pilot design. Record those exclusions before selecting targets.
-Never lock a batch or change admission for the existing fleet to enforce this
-standard.
+windows. By default, reserve an identified Open board of each design before
+selecting targets. Signed OTA handles routine application updates. Open
+boards let engineers test unsigned builds, use hardware debugging, and
+exercise bootloader and partition changes with USB recovery. A design
+without a reserve needs an explicit recorded waiver. Test shared changes
+on a spare and plan for replacement hardware if that design needs low-level
+debugging. Never lock a batch or change admission for the existing fleet
+to enforce this standard.
 
 **Qualification is in progress.** On an ESP32-S3 revision 0.2, the first
 signed boot programmed the three digest blocks and one flash key. Secure
@@ -21,9 +25,9 @@ the public key and encrypted context. The ROM confirmed the new key purpose.
 These checks cover one NEO. Independent session proof, interruption tests,
 service recovery and the other receiver designs still need physical evidence.
 
-Qualify an expendable S3 first, then one X20 and one mosaic-G5 P3
-separately, then the remaining designs one
-station at a time. A bare S3 can prove chip behavior. Final identity, feed,
+Qualify an S3 accepted at risk first, then one X20 and one mosaic-G5 P3
+separately, then the remaining designs one station at a time.
+A bare S3 can prove chip behavior. Final identity, feed,
 and collector checks require the actual observer hardware. Do not spend an
 Open development reserve to complete the first step.
 
