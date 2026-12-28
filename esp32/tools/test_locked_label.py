@@ -30,6 +30,8 @@ def efuses(sealed=True):
 
 
 class USB:
+    in_waiting = 4096
+
     def __init__(self, operation="initial", name=NAME, error=False, chip=None, storage=31, **changes):
         self.writes = []
         changes.setdefault("secure_boot_keys_sha256", DIGEST)
@@ -46,12 +48,15 @@ class USB:
         self.writes.append(data.decode().strip())
         return len(data)
 
-    def read_until(self, size):
+    def read(self, size):
         return (next(self.replies) + "\r\n").encode()
 
 
 class LockedLabelTests(unittest.TestCase):
     def setUp(self):
+        pause = patch.object(tool.time, "sleep")
+        self.addCleanup(pause.stop)
+        pause.start()
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "private.json"
@@ -63,7 +68,7 @@ class LockedLabelTests(unittest.TestCase):
         usb = USB()
         payload = line(report()).encode("ascii")
         fragments = [b"diag", b"nostic\n", payload[:575], b"", payload[575:], b"\r", b"\n"]
-        with patch.object(usb, "read_until", side_effect=fragments) as read:
+        with patch.object(usb, "read", side_effect=fragments) as read:
             self.assertEqual(tool.request(usb, "commission report", tool.MARKER), payload.decode())
         self.assertEqual(read.call_count, len(fragments))
         self.assertEqual(usb.writes, ["commission report"])
@@ -71,14 +76,31 @@ class LockedLabelTests(unittest.TestCase):
     def test_unterminated_acknowledgment_is_never_success(self):
         usb = USB()
         ack = b"NVF-COMMISSION-OK label"
-        with patch.object(usb, "read_until", return_value=ack), \
+        with patch.object(usb, "read", return_value=ack), \
                 patch.object(tool.time, "monotonic", side_effect=[0, 1, 11]):
             with self.assertRaisesRegex(RuntimeError, "timed out"):
                 tool.request(usb, "test", "NVF-COMMISSION-OK ")
         self.assertEqual(usb.writes, ["test"])
-        with patch.object(usb, "read_until", return_value=ack.ljust(8192)):
+        with patch.object(usb, "read", side_effect=[ack.ljust(4096), b" " * 4096]):
             with self.assertRaisesRegex(RuntimeError, "oversized"):
                 tool.request(usb, "test", "NVF-COMMISSION-OK ")
+
+    def test_startup_is_drained_and_bursts_keep_line_boundaries(self):
+        usb = USB()
+        ack = b"NVF-COMMISSION-OK label"
+        with patch.object(usb, "read", side_effect=[b"startup\n", b"", b"log\n" + ack + b"\r\nmore\n"]), \
+                patch.object(tool.time, "monotonic", side_effect=[0, 1, 5, 6, 7, 8]):
+            tool.settle(usb)
+            self.assertEqual(usb.writes, [])
+            self.assertEqual(tool.request(usb, "test", "NVF-COMMISSION-OK "), ack.decode())
+        self.assertEqual(usb.writes, ["test"])
+
+    def test_error_preceding_ack_in_same_burst_wins(self):
+        usb = USB()
+        with patch.object(usb, "read", return_value=b"NVF-COMMISSION-ERROR denied\nNVF-COMMISSION-OK label\n"):
+            with self.assertRaisesRegex(RuntimeError, "refused"):
+                tool.request(usb, "test", "NVF-COMMISSION-OK ")
+        self.assertEqual(usb.writes, ["test"])
 
     def test_private_capture_precedes_uncertain_write_and_can_be_reused(self):
         usb = USB(error=True)

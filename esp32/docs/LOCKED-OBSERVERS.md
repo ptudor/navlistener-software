@@ -14,12 +14,15 @@ ROM status corroborated Secure Boot, the encryption count of 7, secure
 download and disabled JTAG. The signed app reported security 15 with two
 unused key blocks. It generated and verified NVS keys once, opened both
 encrypted stores again after reset, and waited for the private label over
-USB. Setup started after label installation and restart. These measurements
-cover the first stage on one chip. Require independent evidence for every
-remaining test and every production board.
+USB. A phone joined setup from the saved QR after a cold start. Device-key
+generation and automatic sealing took about 36 seconds on that unit. Four
+reports after a power cycle matched the original sealed report, including
+the public key and encrypted context. The ROM confirmed the new key purpose.
+These checks cover one NEO. Independent session proof, interruption tests,
+service recovery and the other receiver designs still need physical evidence.
 
-Qualify an expendable S3 first,
-then one X20 and one mosaic-G5 P3 separately, then the remaining designs one
+Qualify an expendable S3 first, then one X20 and one mosaic-G5 P3
+separately, then the remaining designs one
 station at a time. A bare S3 can prove chip behavior. Final identity, feed,
 and collector checks require the actual observer hardware. Do not spend an
 Open development reserve to complete the first step.
@@ -121,6 +124,14 @@ access, receiver setup, and a fresh passing assembly test. A missing panel
 or unresolved assembly fault holds the unit. On a blank expendable module,
 record which peripherals are absent. Do not create a production enrollment
 for it.
+
+**Opening native USB can reset the board.** This occurred on the bench even
+with DTR and RTS requested low. Treat `--inspect` as a possible interruption.
+Never attach a second reader or reopen a port during a burn, encryption,
+trial or recovery. Keep one connection through each operation. The label
+tool drains startup output for six seconds, spaces queries and reads in
+blocks. Compare complete newline-terminated replies. Stop on an incomplete
+response to a write and reconcile the actual state before taking any action.
 
 On an isolated, reset-safe bench target inspect the ROM chip/flash IDs,
 security information, and a private pre-burn eFuse summary. Recheck the MAC
@@ -238,7 +249,8 @@ BOOT released. Join with the actual label, check that a wrong password
 fails, and exercise both browser and Station app setup. No
 password or QR payload may appear on the locked console or status display.
 
-- After a timeout, stop and power-cycle. Try the saved credential. If the
+- After an uncertain label write, let the write finish before a controlled
+  restart. Try the saved credential. If the
   same operation is still required, use `--reuse` with the original JSON.
   Omit the SVG option if the file already exists. Do not overwrite evidence
   or assume a failed acknowledgement means a failed commit.
@@ -250,8 +262,10 @@ password or QR payload may appear on the locked console or status display.
   setup mode, press BOOT **after** the ROM and second-stage button sampling
   but before application setup. Hold through both app samples one second
   apart. Confirm the USB label prompt, release BOOT, and use `--replace`
-  on both commands with a fresh directory. The firmware requires an existing
-  valid credential for replacement and disables service after one write attempt. Verify the
+  on both commands with a fresh directory. Repeat the physical gesture if
+  opening USB resets the unit between preparation and installation. The
+  firmware requires an existing valid credential for replacement and
+  disables service after one write attempt. Verify the
   previous label fails and remove obsolete printed copies. A corrupt record
   requires investigation. Never erase NVS to recover a password.
 
@@ -260,7 +274,9 @@ recheck its MAC, trust pin, and intermediate state. Run `commission keygen`
 once. Time the operation. Check for watchdog resets and wait for the
 peripheral self-test. Save the complete post-operation report privately
 using [commission report](COMMISSIONING.md), including the public key and
-device-bound DS ciphertext. Repeat `--inspect` on a cold boot. Require
+device-bound DS ciphertext. Compare with a second report, back up the
+complete record under encryption, and verify a read-only restore. Repeat
+`--inspect` on a cold boot. Require
 security 31, ready key, sealed field, all original digests, and the expected
 protected block. Stop if any state is partial. Review the
 [interruption cases](COMMISSIONING.md#before-the-first-production-burn)
@@ -270,8 +286,15 @@ burning another block.
 ## 5. Recommission and verify one station
 
 1. Keep the same board ID, slot-0 private key, locked slot-14 record,
-   and MCU for an Open-to-Trusted conversion. Capture a fresh independent
-   read and a matching complete report. Stop on any mismatched identifier.
+   and MCU for an Open-to-Trusted conversion. Match a current complete
+   report to registration and independent bench evidence. For physical
+   qualification, read the fitted parts with the MCU held in reset. The
+   service checks the independent read's contents without dating it. An
+   archived lock readback can establish the original values on an unchanged
+   assembly. Preserve its actual source and date. It cannot count as a new
+   measurement. Repeat the read after repair or any doubt about custody.
+   Stop on a mismatch. Never copy the ESP32's claims into the independent
+   record.
    Submit through the factory service with a permanent reason for the new
    generation. Use the next generation allocated by the factory, including
    past cancelled attempts. Sign the Trusted statement with the existing

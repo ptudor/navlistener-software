@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install one private setup label on an attended locked observer over native USB."""
+"""Inspect or label an attended locked observer. Opening USB can reset the board."""
 import argparse
 import hashlib
 import json
@@ -21,10 +21,20 @@ SET_FLAGS = ("SECURE_BOOT_EN", "DIS_PAD_JTAG", "DIS_USB_JTAG", "DIS_DOWNLOAD_MAN
              "DIS_DOWNLOAD_ICACHE", "DIS_DOWNLOAD_DCACHE", "DIS_DIRECT_BOOT",
              "ENABLE_SECURITY_DOWNLOAD", "WR_DIS_DIS_ICACHE")
 CLEAR_FLAGS = ("DIS_USB_SERIAL_JTAG", "DIS_DOWNLOAD_MODE", "SECURE_BOOT_AGGRESSIVE_REVOKE")
+MAX_REPLY = 8192
+
+
+def settle(port):
+    # A host can pulse reset when opening even with DTR and RTS requested
+    # low. Drain startup diagnostics before querying the application.
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        port.read(4096)
 
 
 def request(port, command, marker):
     # Never echo a raw device reply or a request into a log or exception.
+    time.sleep(0.2)
     port.reset_input_buffer()
     data = (command + "\n").encode("ascii")
     if port.write(data) != len(data):
@@ -32,19 +42,19 @@ def request(port, command, marker):
     deadline = time.monotonic() + 10
     pending = bytearray()
     while time.monotonic() < deadline:
-        # A serial timeout can split a long report or leave an acknowledgment
-        # without its terminator. Finish the same line without resending.
-        pending.extend(port.read_until(size=8192 - len(pending)))
-        if not pending.endswith(b"\n"):
-            if len(pending) >= 8192:
-                raise RuntimeError("oversized USB reply, reconcile before retry")
-            continue
-        line = pending.decode("ascii", "replace").strip()
-        pending.clear()
-        if line.startswith(("NVF-COMMISSION-ERROR", "NVF-UPDATE-ERROR")):
-            raise RuntimeError("device refused service")
-        if line.startswith(marker):
-            return line
+        # Drain bursts promptly. Sealed reports span several kilobytes.
+        # A timeout is never a terminator. Never resend a state change.
+        size = min(MAX_REPLY - len(pending), max(1, port.in_waiting))
+        pending.extend(port.read(size))
+        while (end := pending.find(b"\n")) >= 0:
+            line = pending[:end].decode("ascii", "replace").strip()
+            del pending[:end + 1]
+            if line.startswith(("NVF-COMMISSION-ERROR", "NVF-UPDATE-ERROR")):
+                raise RuntimeError("device refused service")
+            if line.startswith(marker):
+                return line
+        if len(pending) >= MAX_REPLY:
+            raise RuntimeError("oversized USB reply, reconcile before retry")
     raise RuntimeError("USB reply timed out, reconcile before retry")
 
 
@@ -191,10 +201,11 @@ def main():
         parser.error("inspection cannot install a label")
     import serial
     try:
-        with serial.Serial(baudrate=115200, timeout=1, write_timeout=2, exclusive=True) as port:
+        with serial.Serial(baudrate=115200, timeout=0.12, write_timeout=2, exclusive=True) as port:
             port.dtr = port.rts = False
             port.port = args.port
             port.open()
+            settle(port)
             mac = args.mac.replace(":", "").lower()
             if args.inspect:
                 print(json.dumps(inspect(port, mac, args.boot_keys), indent=2))

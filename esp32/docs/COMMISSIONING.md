@@ -6,9 +6,11 @@ and the evidence the feeder presents to a collector. That document is normative
 for every format named here. This one describes what the firmware does at the
 bench, what is irreversible, and how each step fails.
 
-**Status.** Open observers have completed hardware commissioning. A signed
-factory boot on an ESP32-S3 has reached security 15 with encrypted NVS
-and a working USB console. Deployment qualification remains open. Follow the
+**Status.** An ESP32-S3 has reached security 15 on its signed factory boot
+and security 31 after device-key generation, self-test and automatic sealing.
+The complete sealed report persisted across a power cycle. A collector still
+needs to verify a live session proof. Deployment qualification remains open.
+Follow the
 [locked manufacturing and service procedure](LOCKED-OBSERVERS.md) and
 [first-burn checklist](#before-the-first-production-burn). A passing
 `make -C esp32 host-test` covers the portable logic only.
@@ -40,6 +42,11 @@ The commands exist only on the USB Serial/JTAG console. No HTTP, BLE, SoftAP or
 GNF1 path reaches them. A locked unit cannot be reflashed over USB, so the
 common field firmware carries them. Its build checks require
 `CONFIG_NVF_COMMISSION_CONSOLE`.
+
+Opening a serial port can reset the chip even with DTR and RTS low. Connect
+only on a reset-safe bench. Let startup finish and keep the same port open
+until the operation completes. A partial line or timeout never authorizes
+a second key generation, a separate seal or an immediate power cycle.
 
 Send one line per command. The reply starts with `NVF-COMMISSION-`. A successful
 CSR reply also prints the PEM request on the following lines.
