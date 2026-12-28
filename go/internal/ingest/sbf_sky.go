@@ -46,7 +46,7 @@ func (f *RawFrame) SBFSky() (SBFSky, bool) {
 func (f *RawFrame) parseSky() (SBFSky, skyStatus) {
 	rev, ok := f.SBFRevision()
 	b := f.Bytes
-	if !ok || (f.MsgType == SBFSatVisibilityBlock && rev != 0) || (f.MsgType == SBFMeasEpochBlock && rev > 1) {
+	if !ok || rev > 1 {
 		return SBFSky{}, skyUnsupported
 	}
 	if len(b) < 8 {
@@ -61,7 +61,13 @@ func (f *RawFrame) parseSky() (SBFSky, skyStatus) {
 	switch f.MsgType {
 	case SBFSatVisibilityBlock:
 		n, size := int(b[6]), int(b[7])
-		if (n > 0 && size < 8) || 8+n*size > len(b) || len(b)-8-n*size >= 4 {
+		// The mosaic-G5's revision 1 extends SatInfo from 8 to 12 bytes.
+		// SVID, azimuth and elevation retain their revision 0 offsets.
+		minSize := 8
+		if rev == 1 {
+			minSize = 12
+		}
+		if (n > 0 && size < minSize) || 8+n*size > len(b) || len(b)-8-n*size >= 4 {
 			return SBFSky{}, skyMalformed
 		}
 		sky.Direction = make(map[SkySatellite]SBFDirection, n)

@@ -182,7 +182,11 @@ orbit or integrity calculations.
 `last_seen_s`. A receiver satellite-status report adds `used`, `elev_deg`, and,
 when its extended form supplies them, `azi_deg`, `qi`, and `prres_m`; because
 that report identifies the satellite rather than a signal, it annotates the
-canonical `@0` row only. When a configured surveyed station position and an SV
+canonical `@0` row only. For Septentrio, the collector pairs MeasEpoch
+measurements with SatVisibility revision 0 or 1 from the same receiver
+session. Both observation times and receiver epochs must agree within
+five seconds. Visibility alone never establishes reception.
+When a configured surveyed station position and an SV
 ECEF position are both available, the collector derives `azi_deg` and
 `elev_deg` itself and supersedes the receiver-reported angles. A usable
 dual-frequency measurement adds `iono_delay_m`, `iono_pair_sigid`, and

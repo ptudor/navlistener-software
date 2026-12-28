@@ -76,6 +76,54 @@ func TestSBFSkyTracksOnlyMeasuredSatellites(t *testing.T) {
 	}
 }
 
+func TestSBFSatVisibilityRevision1(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	frame := func(block, revision int, body []byte) *ingest.RawFrame {
+		header := make([]byte, 8)
+		binary.LittleEndian.PutUint16(header[4:], uint16(revision<<13|block))
+		return &ingest.RawFrame{Recv: now, Source: "roof", Session: "a", MsgType: block, SBFHeader: header, Bytes: body}
+	}
+	// Only C13 is measured. Its direction follows a visibility-only GPS
+	// satellite, so finding it requires advancing by the full SatInfo size.
+	m := make([]byte, 32)
+	m[6], m[7], m[8], m[14], m[16], m[27] = 1, 20, 12, 153, 1, 100
+	v := []byte{
+		0, 0, 0, 0, 0, 0, 2, 12,
+		5, 0, 0, 0, 0, 0, 1, 2, 5, 0, 0, 0,
+		153, 0, 0x34, 0x30, 0xb8, 0x0b, 1, 2, 153, 0, 0, 0,
+	}
+	for _, tc := range []struct {
+		name     string
+		revision int
+		body     []byte
+		angles   bool
+	}{
+		{"extended SatInfo", 1, v, true},
+		{"truncated second record", 1, v[:28], false},
+		{"short stride", 1, []byte{0, 0, 0, 0, 0, 0, 1, 8, 153, 0, 0, 0, 0, 0, 0, 0}, false},
+		{"unknown revision", 2, v, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(1)
+			s.Apply(frame(ingest.SBFMeasEpochBlock, 1, m))
+			s.Apply(frame(ingest.SBFSatVisibilityBlock, tc.revision, tc.body))
+			out := map[string]FeedSV{"G05@0": {}, "C13@0": {}}
+			s.mergeStationReception(out, now)
+			r := out["C13@0"].Perrecv["roof"]
+			if len(out["G05@0"].Perrecv) != 0 || r == nil || r.Cn0DBHz == nil || *r.Cn0DBHz != 35 {
+				t.Fatal("visibility changed which measurements were reported")
+			}
+			if tc.angles {
+				if r.AziDeg == nil || *r.AziDeg != 123.4 || r.ElevDeg == nil || *r.ElevDeg != 30 {
+					t.Fatalf("missing or incorrect direction: %+v", r)
+				}
+			} else if r.AziDeg != nil || r.ElevDeg != nil {
+				t.Fatal("invalid visibility supplied angles")
+			}
+		})
+	}
+}
+
 func TestSBFTrackingSnapshotAndMeasuredClock(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	for _, tt := range []struct {
