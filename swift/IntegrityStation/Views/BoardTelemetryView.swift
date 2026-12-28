@@ -93,6 +93,14 @@ struct BoardTelemetryView: View {
             MetricRow(label: "board.trust.title", value: BoardFormat.hardwareTrust(sample.hardwareTrust))
             note("board.trust.note")
             MetricRow(label: "board.firmware", value: sample.details?.firmware ?? StationFormat.unknown, monospaced: true)
+            if let mask = sample.details?.uploadWithheld, mask <= 127 {
+                let sharing = switch mask {
+                case 0: String(localized: "setup.sharing.full")
+                case ObserverSetupConfig.limited: String(localized: "setup.sharing.limited")
+                default: String(localized: "setup.sharing.custom")
+                }
+                MetricRow(label: "setup.sharing.title", value: sharing)
+            }
             MetricRow(label: "board.uptime", value: StationFormat.uptime(seconds: sample.details?.uptimeMS.map { Double($0) / 1_000 }))
             if let rtc = sample.details?.rtc {
                 DisclosureGroup("board.rtc.title") {

@@ -156,7 +156,9 @@ func decodeNetwork(b []byte, uptime uint64) (*BoardNetwork, error) {
 		n.WiFi.Channel = &ch
 		n.WiFi.SecondaryChannel = &sc
 		s := fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[12], b[13], b[14], b[15], b[16], b[17])
-		n.WiFi.BSSID = &s
+		if s != "00:00:00:00:00:00" {
+			n.WiFi.BSSID = &s
+		}
 	}
 	if valid&2 != 0 {
 		r := int8(b[5])

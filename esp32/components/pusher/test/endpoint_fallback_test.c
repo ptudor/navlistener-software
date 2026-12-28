@@ -40,6 +40,7 @@ int main(void) {
     assert(!nav_endpoint_secondary_url("https://firmware.intsat.net:443@evil.invalid/a",other,sizeof other));
     assert(!nav_endpoint_secondary_url("http://firmware.intsat.net/a",other,sizeof other));
     assert(spool_init(1024));
+    assert(spool_set_sharing(0));
     s_cfg=(pusher_cfg_t){.host="in.intsat.net",.port=5580,.session="same-boot"};
     if (!setjmp(stop)) pusher_task(NULL);
     assert(attempts == 4 && destroyed == 3 && waits == 3);

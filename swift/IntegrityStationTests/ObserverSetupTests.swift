@@ -97,6 +97,7 @@ import Testing
     var calls: [String] = []
     var gate: ConnectionBarrier?
     var supportsTunnel = false
+    var uploadMask: UInt8?
     var supportsIdentity = false
     var commissioned: String?
     var identityError: ObserverSetupError?
@@ -126,6 +127,25 @@ import Testing
     }
     private var config: ObserverSetupConfig {
         ObserverSetupConfig(host: "collector.invalid", port: 5580, stationID: "roof", enrollmentToken: "ingest-token")
+    }
+
+    @Test func uploadSettingsUseTheBoardChoiceAndNeverFallBack() async throws {
+        let transport = SetupTransportStub()
+        let setup = ObserverProvisioner(transport: transport)
+        var selected = config
+        selected.withhold = ObserverSetupConfig.limited
+        await setup.connect(label)
+        await setup.provision(selected, ssid: "test", password: "")
+        #expect(!transport.calls.contains("config"))
+        transport.uploadMask = 0x7f
+        await setup.connect(label)
+        #expect(setup.uploadMask == 0x7f)
+        await setup.provision(config, ssid: "test", password: "")
+        #expect(!transport.calls.contains("config"))
+        await setup.provision(selected, ssid: "test", password: "")
+        #expect(transport.calls.contains("config"))
+        setup.cancel()
+        #expect(setup.uploadMask == nil)
     }
 
     @Test func wifiSuccessAndDisconnectBothRequireCollectorConfirmation() async {
@@ -333,4 +353,25 @@ PersistentKeepalive = 25
     #expect(!ObserverSetupConfirmation(stationID: "observer-s3", previousBoot: "boot-a", collectorTime: now).matches(payload))
     #expect(!ObserverSetupConfirmation(stationID: "other", previousBoot: nil, collectorTime: now).matches(payload))
     #expect(!ObserverSetupConfirmation(stationID: "observer-s3", previousBoot: nil, collectorTime: now.addingTimeInterval(2)).matches(payload))
+}
+
+@Test func sharingWireFormatAndCapabilities() throws {
+    func version(_ choices: [String]) -> [String: Any] {
+        ["prov": ["sec_ver": 2], "navfeeder": ["cap": ["nav-config-v1"] + choices]]
+    }
+    #expect(try ObserverSetupContract.uploadMask(version([])) == nil)
+    #expect(try ObserverSetupContract.uploadMask(version(["nav-sharing-v1-19"])) == ObserverSetupConfig.limited)
+    for invalid in [["nav-sharing-v1-+1"], ["nav-sharing-v1-80"], ["nav-sharing-v1-00", "nav-sharing-v1-19"], ["nav-sharing-v2-00"]] {
+        #expect(throws: ObserverSetupError.self) { try ObserverSetupContract.uploadMask(version(invalid)) }
+    }
+    var config = ObserverSetupConfig(host: "collector.invalid", port: 5580, stationID: "", enrollmentToken: "token")
+    let original = try config.encoded()
+    for mask in UInt8(0)...127 {
+        config.withhold = mask
+        let request = try config.encoded()
+        #expect(request.prefix(5) == Data([0x4e, 0x56, 0x46, 0x32, mask]))
+        #expect(request.dropFirst(5) == original.dropFirst(5))
+    }
+    config.withhold = 128
+    #expect(throws: ObserverSetupError.self) { try config.encoded() }
 }

@@ -35,6 +35,15 @@ int main(void)
     assert(!strcmp(config.station, "roof") && !strcmp(config.token, "enrollment-token"));
     assert(!config.wifi_ssid[0] && !config.wifi_pass[0] && !config.insecure);
 
+    assert(config.withhold == NETCFG_KEEP_SHARING);
+    data[3] = '2';
+    for (unsigned mask = 0; mask < 256; mask++) {
+        data[4] = mask;
+        assert(netcfg_prov_decode(data, size, &config, reason, sizeof reason) == (mask <= WITHHOLD_ALL));
+        if (mask <= WITHHOLD_ALL) assert(config.withhold == mask);
+    }
+    data[3] = '1';
+    data[4] = 0;
     // Every truncated prefix is rejected; the handler cannot accept a frame
     // whose length bytes refer beyond the encrypted BLE message.
     for (size_t n = 0; n < size; n++)

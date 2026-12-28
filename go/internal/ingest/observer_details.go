@@ -14,19 +14,20 @@ const TelemObserverDetails = 0x04
 // Missing components were not reported. Nil measurements mean unavailable, not zero.
 // No field can select an observer, organization, or publication scope.
 type ObserverDetails struct {
-	Attention     *BoardAttention      `json:"attention,omitempty"`
-	Version       uint8                `json:"version"`
-	Reason        uint8                `json:"reason"`
-	UptimeMS      uint64               `json:"uptime_ms"`
-	EventCount    uint32               `json:"event_count"`
-	EventUptimeMS uint64               `json:"event_uptime_ms"`
-	EventFlags    uint8                `json:"event_flags"`
-	EventStates   uint8                `json:"event_states"`
-	Environment   *BoardEnvironment    `json:"environment,omitempty"`
-	Heater        *BoardHumidityHeater `json:"humidity_heater,omitempty"`
-	Barometer     *BoardBarometer      `json:"barometer,omitempty"`
-	Thermocouple  *BoardThermocouple   `json:"thermocouple,omitempty"`
-	Motion        *BoardMotion         `json:"motion,omitempty"`
+	UploadWithheld *uint8               `json:"upload_withheld,omitempty"`
+	Attention      *BoardAttention      `json:"attention,omitempty"`
+	Version        uint8                `json:"version"`
+	Reason         uint8                `json:"reason"`
+	UptimeMS       uint64               `json:"uptime_ms"`
+	EventCount     uint32               `json:"event_count"`
+	EventUptimeMS  uint64               `json:"event_uptime_ms"`
+	EventFlags     uint8                `json:"event_flags"`
+	EventStates    uint8                `json:"event_states"`
+	Environment    *BoardEnvironment    `json:"environment,omitempty"`
+	Heater         *BoardHumidityHeater `json:"humidity_heater,omitempty"`
+	Barometer      *BoardBarometer      `json:"barometer,omitempty"`
+	Thermocouple   *BoardThermocouple   `json:"thermocouple,omitempty"`
+	Motion         *BoardMotion         `json:"motion,omitempty"`
 	// HumiditySensor is the part the manifest lists at 0x40: "hdc2080" or "hdc2022" (which
 	// chose the temperature formula behind hdc2080_c), "not_listed" (not measured, as on an
 	// unconfigured board) or "conflicting" (both listed; not measured).
@@ -141,6 +142,12 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 		v := b[off : off+n]
 		off += n
 		switch tag {
+		case 30:
+			if n != 2 || v[0] != 1 || v[1] > 127 {
+				continue
+			}
+			mask := v[1]
+			d.UploadWithheld = &mask
 		case 22:
 			var err error
 			d.Network, err = decodeNetwork(v, d.UptimeMS)

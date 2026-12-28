@@ -591,6 +591,15 @@ void app_main(void)
         nvf_commission_observer_id(commissioned.board_uid, board.observer);
     netcfg_set_board(board);
     bool provisioned = netcfg_load(&g_cfg, cfg_err, sizeof cfg_err);
+    if (provisioned) {
+        if (!spool_set_sharing(g_cfg.withhold)) {
+            ESP_LOGE(TAG, "cannot install upload settings, network disabled");
+            return;
+        }
+        ESP_LOGI(TAG, "collector sharing %s (withheld 0x%02x), local recorder independent",
+                 !g_cfg.withhold ? "Full" : g_cfg.withhold == SHARING_LIMITED ? "Limited" : "Custom",
+                 g_cfg.withhold);
+    }
     // A locked board never starts a portal with an unknown password. A
     // replacement additionally requires BOOT held during application startup
     // on an already unprovisioned board. Neither path runs a network service.

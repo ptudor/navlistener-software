@@ -84,7 +84,7 @@ static const char PORTAL_HTML_OPEN[] =
     "<title>navfeeder-esp setup</title>"
     "<style>body{font-family:sans-serif;max-width:32em;margin:2em auto;padding:0 1em}"
     "label{display:block;margin:.8em 0 .2em}input,textarea{width:100%;padding:.5em;box-sizing:border-box}"
-    "textarea{font-family:monospace}"
+    "textarea{font-family:monospace}fieldset{margin:1.5em 0}input[type=checkbox]{width:auto}"
     "button{margin-top:1.2em;padding:.7em 1.4em}</style>"
     "<h2>navfeeder-esp setup</h2>"
 #if CONFIG_NVF_OTA
@@ -163,6 +163,36 @@ static void restart_task(void *arg)
     esp_restart();
 }
 
+static esp_err_t portal_sharing(httpd_req_t *req)
+{
+    static const char *const labels[] = {
+        "Receiver position and height", "Satellite azimuth and elevation",
+        "Pseudorange residuals", "Raw pseudoranges", "Carrier phase",
+        "Signal strength (C/N0)", "Environmental sensors, including pressure",
+    };
+    uint8_t mask = netcfg_setup_withhold();
+    char line[256];
+    snprintf(line, sizeof line,
+        "<fieldset id=uploads><legend>Share with the collector</legend>"
+        "<input type=hidden name=sharing value=1>"
+        "<button type=button onclick='preset(0)'>Full</button> "
+        "<button type=button onclick='preset(%u)'>Limited</button>", SHARING_LIMITED);
+    esp_err_t err = httpd_resp_send_chunk(req, line, HTTPD_RESP_USE_STRLEN);
+    for (unsigned i = 0; err == ESP_OK && i < sizeof labels / sizeof labels[0]; i++) {
+        snprintf(line, sizeof line, "<label><input type=checkbox name=share%u value=1%s> %s</label>",
+                 i, mask & (1u << i) ? "" : " checked", labels[i]);
+        err = httpd_resp_send_chunk(req, line, HTTPD_RESP_USE_STRLEN);
+    }
+    if (err != ESP_OK) return err;
+    return httpd_resp_send_chunk(req,
+        "<p>Limited keeps receiver coordinates, raw ranges and phase off the collector. "
+        "Angles and residuals can still reveal location. Adjust individual checks as needed.</p>"
+        "<p>Broadcast navigation and station health stay on. P3 raw measurements require pseudoranges, phase and signal strength together. "
+        "The optional local recorder mirror is separate and unfiltered.</p></fieldset>"
+        "<script>function preset(m){document.querySelectorAll('#uploads input[type=checkbox]')"
+        ".forEach((box,i)=>box.checked=!(m&(1<<i)))}</script>", HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t root_get(httpd_req_t *req)
 {
     if (!nvf_socket_on_setup_ap(httpd_req_to_sockfd(req))) {
@@ -185,6 +215,7 @@ static esp_err_t root_get(httpd_req_t *req)
         err = httpd_resp_send_chunk(req, PORTAL_STATION_FIELD, HTTPD_RESP_USE_STRLEN);
     }
     if (err == ESP_OK) err = httpd_resp_send_chunk(req, PORTAL_HTML_CREDENTIAL, HTTPD_RESP_USE_STRLEN);
+    if (err == ESP_OK) err = portal_sharing(req);
     if (err == ESP_OK && board.sensor_settings) {
         char sensors[640];
         portal_sensor_fields(sensors, sizeof sensors);
@@ -201,7 +232,7 @@ static esp_err_t root_get(httpd_req_t *req)
 // (up to NETCFG_TUNNEL_CONF_CAP, likewise up to 3x encoded). A silently truncated body
 // would parse trailing fields wrong/empty rather than fail loudly, on a headless
 // provisioning flow where nobody is watching the response.
-#define SAVE_POST_BODY_CAP 4096
+#define SAVE_POST_BODY_CAP 4352
 
 // origin_ok validates the request came from our own portal page, not a cross-origin page
 // open in the operator's browser while it's joined to the provisioning AP : a plain
@@ -261,9 +292,9 @@ static esp_err_t save_post(httpd_req_t *req)
     // Every field of the record starts empty (netcfg_portal_decode): a POST that omits one
     // — a crafted request, or a stale page — must not commit whatever the development
     // Kconfig holds, which is what seeding the record from netcfg_load() did, and the
-    // compiled NVF_INSECURE default must not reach NVS. The stored record contributes only
-    // the tunnel profile, for a form that omits that field; netcfg_load's compiled fallback
-    // is a boot-path matter. The decoder refuses the whole POST before anything reaches
+    // compiled NVF_INSECURE default must not reach NVS. Older forms retain
+    // the stored tunnel and sharing settings when those sections are absent.
+    // The decoder refuses the whole POST before anything reaches
     // NVS, with the field named and no submitted bytes echoed, under the same rule
     // netcfg_load applies at boot — saving a config the boot path would reject is how a
     // unit ends up unprovisionable without a serial cable.

@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "src/spool.c" "src/spool_ring.c"
+    SRCS "src/spool.c" "src/spool_ring.c" "src/upload_filter.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES freertos heap esp_psram
+    PRIV_REQUIRES freertos heap esp_psram gnf1 sbf
 )

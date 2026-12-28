@@ -13,12 +13,14 @@
 #include <stdint.h>
 
 #include "../../../../common/board_uid.h" // NVF_BOARD_OBSERVER_SIZE
+#include "../../../../common/sharing.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define NETCFG_TUNNEL_KEY_LEN 32
+#define NETCFG_KEEP_SHARING 0x80 // older setup clients omit the choice, never stored
 
 // netcfg_tunnel_t is the optional WireGuard profile (ESP32-S3, NVF_WIREGUARD). Keys are
 // stored decoded so the record has one fixed layout and validation happens exactly once,
@@ -46,6 +48,7 @@ typedef struct {
     char token[129];     // bearer token
     char station[33];    // observer/station id; unused on a commissioned board (netcfg_station)
     bool insecure;       // skip TLS verification (dev only)
+    uint8_t withhold;
     netcfg_tunnel_t tunnel; // optional WireGuard profile; ignored unless enabled
 } netcfg_t;
 

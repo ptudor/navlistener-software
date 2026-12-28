@@ -20,7 +20,7 @@ typedef enum {
     NETCFG_PROV_ALREADY_SAVED = 5,
 } netcfg_prov_status_t;
 
-// Decodes the nav-config v1 binary request. Wi-Fi fields remain empty and are
+// Decodes the NVF1 or NVF2 nav-config request. Wi-Fi fields remain empty and are
 // supplied later by the standard ESP provisioning endpoint.
 bool netcfg_prov_decode(const uint8_t *data, size_t size, netcfg_t *out,
                         char *error, size_t error_cap);

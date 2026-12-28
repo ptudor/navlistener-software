@@ -194,3 +194,41 @@ func TestStationMeasurementSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestWithheldReceptionFields(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	s := New(4)
+	cfg, err := NewIntegrityConfig(integrity.DefaultProfile(), map[string]integrity.StationProfile{
+		"test": {Mode: integrity.ModeFixed, Position: &integrity.Surveyed{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetIntegrity(cfg)
+	s.Apply(gpsFrame(sf1Words(85), now))
+	s.Apply(gpsFrame(sf2Words(85, 205075516), now))
+	s.Apply(gpsFrame(sf3Words(85), now))
+	s.Propagate(now)
+	apply := func(raw []byte) *FeedPerRecv {
+		now = now.Add(time.Second)
+		frame, err := ingest.StoredFrame(ingest.StoredInput{Source: "test", Local: now, Origin: "rf", Kind: "reception", Raw: raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Apply(frame)
+		return s.FeedSVs(now)["G05@0"].Perrecv["test"]
+	}
+	// Hiding geometry takes precedence even when there is a survey.
+	row := apply([]byte{3, 6, 0, 1, 0, 5, 13, 47})
+	if row == nil || row.ElevDeg != nil || row.AziDeg != nil || row.PrResM != nil || row.Cn0DBHz == nil || *row.Cn0DBHz != 47 {
+		t.Fatalf("strength-only row: %+v", row)
+	}
+	row = apply([]byte{3, 32, 0, 1, 0, 5, 13, 30, 0, 123, 0, 0})
+	if row == nil || row.Cn0DBHz != nil || row.PrResM == nil || *row.PrResM != 0 || row.QI == nil {
+		t.Fatalf("missing strength and measured zero residual: %+v", row)
+	}
+	row = apply([]byte{3, 0x84, 0, 1, 0, 5, 47, 30, 0, 123})
+	if row == nil || row.PrResM != nil || row.Used != nil || row.QI != nil || row.Cn0DBHz == nil || *row.Cn0DBHz != 47 {
+		t.Fatalf("SBF sky inherited NAV-SAT evidence: %+v", row)
+	}
+}

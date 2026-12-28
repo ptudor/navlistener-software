@@ -207,8 +207,13 @@ type SatCN0 struct {
 	Cn0     int // dB-Hz
 	ElevDeg int // −90..+90; degrees
 	Used    bool
-	// Extended reports that the fields below were received: from a ReceptionData
-	// body version 2 or a dial-mode NAV-SAT. A version 1 body does not carry them.
+	// ReceptionData v3 may omit columns. Its projected SBF rows carry no
+	// NAV-SAT flags. Only tracked rows are sent when C/N0 is withheld.
+	NoStrength   bool `json:",omitempty"`
+	NoGeometry   bool `json:",omitempty"`
+	NoResidual   bool `json:",omitempty"`
+	ProjectedSBF bool `json:",omitempty"`
+	// Extended indicates a NAV-SAT quality, health and used-in-solution byte.
 	Extended bool
 	AziDeg   int // degrees, as the receiver reports it
 	PrResDM  int // pseudorange residual, 0.1 m

@@ -94,6 +94,10 @@ bool netcfg_validate_uplink(const netcfg_t *cfg, bool wired, char *err, size_t e
         set_err(err, errcap, "bearer token is empty");
         return false;
     }
+    if (cfg->withhold > WITHHOLD_ALL && cfg->withhold != NETCFG_KEEP_SHARING) {
+        set_err(err, errcap, "invalid sharing choice");
+        return false;
+    }
     // The tunnel is optional: a disabled profile carries no requirement, an enabled one
     // must be whole, or the observer would boot into a permanently half-configured uplink.
     if (cfg->tunnel.enabled && !netcfg_tunnel_validate(&cfg->tunnel, err, errcap)) return false;

@@ -75,6 +75,22 @@ int main(void)
     CHECK(!full.insecure, "full form: insecure is set although the form never asked for it");
     CHECK(!full.tunnel.enabled, "full form: a tunnel appeared from nowhere");
 
+    CHECK(full.withhold == NETCFG_KEEP_SHARING, "legacy form changed sharing");
+    for (unsigned mask = 0; mask <= WITHHOLD_ALL; mask++) {
+        char posted[256];
+        size_t used = snprintf(posted, sizeof posted, "%s&sharing=1", FULL);
+        for (unsigned i = 0; i < 7; i++)
+            if (!(mask & (1u << i))) used += snprintf(posted + used, sizeof posted - used, "&share%u=1", i);
+        netcfg_t settings = expect_accepted("sharing", posted, NULL);
+        CHECK(settings.withhold == mask, "sharing choice %u decoded as %u", mask, settings.withhold);
+    }
+    expect_refused("duplicate choice", "sharing=1&share2=1&share2=1", NULL, "sharing");
+    expect_refused("bad choice", "sharing=1&share4=2", NULL, "sharing");
+    expect_refused("missing section", "share4=1", NULL, "sharing");
+    expect_refused("future switch", "sharing=1&share7=1", NULL, "sharing");
+    expect_refused("duplicate section", "sharing=1&sharing=1", NULL, "sharing");
+    expect_refused("unknown version", "sharing=2", NULL, "sharing");
+
     // An omitted field is empty, never the compiled bench credential: the reason names the
     // field the boot path would reject.
     expect_refused("omitted token", "ssid=fieldnet&pass=x&host=collector.host.invalid&port=5580&station=s", NULL,

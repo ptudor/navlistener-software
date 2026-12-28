@@ -87,6 +87,7 @@ static void unexpected_pause(void){assert(false);}
 
 int main(void){
     assert(spool_init(1024));
+    assert(spool_set_sharing(0));
     s_cfg=(pusher_cfg_t){.host="collector",.port=443,.token="token",.station="station",.feed="ubx",.session="same-boot"};
     mode=FORWARD;
     while(produced<100)produce();

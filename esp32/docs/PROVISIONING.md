@@ -18,6 +18,64 @@ session inside a tunnel to the collector whenever the peer is up and falls back
 to the public collector endpoint otherwise
 ([WireGuard profile](#wireguard-profile)).
 
+## Collector sharing
+
+In the setup page or the Station app, open **Share with the collector**.
+Pick a preset, then adjust individual switches before saving. A checked
+switch allows that field when available. The selection applies after reboot.
+
+| Choice | What the observer sends |
+| --- | --- |
+| **Full** (default) | The existing feed for the installed receiver |
+| **Limited** | Satellite broadcasts, station health, signal strength, satellite angles, pseudorange residuals and environmental readings. Receiver coordinates, raw pseudoranges and carrier phase stay off the collector |
+| **Custom** | The fields you select, plus satellite broadcasts and basic station health |
+
+**Limited** keeps pressure, temperature and humidity available. Turn off
+**Satellite azimuth and elevation** or **Pseudorange residuals** independently
+if those fields are sensitive. Angles, residuals, timing and visibility can
+help infer a location. These choices do not anonymize the observer. Check
+which measurements and transfers are permitted before connecting. The
+station ID and connection address remain visible to the collector.
+
+The optional [LAN recorder](../README.md#record-native-receiver-data-on-the-lan)
+is independent and off by default. When explicitly enabled, it receives native
+receiver data including coordinates and raw measurements, even under Limited.
+Keep it off where local access is restricted. Local processing, the display
+and local diagnostics continue to work.
+
+### Receiver differences
+
+- The UBX upload carries broadcast words and processed receiver telemetry.
+  Enabling raw measurements does not start a new RAWX upload. Turning off
+  position removes the position and velocity block while retaining separate
+  receiver clock and status blocks.
+- On the P3, one native measurement block carries pseudoranges, carrier phase
+  and C/N0. It requires **all three** permissions. If any is off, the observer
+  sends only the permitted tracking information, with whole-degree angles
+  from visibility samples within five seconds. Restricted feeds also omit
+  receiver setup, extra measurements and other unreviewed diagnostic blocks.
+- Disabling position also removes the access point identifier and local
+  addresses from collector diagnostics. Disabling signal strength omits C/N0
+  samples and power reports. Disabling environmental sensors omits weather,
+  motion and sensor temperature readings. Receiver and power supply health
+  remain independent.
+
+### Changing or verifying the selection
+
+Firmware upgrades preserve the selection. Earlier configurations retain
+Full. To change it, have the network and enrollment credentials ready, use
+the ordinary eight-second BOOT setup reset and provision again. The reset
+clears those credentials and the recorder permission but keeps the upload
+selection. An older setup client leaves that selection in place. Erasing
+the entire configuration store loses it.
+
+The serial boot log reports Full, Limited or Custom and a hexadecimal mask.
+With an updated collector the private board diagnostics also show the choice.
+The setting controls future ESP32 uploads. It does not remove existing data,
+alter an independently configured station survey or set publication permissions.
+Update the collector first so it understands partial satellite reports.
+An older collector discards those reports and cannot show the selection.
+
 ## Device name and setup credential
 
 The setup SoftAP's SSID is:
@@ -258,14 +316,19 @@ Endpoint name: `nav-config`
 
 Maximum request size: 233 bytes, which also fits the Security 2 BLE transport limit.
 
+The observer advertises `nav-sharing-v1-XX` with the current two-digit
+hexadecimal withholding mask. A supporting client uses `NVF2` only with that
+capability. A legacy client uses `NVF1` and leaves the selection unchanged.
+Older firmware rejects `NVF2`. Never retry a restricted request as `NVF1`.
+
 The request is a byte string. Integer fields are unsigned and big-endian.
 String fields contain printable ASCII bytes (`0x20` through `0x7e`) without a
 terminating NUL.
 
 | Offset | Size | Value |
 | --- | ---: | --- |
-| 0 | 4 | ASCII `NVF1` |
-| 4 | 1 | Flags; must be zero |
+| 0 | 4 | ASCII `NVF1` or `NVF2` |
+| 4 | 1 | Zero in `NVF1`, withheld categories in `NVF2` |
 | 5 | 2 | Collector TCP port, 1–65535 |
 | 7 | 1 | Collector host length, 1–63 |
 | 8 | 1 | Station ID length, 0–32; see below |
@@ -273,6 +336,12 @@ terminating NUL.
 | 10 | variable | Collector host bytes |
 | next | variable | Station ID bytes |
 | next | variable | Enrollment token bytes |
+
+In `NVF2`, bits 0 through 6 withhold position, geometry, residuals,
+pseudorange, phase, signal strength and environmental readings respectively.
+Bit 7 is reserved and must be zero. Full is `0x00` and Limited is `0x19`.
+The browser submits `sharing=1` and one `shareN=1` for each enabled category.
+Unchecked categories are withheld.
 
 The frame must end exactly after the token. Unknown flags, control bytes,
 length mismatch, an empty host or token, and invalid ports are rejected. The

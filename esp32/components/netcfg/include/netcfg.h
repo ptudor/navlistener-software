@@ -38,6 +38,8 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap);
 // Generation of the active provisioned record. Zero for defaults, legacy
 // settings, an invalid record or after replacement until the next load.
 uint64_t netcfg_loaded_generation(void);
+// Previous choice on reconfiguration, SHARING_DEFAULT on first setup.
+uint8_t netcfg_setup_withhold(void);
 
 // Only the physical console can grant local receiver access. The permission
 // is separate from credentials and belongs to a single network generation.

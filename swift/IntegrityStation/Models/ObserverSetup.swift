@@ -86,20 +86,24 @@ struct ObserverSetupConfig: Sendable {
     let stationID: String
     let enrollmentToken: String
 
-    /// Exact NVF1 framing in esp32/docs/PROVISIONING.md. Never normalize tokens
+    // nil selects the legacy contract only on devices without sharing support.
+    var withhold: UInt8? = nil
+    static let limited: UInt8 = 0x19
+
+    /// Exact NVF1 / NVF2 framing in esp32/docs/PROVISIONING.md. Never normalize tokens
     /// or opaque station IDs, and never accept URLs in the host field. The station is
     /// empty for a commissioned observer, which names itself (`ObserverSetupIdentity`).
     func encoded() throws -> Data {
         let hostBytes = Array(host.utf8)
         let stationBytes = Array(stationID.utf8)
         let tokenBytes = Array(enrollmentToken.utf8)
-        guard port > 0, (1...63).contains(hostBytes.count),
+        guard (withhold ?? 0) <= 0x7f, port > 0, (1...63).contains(hostBytes.count),
               (0...32).contains(stationBytes.count), (1...128).contains(tokenBytes.count),
               [hostBytes, stationBytes, tokenBytes].allSatisfy({ $0.allSatisfy { (32...126).contains($0) } }),
               !host.contains("://"), !host.contains("/"), !host.contains("@"),
               !host.contains(" "), !host.contains("?"), !host.contains("#")
         else { throw ObserverSetupError.invalidConfig }
-        return Data([0x4e, 0x56, 0x46, 0x31, 0, UInt8(port >> 8), UInt8(port & 0xff),
+        return Data([0x4e, 0x56, 0x46, withhold == nil ? 0x31 : 0x32, withhold ?? 0, UInt8(port >> 8), UInt8(port & 0xff),
                      UInt8(hostBytes.count), UInt8(stationBytes.count), UInt8(tokenBytes.count)]
                     + hostBytes + stationBytes + tokenBytes)
     }
@@ -156,6 +160,21 @@ enum ObserverSetupContract {
               let capabilities = app["cap"] as? [String], capabilities.contains("nav-config-v1")
         else { return false }
         return true
+    }
+
+    // The firmware supplies the selection, including on first setup. Never
+    // default a malformed or repeated sharing capability to unrestricted.
+    static func uploadMask(_ version: [String: Any]?) throws -> UInt8? {
+        guard supports(version), let app = version?["navfeeder"] as? [String: Any],
+              let caps = app["cap"] as? [String] else { throw ObserverSetupError.incompatibleDevice }
+        let sharing = caps.filter { $0.hasPrefix("nav-sharing-") }
+        guard !sharing.isEmpty else { return nil }
+        let prefix = "nav-sharing-v1-"
+        guard sharing.count == 1, sharing[0].hasPrefix(prefix), sharing[0].count == prefix.count + 2,
+              sharing[0].suffix(2).allSatisfy(\.isHexDigit),
+              let mask = UInt8(sharing[0].suffix(2), radix: 16), mask <= 0x7f
+        else { throw ObserverSetupError.incompatibleDevice }
+        return mask
     }
 
     /// True when the device can report a commissioned name (nav-identity-v1). A device

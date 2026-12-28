@@ -2773,6 +2773,146 @@
         }
       }
     },
+    "setup.sharing.custom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom"
+          }
+        }
+      }
+    },
+    "setup.sharing.environment": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Environmental sensors, including pressure"
+          }
+        }
+      }
+    },
+    "setup.sharing.full": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full"
+          }
+        }
+      }
+    },
+    "setup.sharing.geometry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Satellite azimuth and elevation"
+          }
+        }
+      }
+    },
+    "setup.sharing.legacy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This firmware uploads the full feed. Update the observer before setup if you need to limit uploads."
+          }
+        }
+      }
+    },
+    "setup.sharing.limited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limited"
+          }
+        }
+      }
+    },
+    "setup.sharing.mirror": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Broadcast navigation and station health stay on. P3 raw measurements require pseudoranges, phase and signal strength together. The optional LAN mirror is separate and unfiltered."
+          }
+        }
+      }
+    },
+    "setup.sharing.note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limited excludes receiver coordinates, raw ranges and phase. Angles and residuals can still reveal location. Adjust individual switches as needed."
+          }
+        }
+      }
+    },
+    "setup.sharing.phase": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carrier phase"
+          }
+        }
+      }
+    },
+    "setup.sharing.position": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receiver position and height"
+          }
+        }
+      }
+    },
+    "setup.sharing.range": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raw pseudoranges"
+          }
+        }
+      }
+    },
+    "setup.sharing.residual": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pseudorange residuals"
+          }
+        }
+      }
+    },
+    "setup.sharing.strength": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signal strength (C/N0)"
+          }
+        }
+      }
+    },
+    "setup.sharing.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share with the collector"
+          }
+        }
+      }
+    },
     "setup.title": {
       "localizations": {
         "en": {

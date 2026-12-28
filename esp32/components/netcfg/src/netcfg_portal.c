@@ -27,6 +27,37 @@ static bool refuse(netcfg_t *out, char *err, size_t errcap, const char *why)
     return false;
 }
 
+// Only explicit checked boxes grant upload permission. A legacy form has
+// no sharing section and retains the board's previous choice.
+static bool sharing_fields(const char *body, uint8_t *mask)
+{
+    bool section = false;
+    uint8_t allowed = 0;
+    // The setup page emits literal sharing=1 and share0=1 ... share6=1.
+    // Reject duplicates, unknown switches and partial sections rather
+    // than interpreting an incomplete choice as a legacy grant.
+    for (const char *field = body; *field;) {
+        size_t n = strcspn(field, "&");
+        if (!strncmp(field, "shar", 4)) {
+            if (n == 9 && !memcmp(field, "sharing=1", 9)) {
+                if (section) return false;
+                section = true;
+            } else {
+                if (n != 8 || memcmp(field, "share", 5) || field[5] < '0' || field[5] > '6' ||
+                    memcmp(field + 6, "=1", 2)) return false;
+                uint8_t bit = 1u << (field[5] - '0');
+                if (allowed & bit) return false;
+                allowed |= bit;
+            }
+        }
+        field += n;
+        if (*field) field++;
+    }
+    if (!section && allowed) return false;
+    *mask = section ? WITHHOLD_ALL & ~allowed : NETCFG_KEEP_SHARING;
+    return true;
+}
+
 bool netcfg_portal_decode(const char *body, const netcfg_tunnel_t *stored, netcfg_t *out,
                           char *err, size_t errcap)
 {
@@ -36,6 +67,7 @@ bool netcfg_portal_decode(const char *body, const netcfg_tunnel_t *stored, netcf
     }
     memset(out, 0, sizeof *out);
     if (!body) return refuse(out, err, errcap, "no form");
+    if (!sharing_fields(body, &out->withhold)) return refuse(out, err, errcap, "invalid sharing choice");
 
     // Every negative result — too long, or malformed percent-encoding / a control byte —
     // refuses the whole POST. An absent field leaves its zeroed destination alone.

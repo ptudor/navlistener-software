@@ -1,5 +1,6 @@
 #include "spool.h"
 #include "spool_ring.h"
+#include "upload_filter.h"
 #include <stdlib.h>
 #include "sdkconfig.h"
 #include "esp_heap_caps.h"
@@ -10,6 +11,30 @@ static spool_ring_t g;
 static SemaphoreHandle_t mu;
 static SemaphoreHandle_t producer_gate;
 static bool external;
+static upload_filter_t filter;
+static uint8_t withheld = UINT8_MAX;
+
+bool spool_set_sharing(uint8_t mask)
+{
+    if (!mu || mask > WITHHOLD_ALL) return false;
+    xSemaphoreTake(mu, portMAX_DELAY);
+    bool first = withheld == UINT8_MAX;
+    if (first) withheld = mask;
+    xSemaphoreGive(mu);
+    return first;
+}
+
+// Both enqueue paths hold mu. No withheld bytes or sequence gaps can
+// reach a reconnect, a compressed batch or a different transport.
+static uint64_t enqueue(const uint8_t *data, uint32_t len, bool optional)
+{
+    if (data && len) {
+        len = upload_filter(&filter, withheld, &data, len);
+        if (!len) return 0;
+    }
+    return optional ? spool_ring_try_append(&g, data, len) : spool_ring_append(&g, data, len);
+}
+
 static bool allocate(size_t frames, size_t bytes, uint32_t caps)
 {
     if (!frames || frames > SIZE_MAX / sizeof(spool_slot_t) || !bytes || bytes > UINT32_MAX)
@@ -58,7 +83,7 @@ uint64_t spool_append(const uint8_t *data, uint32_t len)
 {
     xSemaphoreTake(producer_gate, portMAX_DELAY);
     xSemaphoreTake(mu, portMAX_DELAY);
-    uint64_t seq = spool_ring_append(&g, data, len);
+    uint64_t seq = enqueue(data, len, false);
     xSemaphoreGive(mu);
     xSemaphoreGive(producer_gate);
     return seq;
@@ -67,7 +92,7 @@ uint64_t spool_try_append(const uint8_t *data,uint32_t len)
 {
     if(!producer_gate || !mu || xSemaphoreTake(producer_gate,0)!=pdTRUE)return 0;
     if(xSemaphoreTake(mu,0)!=pdTRUE){xSemaphoreGive(producer_gate);return 0;}
-    uint64_t seq=spool_ring_try_append(&g,data,len);
+    uint64_t seq=enqueue(data, len, true);
     xSemaphoreGive(mu);xSemaphoreGive(producer_gate);return seq;
 }
 bool spool_pause_producers(uint64_t *final)

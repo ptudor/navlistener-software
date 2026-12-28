@@ -388,6 +388,9 @@ func (s *Store) applyRF(f *ingest.RawFrame) {
 	newList := (len(f.RF.Sats) > 0 || f.MsgType == ingest.TelemReceptionData) && !at.Before(st.satsAt)
 	if newList {
 		s.recordStationReceptionLocked(f.Source, at, f.RF.Sats)
+		if f.DisplayOnlyReception() {
+			return
+		}
 		st.satsAt, st.satsLocked = at, lockedSatellites(f.RF.Sats)
 		if st.satsLocked >= cn0MinSats {
 			st.hadSignals = true

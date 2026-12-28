@@ -134,12 +134,14 @@ func decodeJammingStats(b []byte) ([]RFBand, error) {
 }
 
 // EncodeReceptionData serializes per-SV NAV-SAT reception into a ReceptionData (0x01)
-// body. When every satellite carries the extended fields it writes body version 2
-// (encodeReceptionV2); otherwise version 1, so a version 1 input is never stored with
-// fields it did not carry.
+// body. Preserve any projection so a replay cannot invent measurements.
+// A mixed set of projections cannot be encoded in a single body.
 func EncodeReceptionData(sats []SatCN0) []byte {
 	extended := len(sats) > 0
 	for _, s := range sats {
+		if mask := s.projectionMask(); mask != 0 {
+			return encodeReceptionV3(sats, mask)
+		}
 		extended = extended && s.Extended
 	}
 	if extended {
@@ -237,6 +239,9 @@ func clampElev(deg int) int {
 // samples, bounds-checking the sat count against the body length before indexing.
 // Observers still sending version 1 remain accepted.
 func decodeReceptionData(b []byte) ([]SatCN0, error) {
+	if len(b) >= 4 && b[0] == 3 {
+		return decodeReceptionV3(b)
+	}
 	if len(b) >= 3 && b[0] == receptionVersion2 {
 		return decodeReceptionV2(b)
 	}
@@ -298,4 +303,130 @@ func decodeReceptionV2(b []byte) ([]SatCN0, error) {
 		}
 	}
 	return sats, nil
+}
+
+// The column mask uses the firmware's sharing bits. The top bit selects
+// projected SBF tracking rows, which have neither flags nor residuals.
+const (
+	noGeometry   = 1 << 1
+	noResidual   = 1 << 2
+	noStrength   = 1 << 5
+	projectedSBF = 1 << 7
+)
+
+func (s SatCN0) projectionMask() byte {
+	var mask byte
+	if s.NoGeometry {
+		mask |= noGeometry
+	}
+	if s.NoResidual {
+		mask |= noResidual
+	}
+	if s.NoStrength {
+		mask |= noStrength
+	}
+	if s.ProjectedSBF {
+		mask |= projectedSBF
+	}
+	return mask
+}
+
+func encodeReceptionV3(sats []SatCN0, mask byte) []byte {
+	size := projectedRowSize(mask)
+	if size == 0 {
+		return nil
+	}
+	for _, s := range sats {
+		if mask != s.projectionMask() || s.Extended == s.ProjectedSBF {
+			return nil
+		}
+	}
+	// Reuse the canonical flags, ordering, bounds and integer encoding.
+	v2 := encodeReceptionV2(sats)
+	out := make([]byte, 0, 4+size*int(binary.BigEndian.Uint16(v2[1:])))
+	out = append(out, 3, mask, v2[1], v2[2])
+	for row := v2[3:]; len(row) != 0; row = row[receptionSatLenV2:] {
+		out = append(out, row[0], row[1])
+		if mask&projectedSBF == 0 {
+			out = append(out, row[8])
+		}
+		if mask&noStrength == 0 {
+			out = append(out, row[2])
+		}
+		if mask&noGeometry == 0 {
+			out = append(out, row[3:6]...)
+		}
+		if mask&noResidual == 0 {
+			out = append(out, row[6:8]...)
+		}
+	}
+	return out
+}
+
+func projectedRowSize(mask byte) int {
+	const columns = noGeometry | noResidual | noStrength
+	if mask & ^byte(columns|projectedSBF) != 0 || mask&columns == 0 || mask&columns == columns ||
+		(mask&projectedSBF != 0 && mask&noResidual == 0) {
+		return 0
+	}
+	size := 2
+	if mask&projectedSBF == 0 {
+		size++
+	}
+	if mask&noStrength == 0 {
+		size++
+	}
+	if mask&noGeometry == 0 {
+		size += 3
+	}
+	if mask&noResidual == 0 {
+		size += 2
+	}
+	return size
+}
+
+func decodeReceptionV3(b []byte) ([]SatCN0, error) {
+	mask := b[1]
+	size := projectedRowSize(mask)
+	n := int(binary.BigEndian.Uint16(b[2:]))
+	if size == 0 || n > maxTelemSatsV2 || len(b) != 4+n*size {
+		return nil, ErrBadTelemetry
+	}
+	sats := make([]SatCN0, n)
+	for i := range sats {
+		row := b[4+i*size : 4+(i+1)*size]
+		s := SatCN0{GnssID: int(row[0]), SvID: int(row[1]), NoGeometry: mask&noGeometry != 0,
+			NoResidual: mask&noResidual != 0, NoStrength: mask&noStrength != 0, ProjectedSBF: mask&projectedSBF != 0,
+			ElevDeg: 127, AziDeg: -1}
+		row = row[2:]
+		if !s.ProjectedSBF {
+			flags := row[0]
+			if flags&0xc0 != 0 || flags&receptionHealthMask == receptionHealthMask {
+				return nil, ErrBadTelemetry
+			}
+			s.Extended, s.Used, s.Quality, s.Health = true, flags&1 != 0, int(flags>>1)&7, int(flags>>4)&3
+			row = row[1:]
+		}
+		if !s.NoStrength {
+			s.Cn0 = int(row[0])
+			row = row[1:]
+		}
+		if !s.NoGeometry {
+			s.ElevDeg = int(int8(row[0]))
+			s.AziDeg = int(int16(binary.BigEndian.Uint16(row[1:])))
+			row = row[3:]
+		}
+		if !s.NoResidual {
+			s.PrResDM = int(int16(binary.BigEndian.Uint16(row)))
+		}
+		sats[i] = s
+	}
+	return sats, nil
+}
+
+// Only complete NAV-SAT strength observations can update the receiver's
+// loss-of-signal history. Display samples must never simulate an outage.
+func (f *RawFrame) DisplayOnlyReception() bool {
+	return f.MsgType == TelemReceptionData && len(f.Bytes) >= 4 && f.Bytes[0] == 3 &&
+		f.Bytes[1]&(projectedSBF|noStrength) != 0
 }

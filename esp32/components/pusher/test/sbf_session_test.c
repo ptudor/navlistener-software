@@ -129,6 +129,7 @@ int main(int argc, char **argv)
     // A full TLS session needs internal RAM for AES and Wi-Fi. A PSRAM spool
     // must be able to drain while the internal heap is occupied.
     assert(spool_init(1024));
+    assert(spool_set_sharing(0));
     bool external = false;
     spool_memory_stats(NULL, NULL, &external);
     assert(external == have_psram);

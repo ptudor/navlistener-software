@@ -36,6 +36,10 @@ typedef struct {
 // PSRAM uses its configured frame/byte limits. Returns false on allocation failure.
 bool spool_init(size_t cap);
 
+// Before the provisioned upload settings are installed, nothing enters
+// the replay buffer. A change takes a reboot and a fresh session.
+bool spool_set_sharing(uint8_t withhold);
+
 // spool_append copies a record in, assigns the next sequence, and returns it. On overflow it
 // drops (and counts) the oldest records. Invalid/oversized records return 0 and
 // increment dropped without assigning a sequence. Thread-safe.

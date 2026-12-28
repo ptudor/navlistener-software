@@ -15,19 +15,25 @@
 #define CONFIG_NVF_INSECURE 0
 #endif
 #define NVS_NS "navfeeder"
-// One key, two accepted layouts. The key name predates the format-2 extension and is
-// kept so a record is still replaced in place (one blob, one transaction); the format
-// version field at offset 4 tells them apart. Format 1 (348 bytes) is read for records
-// written before the WireGuard profile existed and loads with the tunnel disabled;
-// every write uses format 2 (522 bytes). Firmware that predates format 2 fails closed on
-// it ("stored config unreadable") and reopens setup, which is the documented downgrade
-// behaviour for any unknown future format.
+// Older firmware will reject format 3 instead of reading credentials while
+// ignoring restrictions. Unrestricted configurations retain format 2.
 #define RECORD_KEY "config_v1"
 #define RECORD_V1_SIZE 348
-#define RECORD_SIZE 522
+#define RECORD_V2_SIZE 522
+#define RECORD_SIZE 523
+#define SHARING_OFFSET 518
 #define TUNNEL_OFFSET 344 // after the format-1 fields; 174 bytes, then the CRC
 static _lock_t storage_lock;
 static uint64_t loaded_generation;
+static uint8_t setup_withhold = SHARING_DEFAULT;
+
+uint8_t netcfg_setup_withhold(void)
+{
+    _lock_acquire(&storage_lock);
+    uint8_t mask = setup_withhold;
+    _lock_release(&storage_lock);
+    return mask;
+}
 
 uint64_t netcfg_loaded_generation(void)
 {
@@ -146,12 +152,13 @@ static bool decode_tunnel(const uint8_t *p, netcfg_tunnel_t *t)
     t->keepalive = (int)get_le(p + 172, 2);
     return true;
 }
-static void encode(uint8_t data[RECORD_SIZE], const netcfg_t *cfg, uint64_t generation, bool reset)
+static size_t encode(uint8_t data[RECORD_SIZE], const netcfg_t *cfg, uint64_t generation, bool reset, uint8_t mask)
 {
     memset(data, 0, RECORD_SIZE);
     memcpy(data, "NFC1", 4);
-    put_le(data + 4, 2, 2); // format version
-    put_le(data + 6, RECORD_SIZE, 2);
+    size_t size = mask ? RECORD_SIZE : RECORD_V2_SIZE;
+    put_le(data + 4, mask ? 3 : 2, 2);
+    put_le(data + 6, size, 2);
     put_le(data + 8, generation, 8);
     data[16] = reset;
     data[17] = cfg->insecure;
@@ -164,7 +171,9 @@ static void encode(uint8_t data[RECORD_SIZE], const netcfg_t *cfg, uint64_t gene
     FIELD(wifi_ssid); FIELD(wifi_pass); FIELD(host); FIELD(token); FIELD(station);
 #undef FIELD
     encode_tunnel(data + TUNNEL_OFFSET, &cfg->tunnel);
-    put_le(data + RECORD_SIZE - 4, record_crc(data, RECORD_SIZE - 4), 4);
+    if (mask) data[SHARING_OFFSET] = mask;
+    put_le(data + size - 4, record_crc(data, size - 4), 4);
+    return size;
 }
 static esp_err_t read_record(nvs_handle_t h, netcfg_t *out, uint64_t *generation, bool *reset)
 {
@@ -177,7 +186,7 @@ static esp_err_t read_record(nvs_handle_t h, netcfg_t *out, uint64_t *generation
     // both, so a truncated or foreign-format record can never pass a CRC over the wrong
     // span.
     uint64_t version = size >= 8 ? get_le(data + 4, 2) : 0;
-    size_t expect = version == 1 ? RECORD_V1_SIZE : version == 2 ? RECORD_SIZE : 0;
+    size_t expect = version == 1 ? RECORD_V1_SIZE : version == 2 ? RECORD_V2_SIZE : version == 3 ? RECORD_SIZE : 0;
     if (!expect || size != expect || memcmp(data, "NFC1", 4) ||
         get_le(data + 6, 2) != expect || get_le(data + 8, 8) == 0 ||
         data[16] > 1 || data[17] > 1 ||
@@ -189,11 +198,15 @@ static esp_err_t read_record(nvs_handle_t h, netcfg_t *out, uint64_t *generation
 #define FIELD(name) do { memcpy(out->name, data + offset, sizeof out->name); offset += sizeof out->name; } while (0)
     FIELD(wifi_ssid); FIELD(wifi_pass); FIELD(host); FIELD(token); FIELD(station);
 #undef FIELD
-    if (version == 2 && !decode_tunnel(data + TUNNEL_OFFSET, &out->tunnel)) return ESP_ERR_INVALID_STATE;
+    if (version >= 2 && !decode_tunnel(data + TUNNEL_OFFSET, &out->tunnel)) return ESP_ERR_INVALID_STATE;
     *generation = get_le(data + 8, 8);
     *reset = data[16];
     if (!terminated(out) || (!*reset && !netcfg_validate(out, NULL, 0))) return ESP_ERR_INVALID_STATE;
     if (*reset) memset(out, 0, sizeof *out);
+    if (version == 3) {
+        out->withhold = data[SHARING_OFFSET];
+        if (!out->withhold || out->withhold > WITHHOLD_ALL) return ESP_ERR_INVALID_STATE;
+    }
     return ESP_OK;
 }
 
@@ -256,6 +269,9 @@ bool netcfg_load(netcfg_t *out, char *err, size_t errcap)
     }
     bool valid = rc == ESP_OK && netcfg_validate(out, err, errcap);
     if (!valid) loaded_generation = 0;
+    if (rc != ESP_OK) setup_withhold = WITHHOLD_ALL;
+    else if (valid || out->withhold) setup_withhold = out->withhold;
+    else setup_withhold = SHARING_DEFAULT;
     _lock_release(&storage_lock);
     return valid;
 }
@@ -275,6 +291,14 @@ static esp_err_t replace(const netcfg_t *cfg, bool reset)
     // An explicitly supplied complete replacement or physical reset can repair
     // an invalid versioned record, but never turns a transient read error into
     // permission to write. Unknown future formats fail closed in netcfg_load.
+    uint8_t mask = cfg->withhold;
+    if (reset || mask == NETCFG_KEEP_SHARING) {
+        // No implicit grant on a corrupt record or when an older client
+        // re-enrolls a restricted board after a network reset.
+        if (rc == ESP_ERR_INVALID_STATE) mask = WITHHOLD_ALL;
+        else if (rc == ESP_OK) mask = prior.withhold;
+        else mask = SHARING_DEFAULT;
+    }
     if (rc == ESP_ERR_NVS_NOT_FOUND || rc == ESP_ERR_INVALID_STATE) { generation = 0; rc = ESP_OK; }
     // A missing or corrupt record restarts the generation counter. Remove
     // any older permission before a generation number can be reused.
@@ -282,9 +306,9 @@ static esp_err_t replace(const netcfg_t *cfg, bool reset)
     if (rc == ESP_OK && generation == UINT64_MAX) rc = ESP_ERR_INVALID_STATE;
     if (rc == ESP_OK) {
         uint8_t data[RECORD_SIZE];
-        encode(data, cfg, generation + 1, reset);
+        size_t size = encode(data, cfg, generation + 1, reset, mask);
         loaded_generation = 0; // even a failed transaction can leave a new record durable
-        rc = nvs_set_blob(h, RECORD_KEY, data, sizeof data);
+        rc = nvs_set_blob(h, RECORD_KEY, data, size);
         if (rc == ESP_OK) rc = nvs_commit(h);
     }
     nvs_close(h);

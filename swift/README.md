@@ -85,6 +85,11 @@ credential. Leaving setup removes the observer's network from the phone, which
 then rejoins its own. A label holding the ESP Provisioning BLE payload comes from
 an observer built for Bluetooth setup, and the app uses Bluetooth for it instead.
 
+On supported firmware, **Share with the collector** shows the observer’s
+current selection. Choose **Full**, **Limited** or adjust individual switches.
+The [sharing guide](../esp32/docs/PROVISIONING.md#collector-sharing) covers
+the fields, the separate LAN recorder and older firmware.
+
 Joining the setup network requires the Hotspot Configuration entitlement, which
 `project.yml` requests; with automatic signing Xcode enables the capability for
 your development team.

@@ -57,6 +57,7 @@ final class ESPObserverTransport: ObserverProvisioningTransport, @preconcurrency
     private var onDisconnect: (@Sendable () -> Void)?
     private var hasStartedSearch = false
     private(set) var supportsTunnel = false
+    private(set) var uploadMask: UInt8?
     private(set) var supportsIdentity = false
 
     func connect(label: ObserverSetupLabel) async throws {
@@ -92,6 +93,8 @@ final class ESPObserverTransport: ObserverProvisioningTransport, @preconcurrency
                                 case .connected:
                                     if self.supports(device) {
                                         let version = device.versionInfo as? [String: Any]
+                                        do { self.uploadMask = try ObserverSetupContract.uploadMask(version) }
+                                        catch { complete(.failure(.incompatibleDevice)); return }
                                         self.supportsTunnel = ObserverSetupContract.supportsTunnel(version)
                                         self.supportsIdentity = ObserverSetupContract.supportsIdentity(version)
                                         complete(.success(()))
@@ -199,6 +202,7 @@ final class ESPObserverTransport: ObserverProvisioningTransport, @preconcurrency
         device = nil
         label = nil
         supportsTunnel = false
+        uploadMask = nil
         supportsIdentity = false
         callback?()
     }

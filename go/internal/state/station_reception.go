@@ -135,7 +135,7 @@ func (s *Store) mergeStationReception(out map[string]FeedSV, now time.Time) {
 	for _, station := range stations {
 		for _, sat := range station.sats {
 			g := gnss.GNSSID(sat.GnssID)
-			if !g.Valid() || g == gnss.SBAS || !svIDInRange(g, sat.SvID) || sat.Cn0 <= 0 {
+			if !g.Valid() || g == gnss.SBAS || !svIDInRange(g, sat.SvID) || (sat.Cn0 <= 0 && !sat.NoStrength) {
 				continue
 			}
 			key := Key{G: g, Sv: sat.SvID, Sig: 0}.Name()
@@ -147,19 +147,29 @@ func (s *Store) mergeStationReception(out map[string]FeedSV, now time.Time) {
 			if per == nil {
 				continue
 			}
-			used := sat.Used
-			per.Used = &used
-			if sat.ElevDeg >= -90 && sat.ElevDeg <= 90 {
+			if sat.NoStrength {
+				per.Cn0DBHz = nil
+			}
+			if !sat.ProjectedSBF {
+				used := sat.Used
+				per.Used = &used
+			}
+			per.geometryWithheld = sat.NoGeometry
+			if !sat.NoGeometry && sat.ElevDeg >= -90 && sat.ElevDeg <= 90 {
 				elevation := float64(sat.ElevDeg)
 				per.ElevDeg = &elevation
 			}
 			if sat.Extended {
-				qi, residual := sat.Quality, float64(sat.PrResDM)/10
-				per.QI, per.PrResM = &qi, &residual
-				if sat.AziDeg >= 0 && sat.AziDeg < 360 {
-					azimuth := float64(sat.AziDeg)
-					per.AziDeg = &azimuth
+				qi := sat.Quality
+				per.QI = &qi
+				if !sat.NoResidual {
+					residual := float64(sat.PrResDM) / 10
+					per.PrResM = &residual
 				}
+			}
+			if (sat.Extended || sat.ProjectedSBF) && !sat.NoGeometry && sat.AziDeg >= 0 && sat.AziDeg < 360 {
+				azimuth := float64(sat.AziDeg)
+				per.AziDeg = &azimuth
 			}
 			out[key] = row
 		}
@@ -180,7 +190,7 @@ func (s *Store) mergeStationReception(out map[string]FeedSV, now time.Time) {
 		sv := gnss.ECEF{X: *row.XM, Y: *row.YM, Z: *row.ZM}
 		for id, per := range row.Perrecv {
 			position, ok := positions[id]
-			if !ok {
+			if !ok || per.geometryWithheld {
 				continue
 			}
 			az, elev := geo.AzEl(sv, geo.Geodetic{Lat: geo.Rad(position.LatDeg), Lon: geo.Rad(position.LonDeg), Height: position.HeightM}, ellipsoid)

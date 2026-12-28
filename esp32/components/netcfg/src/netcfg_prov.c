@@ -1,5 +1,6 @@
 #include "netcfg_prov.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -329,10 +330,12 @@ esp_err_t netcfg_prov_start(const netcfg_setup_credentials_t *credentials,
     // The app checks these capabilities before sending anything: a build without tunnel
     // support advertises no nav-tunnel-v1, so a profile is refused app-side, never dropped.
     // nav-identity-v1 says the station id may be left to the board's commissioning record.
+    static char sharing[24];
+    snprintf(sharing, sizeof sharing, "nav-sharing-v1-%02x", netcfg_setup_withhold());
 #if CONFIG_NVF_WIREGUARD
-    const char *capabilities[] = { "nav-config-v1", "nav-identity-v1", "nav-tunnel-v1" };
+    const char *capabilities[] = { "nav-config-v1", "nav-identity-v1", sharing, "nav-tunnel-v1" };
 #else
-    const char *capabilities[] = { "nav-config-v1", "nav-identity-v1" };
+    const char *capabilities[] = { "nav-config-v1", "nav-identity-v1", sharing };
 #endif
     const uint8_t capability_count = sizeof capabilities / sizeof capabilities[0];
     if ((err = network_prov_mgr_set_app_info("navfeeder", "1", capabilities, capability_count)) != ESP_OK ||

@@ -206,17 +206,18 @@ type FeedSV struct {
 // perrecv). It carries fresh receiver reception, derived look angles, and the
 // measured-iono fields described by docs/MATH.md §7.4.
 type FeedPerRecv struct {
-	observedAt    time.Time // exact observation time, used only while assembling the feed
-	AziDeg        *float64  `json:"azi_deg,omitempty"`
-	ElevDeg       *float64  `json:"elev_deg,omitempty"`
-	Cn0DBHz       *int      `json:"cn0_db_hz,omitempty"`
-	QI            *int      `json:"qi,omitempty"`
-	PrResM        *float64  `json:"prres_m,omitempty"`
-	Used          *bool     `json:"used,omitempty"`
-	LastSeenS     *int      `json:"last_seen_s,omitempty"`
-	IonoDelayM    *float64  `json:"iono_delay_m,omitempty"`
-	IonoPairSigID *int      `json:"iono_pair_sigid,omitempty"`
-	IonoCal       *int      `json:"iono_cal,omitempty"` // 0 = uncalibrated (receiver DCB not separated)
+	geometryWithheld bool
+	observedAt       time.Time // exact observation time, used only while assembling the feed
+	AziDeg           *float64  `json:"azi_deg,omitempty"`
+	ElevDeg          *float64  `json:"elev_deg,omitempty"`
+	Cn0DBHz          *int      `json:"cn0_db_hz,omitempty"`
+	QI               *int      `json:"qi,omitempty"`
+	PrResM           *float64  `json:"prres_m,omitempty"`
+	Used             *bool     `json:"used,omitempty"`
+	LastSeenS        *int      `json:"last_seen_s,omitempty"`
+	IonoDelayM       *float64  `json:"iono_delay_m,omitempty"`
+	IonoPairSigID    *int      `json:"iono_pair_sigid,omitempty"`
+	IonoCal          *int      `json:"iono_cal,omitempty"` // 0 = uncalibrated (receiver DCB not separated)
 }
 
 // GlobalFeed is the system-wide counters view (docs/OUTPUT.md §1.2). Per-

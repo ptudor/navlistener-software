@@ -138,7 +138,7 @@ static bool same(const netcfg_t *a, const netcfg_t *b)
 {
     return !strcmp(a->wifi_ssid,b->wifi_ssid) && !strcmp(a->wifi_pass,b->wifi_pass) &&
         !strcmp(a->host,b->host) && !strcmp(a->token,b->token) && !strcmp(a->station,b->station) &&
-        a->port == b->port && a->insecure == b->insecure && same_tunnel(&a->tunnel, &b->tunnel);
+        a->port == b->port && a->insecure == b->insecure && a->withhold == b->withhold && same_tunnel(&a->tunnel, &b->tunnel);
 }
 static uint32_t crc32_le(const unsigned char *p, size_t n)
 {
@@ -251,7 +251,7 @@ int main(void)
     assert(!netcfg_load(&out, NULL, 0) && !out.host[0] && !out.token[0]);
 
     // --- format 2: the optional WireGuard profile ---
-    // Every write is format 2 (522 bytes); a profile round-trips whole, a disabled one
+    // Unrestricted writes use format 2 (522 bytes), a profile round-trips whole, a disabled one
     // is stored as zeros, and the reset marker retires the profile with everything else.
     netcfg_t tunneled = next;
     tunneled.tunnel.enabled = true;
@@ -322,6 +322,35 @@ int main(void)
     // never loaded as a half-configured tunnel.
     fresh(); assert(netcfg_save(&tunneled) == ESP_OK); memset(durable + 344 + 33, 0, 32); seal(522);
     assert(!netcfg_load(&out, NULL, 0) && !out.host[0] && !out.tunnel.enabled);
+    // Switching upload policy and network is one transaction. A raw LAN
+    // recorder still needs separate, generation-bound console permission.
+    netcfg_t restricted = tunneled, legacy = next;
+    restricted.withhold = SHARING_LIMITED | WITHHOLD_ENVIRONMENT;
+    legacy.withhold = NETCFG_KEEP_SHARING;
+    fresh();
+    assert(netcfg_save(&legacy) == ESP_OK && netcfg_load(&out, NULL, 0) && same(&out, &next));
+    for (int fail = 1; fail <= 24; fail++) {
+        fresh();
+        assert(netcfg_save(&next) == ESP_OK);
+        step = 0; failure_step = fail; power_cut = true;
+        if (!setjmp(reboot)) (void)netcfg_save(&restricted);
+        failure_step = 0; power_cut = false;
+        assert(netcfg_load(&out, NULL, 0) && (same(&out, &next) || same(&out, &restricted)));
+    }
+    fresh();
+    assert(netcfg_save(&restricted) == ESP_OK && durable_size == 523 && durable[4] == 3);
+    assert(netcfg_load(&out, NULL, 0) && same(&out, &restricted));
+    assert(netcfg_mirror_save(1, peer) == ESP_OK && netcfg_mirror_load(1, setting));
+    assert(netcfg_reset_provisioning() == ESP_OK);
+    assert(!netcfg_load(&out, NULL, 0) && netcfg_setup_withhold() == restricted.withhold);
+    assert(netcfg_save(&legacy) == ESP_OK && netcfg_load(&out, NULL, 0));
+    assert(out.withhold == restricted.withhold && !netcfg_mirror_load(1, setting));
+    durable[518] ^= 1;
+    assert(!netcfg_load(&out, NULL, 0) && netcfg_setup_withhold() == WITHHOLD_ALL);
+    durable[518] = NETCFG_KEEP_SHARING; seal(523);
+    assert(!netcfg_load(&out, NULL, 0));
+    assert(netcfg_save(&legacy) == ESP_OK && netcfg_load(&out, NULL, 0) && out.withhold == WITHHOLD_ALL);
+    assert(netcfg_save(&next) == ESP_OK && netcfg_load(&out, NULL, 0) && !out.withhold);
     // A commissioned board saves and reloads a record with no station, since it names itself,
     // and still loads one stored before it was commissioned; netcfg_station ignores that one.
     netcfg_board_t commissioned = {0};

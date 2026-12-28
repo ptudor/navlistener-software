@@ -13,6 +13,7 @@ protocol ObserverProvisioningTransport: AnyObject {
     func disconnect()
     // True only once connected to a device that advertised the nav-tunnel-v1 capability.
     var supportsTunnel: Bool { get }
+    var uploadMask: UInt8? { get }
     // True only once connected to a device that advertised the nav-identity-v1 capability.
     var supportsIdentity: Bool { get }
 }
@@ -37,6 +38,7 @@ final class ObserverProvisioner {
     private(set) var message: String?
     private(set) var stationID: String?
     private(set) var supportsTunnel = false
+    private(set) var uploadMask: UInt8?
     /// Set when the connected observer is commissioned: it names itself, and the station ID
     /// field gives way to this name.
     private(set) var commissionedStationID: String?
@@ -64,6 +66,7 @@ final class ObserverProvisioner {
             try requireCurrent(operation)
             networks = scanned
             supportsTunnel = transport.supportsTunnel
+            uploadMask = transport.uploadMask
             commissionedStationID = commissioned
             stage = .ready
         } catch {
@@ -84,6 +87,8 @@ final class ObserverProvisioner {
             // A commissioned observer refuses a station ID; any other needs one.
             guard config.stationID.isEmpty == (commissionedStationID != nil)
             else { throw ObserverSetupError.invalidConfig }
+            guard (config.withhold == nil) == (uploadMask == nil)
+            else { throw ObserverSetupError.incompatibleDevice }
             let data = try config.encoded()
             let tunnelData = try tunnel?.encoded() // validate before sending anything
             if tunnel != nil && !supportsTunnel { throw ObserverSetupError.tunnelUnsupported }
@@ -137,6 +142,7 @@ final class ObserverProvisioner {
         networks = []
         stationID = nil
         supportsTunnel = false
+        uploadMask = nil
         commissionedStationID = nil
         stage = .idle
         message = nil

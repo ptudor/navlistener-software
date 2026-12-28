@@ -23,9 +23,10 @@ bool netcfg_prov_decode(const uint8_t *data, size_t size, netcfg_t *out,
 {
     if (!data || !out) return fail(error, error_cap, "missing request");
     memset(out, 0, sizeof *out);
-    if (size < REQUEST_HEADER_SIZE || memcmp(data, "NVF1", 4))
+    if (size < REQUEST_HEADER_SIZE || (memcmp(data, "NVF1", 4) && memcmp(data, "NVF2", 4)))
         return fail(error, error_cap, "bad request header");
-    if (data[4] != 0) return fail(error, error_cap, "unsupported flags");
+    bool sharing = data[3] == '2';
+    if (data[4] > (sharing ? WITHHOLD_ALL : 0)) return fail(error, error_cap, "unsupported flags");
 
     const unsigned port = (unsigned)data[5] << 8 | data[6];
     const size_t host_len = data[7];
@@ -52,6 +53,7 @@ bool netcfg_prov_decode(const uint8_t *data, size_t size, netcfg_t *out,
     memcpy(out->token, token, token_len);
     out->port = (int)port;
     out->insecure = false;
+    out->withhold = sharing ? data[4] : NETCFG_KEEP_SHARING;
 
     if (!netcfg_station_input_ok(out->station, error, error_cap)) {
         memset(out, 0, sizeof *out);

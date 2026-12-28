@@ -126,6 +126,7 @@ int test_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
 int main(void)
 {
     assert(spool_init(64));
+    assert(spool_set_sharing(0));
     s_cfg = (pusher_cfg_t){ .host = "collector.invalid", .port = 5580, .session = "same-boot",
                             .tunnel_host = "10.77.0.1", .tunnel_up = tunnel_up_stub };
     // Attempt 1 runs with the tunnel down. pusher_task never returns; the stubs drive the

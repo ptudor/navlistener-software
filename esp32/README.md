@@ -861,6 +861,16 @@ screening. See [Microchip's revision identification](https://onlinedocs.microchi
 [BMP581 register reference](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp581-ds004.pdf)
 and [INA3221 register reference](https://www.ti.com/lit/ds/symlink/ina3221.pdf).
 
+## Choose what to upload
+
+**Share with the collector** in the setup form and Station app defaults to
+**Full**. **Limited** withholds position, raw pseudoranges and carrier phase
+while keeping the sky plot, residuals and environmental sensors available.
+[Collector sharing](docs/PROVISIONING.md#collector-sharing) explains the seven
+switches, receiver differences and how to change or verify the selection.
+The ESP32 filters records before assigning sequence numbers or buffering them
+for replay. The LAN recorder below is independent of the upload selection.
+
 ## Record native receiver data on the LAN
 
 A provisioned ZED-X20P or mosaic-G5 P3 can serve two read-only TCP connections
@@ -1307,6 +1317,12 @@ legacy individual keys. Devices using legacy keys retain their effective
 configuration until the first complete save atomically migrates them; loading
 alone never writes storage. Previously mixed legacy credentials cannot be
 reconstructed automatically and should be explicitly reprovisioned.
+
+Format 1 (348 bytes) and format 2 (522 bytes, including the tunnel profile)
+load with Full sharing. Restricted configurations use format 3 (523 bytes),
+with the withholding mask at offset 518 before the checksum. Firmware that
+knows only formats 1 and 2 rejects this record and reopens setup. Do not
+reprovision with older firmware if the observer needs a restriction.
 
 The storage transaction relies on ESP-IDF 6.0 NVS's alternate blob chunk
 versions and final blob-index publication, not on `nvs_commit` rolling back

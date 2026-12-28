@@ -515,6 +515,25 @@ use §1, §2.1 and §2.2 for current coverage.
 | 0x08 | `QzssDcr` | QZSS L1S DC-report (disaster/crisis) — enrichment stream (derived from `QzsL1s`) |
 | 0x09 | `NavicText` | NavIC special/regional text message — enrichment stream (derived from `NavicNav`) |
 
+An ESP32 with [upload restrictions](../esp32/docs/PROVISIONING.md#collector-sharing)
+can send **ReceptionData v3**. Its header is version `3`, a one-byte mask
+and a big-endian 16-bit row count (at most 113). Each row starts with
+`gnssId, svId`. The next fields occur in this order.
+
+| Field | When present |
+| --- | --- |
+| v2 quality, health and used flags | Bit 7 clear (NAV-SAT) |
+| C/N₀, unsigned byte | Bit 5 clear |
+| Elevation, signed byte, and azimuth, signed big-endian 16-bit | Bit 1 clear |
+| Pseudorange residual, signed big-endian 16-bit in tenths of a metre | Bit 2 clear |
+
+No other mask bits are defined. At least one and at most two of bits 1, 2
+and 5 must be set. Bit 7 denotes a projected SBF tracking sample and requires
+bit 2. These samples and strength-free NAV-SAT rows carry display evidence
+only. They do not signal loss of reception. An omitted field takes no bytes.
+ObserverDetails tag 30 carries version `1` and the seven-bit upload mask
+reported by the observer. The collector treats it as private device status.
+
 Types `0x08`/`0x09` are reserved for *derived* enrichment records synthesized from the raw
 L1S/NavIC frames; they are not sent by the feeder, and the collector does not write them
 today: the disaster and crisis reports it reads from L1S are served in the `l1s` feed.

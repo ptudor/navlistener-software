@@ -103,6 +103,7 @@ final class BoardDetails: Codable, Sendable {
     let resources: BoardResources?
     let receiver: BoardReceiver?
     let firmware: String?
+    let uploadWithheld: UInt8?
     let timing: BoardTiming?
     let update: BoardUpdate?
     let reception: ReceptionAssessment?
@@ -111,6 +112,7 @@ final class BoardDetails: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case version, reason, environment, barometer, regulator, sht3x, hih8121, rtc, atecc, eeprom, resources, receiver, firmware, timing, update, reception, network
+        case uploadWithheld = "upload_withheld"
         case humidityHeater = "humidity_heater"
         case humiditySensor = "humidity_sensor"
         case pressureSensor = "pressure_sensor"

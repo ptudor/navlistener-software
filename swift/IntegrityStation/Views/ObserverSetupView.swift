@@ -20,6 +20,7 @@ struct ObserverSetupView: View {
     @State private var stationID = ""
     @State private var enrollmentToken = ""
     @State private var tunnelProfile = ""
+    @State private var withhold: UInt8 = 0
     @State private var message: String?
     @State private var scanning = false
     @State private var checking = false
@@ -41,6 +42,7 @@ struct ObserverSetupView: View {
                 if provisioner.stage == .ready || provisioner.stage == .configuring {
                     networkSection
                     collectorSection
+                    sharingSection
                     if provisioner.supportsTunnel { tunnelSection }
                     Section {
                         Button("setup.provision") {
@@ -190,6 +192,38 @@ struct ObserverSetupView: View {
         .disabled(provisioner.busy || checking)
     }
 
+    private func sharing(_ bit: UInt8) -> Binding<Bool> {
+        Binding(
+            get: { withhold & bit == 0 },
+            set: { allowed in
+                if allowed { withhold &= ~bit } else { withhold |= bit }
+            })
+    }
+
+    private var sharingSection: some View {
+        Section("setup.sharing.title") {
+            if provisioner.uploadMask != nil {
+                HStack {
+                    Button("setup.sharing.full") { withhold = 0 }
+                    Button("setup.sharing.limited") { withhold = ObserverSetupConfig.limited }
+                }
+                .buttonStyle(.bordered)
+                Text("setup.sharing.note").font(.caption).foregroundStyle(.secondary)
+                Toggle("setup.sharing.position", isOn: sharing(1))
+                Toggle("setup.sharing.geometry", isOn: sharing(2))
+                Toggle("setup.sharing.residual", isOn: sharing(4))
+                Toggle("setup.sharing.range", isOn: sharing(8))
+                Toggle("setup.sharing.phase", isOn: sharing(16))
+                Toggle("setup.sharing.strength", isOn: sharing(32))
+                Toggle("setup.sharing.environment", isOn: sharing(64))
+                Text("setup.sharing.mirror").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("setup.sharing.legacy").foregroundStyle(StationPalette.warning)
+            }
+        }
+        .disabled(provisioner.busy || checking)
+    }
+
     private var tunnelSection: some View {
         Section("setup.tunnel.title") {
             TextField("setup.tunnel.profile", text: $tunnelProfile, axis: .vertical)
@@ -207,6 +241,7 @@ struct ObserverSetupView: View {
         let label = ObserverSetupLabel(ver: "v1", name: name, username: name, pop: password, transport: labelTransport)
         await provisioner.connect(label)
         guard !Task.isCancelled, provisioner.stage == .ready else { return }
+        withhold = provisioner.uploadMask ?? 0
         if remember {
             do { try await credentials.remember(label) }
             catch { message = error.localizedDescription }
@@ -223,7 +258,8 @@ struct ObserverSetupView: View {
         let station = commissioned ?? stationID
         guard !station.isEmpty else { message = ObserverSetupError.invalidConfig.localizedDescription; return }
         let config = ObserverSetupConfig(host: host, port: port, stationID: commissioned == nil ? stationID : "",
-                                         enrollmentToken: enrollmentToken)
+                                         enrollmentToken: enrollmentToken,
+                                         withhold: provisioner.uploadMask == nil ? nil : withhold)
         do { _ = try config.encoded() } catch { message = error.localizedDescription; return }
         // Parse the optional WireGuard profile up front so a typo is caught before any BLE
         // traffic. An empty box means no tunnel; the field only appears when the device
