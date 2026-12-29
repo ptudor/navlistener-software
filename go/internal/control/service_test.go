@@ -23,6 +23,7 @@ import (
 	"github.com/ptudor/navlistener/internal/attestation"
 	"github.com/ptudor/navlistener/internal/authorization"
 	"github.com/ptudor/navlistener/internal/commissioning"
+	"github.com/ptudor/navlistener/internal/identity"
 )
 
 func recommission(t *testing.T, r Request, key *ecdsa.PrivateKey, change func(*commissioning.Statement)) Request {
@@ -226,6 +227,99 @@ func TestServiceIdentityAndImmutableEvidence(t *testing.T) {
 	r.ServiceApproval = "approved-service-1"
 	if _, _, err := b.service.Enroll(ctx, "operator", r); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A lock changes the MCU proof and commissioning record. Both operational
+// certificates still belong to the original secure element.
+func TestOpenToTrustedServiceWithExistingLeaves(t *testing.T) {
+	db := testDatabase(t)
+	b, open := dualRequest(t)
+	b.service.DB = db
+	ctx := context.Background()
+	h := &b.service.Manufacturers[0]
+	h.RegistryKeys = []string{b.ab.RegistryPath}
+	h.Registry = filepath.Join(t.TempDir(), "registry.json")
+	signer, err := commissioning.NewKeySigner(b.ab.RegistryKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installRegistry := func(r Request, seq uint64, profile string, generation uint32) {
+		t.Helper()
+		raw, err := hex.DecodeString(r.CommissioningRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := commissioning.Registry{
+			ManufacturerAuthorityID: r.ManufacturerAuthorityID, Sequence: seq,
+			IssuedAt: time.Now().UTC(), LedgerHead: fmt.Sprintf("%064x", seq),
+			Boards: []commissioning.RegistryBoard{{
+				BoardUIDKind: r.BoardUIDKind, BoardUID: r.BoardUID, ATECCSerial: r.ATECCSerial,
+				Status: "active", Profile: profile, Generation: generation, Record: base64.StdEncoding.EncodeToString(raw),
+			}},
+		}
+		data, err := commissioning.SignRegistry(reg, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(h.Registry, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installRegistry(open, 1, "open", 1)
+	if err := b.service.Initialize(ctx, b.config); err != nil {
+		t.Fatal(err)
+	}
+	first, oldToken, err := b.service.Enroll(ctx, "bench", open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := b.service.Validate(open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := recommission(t, open, b.ab.ManufacturerKeys[0], func(s *commissioning.Statement) {
+		s.Generation++
+		s.Profile = commissioning.ProfileTrusted
+		s.Security = commissioning.SecTrusted
+		s.MCUKeyAlg = commissioning.MCUKeyRSA3072PSS
+		s.MCUKeySHA256 = sha256.Sum256([]byte("test MCU public key"))
+		s.SecureBootKeys = sha256.Sum256([]byte("test boot keys"))
+	})
+	locked.HardwareValidation = "bench-sealed-2"
+	locked.ReplaceEnrollmentID = first
+	if _, err := b.service.Validate(locked); err == nil {
+		t.Fatal("accepted a generation ahead of the installed registry")
+	}
+	installRegistry(locked, 2, "trusted", 2)
+	if _, err := b.service.Validate(open); err == nil {
+		t.Fatal("accepted a superseded Open record")
+	}
+	next, newToken, err := b.service.Enroll(ctx, "bench", locked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next == first || newToken == "" || newToken == oldToken {
+		t.Fatal("service did not replace the enrollment and token")
+	}
+	t.Setenv("PGOPTIONS", "-c search_path="+db.Config().ConnConfig.RuntimeParams["search_path"])
+	provider, err := authorization.NewDatabase(ctx, os.Getenv("NAVLISTENER_CONTROL_TEST_DSN"), time.Second, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	if _, ok, err := provider.VerifyAuthorization(ctx, oldToken, open.ObserverID, "ubx"); err != nil || ok {
+		t.Fatalf("old token accepted or lookup failed: %v", err)
+	}
+	got, ok, err := provider.VerifyAuthorization(ctx, newToken, locked.ObserverID, "ubx")
+	if err != nil || !ok || got.EnrollmentID != next || got.CredentialTier != identity.CredentialHardwareMTLS ||
+		got.CoreAttestationFingerprint != original.Context.CoreAttestationFingerprint ||
+		got.CredentialFingerprint != original.Context.CredentialFingerprint ||
+		got.AlternateCredentialFingerprint != original.Context.AlternateCredentialFingerprint {
+		t.Fatalf("replacement lost the original hardware credentials: %v", err)
+	}
+	if got.HardwareTrust != identity.HardwareTrustNone || got.CommissioningFingerprint != "" {
+		t.Fatal("enrollment supplied a trust verdict before collector session proof")
 	}
 }
 
