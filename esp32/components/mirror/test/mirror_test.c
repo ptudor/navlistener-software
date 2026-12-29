@@ -4,6 +4,7 @@
 #include "ubx.h"
 #include <arpa/inet.h>
 #include <assert.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -142,6 +143,19 @@ static int dial(uint16_t port)
     return fd;
 }
 
+static void wait_readable(int fd)
+{
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    assert(poll(&p, 1, 2000) == 1 && (p.revents & POLLIN));
+}
+
+static unsigned accept_pending(mirror_server_t *s)
+{
+    // A local connect can return before the nonblocking listener sees the peer.
+    wait_readable(s->listener);
+    return mirror_poll(s, &bus);
+}
+
 static void sockets(void)
 {
     mirror_server_t s = {.listener = -1};
@@ -150,16 +164,16 @@ static void sockets(void)
     assert(s.listener >= 0);
     uint8_t b[64], raw[12] = {'$', '@', 0, 0, 0xbb, 0x0f, 12};
     int first = dial(c.port), second = dial(c.port);
-    assert(mirror_poll(&s, &bus) == 1 && mirror_poll(&s, &bus) == 2);
+    assert(accept_pending(&s) == 1 && accept_pending(&s) == 2);
     int third = dial(c.port);
-    assert(mirror_poll(&s, &bus) == 2 && recv(third, b, 1, 0) == 0);
+    assert(accept_pending(&s) == 2 && recv(third, b, 1, 0) == 0);
     close(third);
     mirror_sbf(&bus, raw, sizeof raw);
     assert(mirror_poll(&s, &bus) == 2);
     assert(recv(first, b, sizeof raw, MSG_WAITALL) == sizeof raw && !memcmp(b, raw, sizeof raw));
     assert(recv(second, b, sizeof raw, MSG_WAITALL) == sizeof raw && !memcmp(b, raw, sizeof raw));
     assert(send(first, "!", 1, 0) == 1);
-    for (int i = 0; i < 1000 && mirror_poll(&s, &bus) == 2; i++) {}
+    wait_readable(s.clients[0]);
     assert(mirror_poll(&s, &bus) == 1 && recv(first, b, 1, 0) == 0);
     close(first);
     uint8_t huge[8192] = {'$', '@', 0, 0, 0xbb, 0x0f, 0, 32};
@@ -168,7 +182,7 @@ static void sockets(void)
     close(second);
     s.peer = inet_addr("192.0.2.101");
     int wrong = dial(c.port);
-    assert(!mirror_poll(&s, &bus) && recv(wrong, b, 1, 0) == 0);
+    assert(!accept_pending(&s) && recv(wrong, b, 1, 0) == 0);
     close(wrong);
     mirror_stop(&s, &bus);
 }
