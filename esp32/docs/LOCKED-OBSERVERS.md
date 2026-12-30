@@ -26,6 +26,13 @@ The collector independently classified this NEO as `trusted` on two boots
 and stored board samples with its current commissioning fingerprint. It
 received navigation frames, valid 3D fixes and timing pulses on one boot.
 The NEO also authenticated after starting on a charger without a USB host.
+On charger power, factory 35 discovered Stable 37 and staged the signed
+image without a local pairing key. The automatic updater checked again
+one hour after discovery. A fresh Trusted session reported confirmed
+37 with no staged or failed release. The gaps were 14.90 seconds between
+board samples and 14.79 seconds between navigation frames. Valid 3D fixes,
+UTC and both timing pulses returned. This trial used the collector's stored
+reports. It did not verify a paired journal or change the factory slot.
 
 Both sealed pilots passed signed record readback, USB enrollment and local
 update pairing. Each installed signed Stable 37 from factory 36 over Wi-Fi
@@ -100,8 +107,12 @@ button for Wi-Fi recovery. Check the signed app descriptor before erasing the Op
 board and check the running build again before key generation. The approved
 lock installs the factory app, so an older Open arrival image needs no
 intermediate update just for enrollment. A locked board on build 35 needs
-supervised setup and a compatible signed OTA upgrade. Keep BOOT released
-on that build to avoid losing enrollment.
+supervised setup and a compatible signed OTA upgrade. An enrolled unit
+on automatic Stable can take that upgrade without local pairing. Keep
+it on a working network through discovery, the notice period, installation
+and a fresh collector check. Verify the **running** version before using
+recovery controls. Keep BOOT released on 35, including after a return
+to that factory image, to avoid losing enrollment.
 
 Recover the current encrypted firmware and metadata images from independent
 media. Compare hashes to the custody records, open copies read-only, derive
