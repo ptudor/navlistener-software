@@ -65,6 +65,15 @@ different bytes. Never substitute it for that release. Use an independently
 approved signed baseline and a compatible, higher signed OTA sequence for
 the catalog trial.
 
+For a new managed station, choose a reviewed production factory app with
+build number **36 or later** and verify that revision supports USB enrollment
+and Wi-Fi recovery. Check the signed app descriptor before erasing the Open
+board and check the running build again before key generation. The approved
+lock installs the factory app, so an older Open arrival image needs no
+intermediate update just for enrollment. A locked board on build 35 needs
+supervised setup and a compatible signed OTA upgrade. Keep BOOT released
+on that build to avoid losing enrollment.
+
 Recover the current encrypted firmware and metadata images from independent
 media. Compare hashes to the custody records, open copies read-only, derive
 each public key, and verify fresh non-image challenges against the independent
@@ -317,10 +326,32 @@ burning another block.
    using the current `replace_enrollment_id`, same observer and owner,
    mTLS requirement, and correct feed. Preserve the board core. Do not
    claim an ATECC or MCU replacement for an unchanged part. Record the new
-   receipt and provision the new token. Do not reuse superseded credentials.
+   activation receipt. Do not reuse superseded credentials.
    Coordinate the registry and enrollment cutover during this unit's service
    window. Never lower sequence floors to undo a partial cutover.
-4. Verify a new collector session directly. Require a healthy, matching
+4. After checking the installed serial and record, [load the new token over
+   private USB](COMMISSIONING.md#collector-enrollment). Require the exact
+   acknowledgement. If the response is lost, reconcile the outcome before
+   another write. Cold-start and open the browser setup page from the
+   private label. Check the commissioned name and fixed collector. A managed
+   site should only need the label, networking details and sharing choices.
+   Stop if the page still asks for a token.
+5. While the protected setup AP is available, pair local update control
+   separately. Verify the service computer is connected to the correct
+   board and routes `192.168.4.1` to that AP. Use a private per-device key
+   file with a verified encrypted backup. The command creates a key if
+   the file is missing and replaces any paired key on the board. Review
+   the path and obtain authorization before pairing.
+
+   ```sh
+   python esp32/tools/ota.py --device 192.168.4.1 pair --key-file "$PAIRING_KEY"
+   ```
+
+   Save site networking only after pairing. Verify station mode after a
+   restart, the Wi-Fi or wired link, a usable clock and authenticated
+   journal access on the LAN. A browser may refill a form locally. Check
+   the actual save response and boot diagnostics before re-entering secrets.
+6. Verify a new collector session directly. Require a healthy, matching
    registry, expected observer ID, current generation and fingerprint,
    hardware mTLS, **collector-computed `hardware_trust=trusted`**, and fresh
    durable observations. Check again after a power cycle, OTA, network reset,
@@ -328,7 +359,7 @@ burning another block.
    profile, a certificate alone, an aggregate count, and an online dashboard
    cannot establish the verdict. Test replay, wrong-session proofs, missing
    proofs, and superseded records only on an isolated test collector.
-5. Record a fresh post-commissioning bench result and both independent
+7. Record a fresh post-commissioning bench result and both independent
    evidence sources before returning this station to monitoring. Keep other
    stations reporting throughout. Pause rollout on a failure.
 
