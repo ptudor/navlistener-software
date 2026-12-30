@@ -23,10 +23,15 @@ generation and automatic sealing took about 36 seconds on that unit. Four
 reports after a power cycle matched the original sealed report, including
 the public key and encrypted context. The ROM confirmed the new key purpose.
 The collector independently classified this NEO as `trusted` on two boots
-and stored board samples with its current commissioning fingerprint.
+and stored board samples with its current commissioning fingerprint. It
+received navigation frames, valid 3D fixes and timing pulses on one boot.
+The NEO also authenticated after starting on a charger without a USB host.
 The X20 and P3 also reached sealed status and passed signed record readback
-and local receiver checks. Each design still needs the full acceptance
-checklist, including navigation, update interruptions and service recovery.
+and local receiver checks. The P3 retained its USB enrollment on a cold
+start, accepted local update pairing and authenticated as `trusted` with
+each of its two client certificates on separate connections. The collector
+received SBF navigation pages and measurements. These checks leave the full
+service checklist open, including update interruption and recovery.
 
 Qualify an S3 accepted at risk first, then one X20 and one mosaic-G5 P3
 separately, then the remaining designs one station at a time.
@@ -370,6 +375,14 @@ burning another block.
    opening it resets the board. Watch uptime and session continuity from
    the collector. A valid tracking report with zero satellites differs
    from a missing or stale report.
+
+   For SBF, counting rows in `nav_frames` also counts setup, status and
+   measurement blocks, including empty epochs. Count receiver-verified
+   navigation pages using the collector's
+   [SBF page checks](../../go/internal/ingest/sbf_navigation.go). Check
+   measured ranges, a position fix and pulses separately. A backlog can
+   drain quickly after a reconnect. Compare sample uptime, reception and
+   ingest times before declaring a steady live feed.
 8. Record a fresh post-commissioning bench result and both independent
    evidence sources before returning this station to monitoring. Keep other
    stations reporting throughout. Pause rollout on a failure.
