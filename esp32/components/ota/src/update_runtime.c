@@ -569,6 +569,14 @@ void nvf_update_control(const uint8_t *bytes,size_t length) {
 bool nvf_update_wire(uint8_t out[140]){if(!view_lock)return false;nvf_update_status_t s;nvf_update_status(&s);nvf_update_encode_status(&s,hardware_profile,out);return true;}
 bool nvf_update_busy(void){return atomic_load(&busy) || (jobs && uxQueueMessagesWaiting(jobs)>0);}
 bool nvf_update_claim(void){bool expected=false;return atomic_compare_exchange_strong(&busy,&expected,true);}
+bool nvf_update_claim_restart(void) {
+    if (!jobs || !storage_ready || !atomic_load(&confirmed) || nvf_update_busy() || !nvf_update_claim()) return false;
+    nvf_update_status_t s;
+    nvf_update_status(&s);
+    if (nvf_update_restart_allowed(&s)) return true;
+    nvf_update_release();
+    return false;
+}
 void nvf_update_release(void){atomic_store(&busy,false);}
 uint64_t nvf_update_discard_request(uint64_t release) {
     if(!jobs)return 0;
@@ -616,6 +624,7 @@ bool nvf_update_wire(uint8_t out[140]){(void)out;return false;}
 unsigned nvf_update_profile(void){return UP_PROFILE_TRUSTED;}
 bool nvf_update_busy(void){return false;}
 bool nvf_update_claim(void){return false;}
+bool nvf_update_claim_restart(void){return false;}
 void nvf_update_release(void){}
 uint64_t nvf_update_discard_request(uint64_t r){(void)r;return 0;}
 bool nvf_update_discard_result(uint64_t i,uint32_t *c){(void)i;(void)c;return false;}

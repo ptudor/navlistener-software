@@ -393,13 +393,18 @@ static void scrub_retired_values(void)
     (void)nvs_commit(h);
     nvs_close(h);
 }
+static bool confirmed_target(const uint8_t mac[6], const char *confirmation, const char *action)
+{
+    if (!mac || !confirmation) return false;
+    char target[sizeof "000000000000 WIFI-ONLY"];
+    int n = snprintf(target, sizeof target, "%02x%02x%02x%02x%02x%02x %s",
+                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], action);
+    return n > 0 && (size_t)n < sizeof target && !strcmp(confirmation, target);
+}
+
 esp_err_t netcfg_erase_enrollment(const uint8_t mac[6], const char *confirmation)
 {
-    if (!mac || !confirmation) return ESP_ERR_INVALID_ARG;
-    char target[sizeof "000000000000 CONFIRM"];
-    snprintf(target, sizeof target, "%02x%02x%02x%02x%02x%02x CONFIRM",
-             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    if (strcmp(confirmation, target)) return ESP_ERR_INVALID_ARG;
+    if (!confirmed_target(mac, confirmation, "CONFIRM")) return ESP_ERR_INVALID_ARG;
     const netcfg_t empty = {0};
     _lock_acquire(&storage_lock);
     esp_err_t rc = replace(&empty, RESET, 0, false);
@@ -440,13 +445,14 @@ esp_err_t netcfg_enroll(const char *observer, const char *token)
     return rc;
 }
 
-esp_err_t netcfg_reset_wifi(void)
+static esp_err_t reset_wifi(bool usb)
 {
     _lock_acquire(&storage_lock);
     if (!loaded_generation && !loaded_unversioned) {
-        // Already in setup. Even a repeated hold must leave the record alone.
+        // A repeated hold in setup is harmless. USB must not acknowledge a
+        // change when the station has no active settings to preserve.
         _lock_release(&storage_lock);
-        return ESP_OK;
+        return usb ? ESP_ERR_INVALID_STATE : ESP_OK;
     }
     nvs_handle_t h;
     esp_err_t rc = nvs_open(NVS_NS, NVS_READONLY, &h);
@@ -475,4 +481,15 @@ esp_err_t netcfg_reset_wifi(void)
     }
     _lock_release(&storage_lock);
     return rc;
+}
+
+esp_err_t netcfg_reset_wifi(void)
+{
+    return reset_wifi(false);
+}
+
+esp_err_t netcfg_usb_reset_wifi(const uint8_t mac[6], const char *confirmation)
+{
+    if (!confirmed_target(mac, confirmation, "WIFI-ONLY")) return ESP_ERR_INVALID_ARG;
+    return reset_wifi(true);
 }

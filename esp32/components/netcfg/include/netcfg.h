@@ -61,6 +61,9 @@ esp_err_t netcfg_save(const netcfg_t *cfg);
 // Wi-Fi reset takes enrollment only from the current persisted settings.
 esp_err_t netcfg_enroll(const char *observer, const char *token);
 esp_err_t netcfg_reset_wifi(void);
+// Attended USB reset of an active station only. Use a distinct confirmation
+// so changing just the verb can never turn Wi-Fi recovery into retirement.
+esp_err_t netcfg_usb_reset_wifi(const uint8_t mac[6], const char *confirmation);
 
 // Returns zero and an empty record unless a verified, pending enrollment
 // exists. Keep tokens and tunnel keys on the device. A setup save must

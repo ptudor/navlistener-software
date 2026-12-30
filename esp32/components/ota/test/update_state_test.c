@@ -28,6 +28,17 @@ static bool object_of(unsigned members) {
     free(canonical);uj_free(&doc);return true;
 }
 int main(void) {
+    for (unsigned state = 0; state <= UP_FAILED + 1; state++) {
+        nvf_update_status_t reset = {.state = state};
+        bool safe = state == UP_IDLE || state == UP_AVAILABLE || state == UP_CONFIRMED ||
+                    state == UP_ROLLED_BACK || state == UP_FAILED;
+        assert(nvf_update_restart_allowed(&reset) == safe);
+        reset.error = UP_STORAGE;
+        assert(!nvf_update_restart_allowed(&reset));
+        reset.error = UP_OK;
+        reset.staged.sequence = 42;
+        assert(!nvf_update_restart_allowed(&reset));
+    }
     uint8_t control[36],expected[140],actual[140];fixture("update-control-v1",control,36);fixture("update-status-v1",expected,140);
     nvf_update_command_t command;assert(nvf_update_decode_command(control,36,&command));
     assert(command.id==UINT64_C(9007199254740993) && command.release==UINT64_MAX-1 && command.generation==UINT64_C(0x102030405060708));

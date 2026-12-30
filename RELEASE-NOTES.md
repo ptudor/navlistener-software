@@ -1,5 +1,10 @@
 # Unreleased
 
+- Firmware 37 adds a USB command for enclosed ESP32 observers. Use
+  `commission reset-wifi <mcu_mac> WIFI-ONLY` to forget site Wi-Fi and
+  return to the protected setup page with enrollment intact. Check the
+  [service steps](esp32/docs/COMMISSIONING.md#collector-enrollment) first.
+
 - ESP32 observers have a dark setup page with an optional light theme.
   Enrolled stations need only site Wi-Fi in the browser. Setup checks the
   connection before saving. Hold BOOT until the green row flashes and release

@@ -180,11 +180,16 @@ has the same effect. The observer keeps its collector address, station ID,
 enrollment token, WireGuard profile, sharing selection and setup password.
 Authorize the LAN recorder again only if the new network is trusted.
 
+On firmware 37 and later, an operator with an enclosed station can use
+[`commission reset-wifi <mcu_mac> WIFI-ONLY`](COMMISSIONING.md#collector-enrollment)
+on native USB. It retains the same enrollment and restarts setup. Allow for
+loss of queued samples in RAM. Firmware 36 requires the physical button.
+
 **Check the installed firmware before using BOOT.** Earlier versions can
 erase the token. On those versions, update first or have a replacement
-token available. On current firmware only the
-[USB service command](COMMISSIONING.md#collector-enrollment) removes
-saved enrollment during ordinary operation.
+token available. The separate
+[`commission erase-enrollment` command](COMMISSIONING.md#collector-enrollment)
+removes the token.
 
 ## Browser setup
 

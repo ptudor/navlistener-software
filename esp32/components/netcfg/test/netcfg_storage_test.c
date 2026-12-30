@@ -389,6 +389,8 @@ int main(void)
            !pending.station[0] && !strcmp(pending.token, "unique-token"));
     before = writes;
     assert(netcfg_reset_wifi() == ESP_OK && writes == before);
+    const char *wifi_only = "020000a1b2c3 WIFI-ONLY";
+    assert(netcfg_usb_reset_wifi(mac, wifi_only) == ESP_ERR_INVALID_STATE && writes == before);
     assert(netcfg_save(&pending) != ESP_OK);
     netcfg_t altered = pending;
     strcpy(altered.host, "other.invalid");
@@ -418,7 +420,24 @@ int main(void)
     assert(netcfg_save_portal(&pending, gen) == ESP_OK && durable[4] == 2);
     assert(netcfg_save_portal(&altered, 0) != ESP_OK);
     assert(netcfg_load(&out, NULL, 0) && same(&pending, &out));
-    assert(netcfg_reset_wifi() == ESP_OK && netcfg_setup_enrollment(&out) == gen + 2);
+    assert(netcfg_mirror_save(gen + 1, peer) == ESP_OK);
+    before = writes;
+    assert(netcfg_usb_reset_wifi(NULL, wifi_only) == ESP_ERR_INVALID_ARG);
+    assert(netcfg_usb_reset_wifi(mac, NULL) == ESP_ERR_INVALID_ARG);
+    assert(netcfg_usb_reset_wifi(mac, "020000a1b2c4 WIFI-ONLY") == ESP_ERR_INVALID_ARG);
+    assert(netcfg_usb_reset_wifi(mac, "020000a1b2c3 wifi-only") == ESP_ERR_INVALID_ARG);
+    assert(netcfg_usb_reset_wifi(mac, "020000a1b2c3 WIFI-ONLY extra") == ESP_ERR_INVALID_ARG);
+    assert(netcfg_usb_reset_wifi(mac, "020000a1b2c3 CONFIRM") == ESP_ERR_INVALID_ARG);
+    assert(netcfg_erase_enrollment(mac, wifi_only) == ESP_ERR_INVALID_ARG);
+    assert(writes == before && netcfg_mirror_load(gen + 1, setting));
+    assert(netcfg_usb_reset_wifi(mac, wifi_only) == ESP_OK);
+    assert(!netcfg_mirror_load(gen + 1, setting));
+    assert(!netcfg_load(&out, NULL, 0) && netcfg_setup_enrollment(&out) == gen + 2);
+    assert(!out.wifi_ssid[0] && !out.wifi_pass[0] && !strcmp(out.token, "unique-token"));
+    assert(!strcmp(out.host, pending.host) && out.port == pending.port);
+    before = writes;
+    assert(netcfg_usb_reset_wifi(mac, wifi_only) == ESP_ERR_INVALID_STATE && writes == before);
+    assert(netcfg_save_portal(&pending, gen) != ESP_OK);
     assert(service_erase() == ESP_OK && !netcfg_setup_enrollment(&out) && !out.token[0]);
     assert(netcfg_save_portal(&pending, gen + 2) != ESP_OK); // stale POST after USB erase
     netcfg_set_board((netcfg_board_t){0});
@@ -436,12 +455,15 @@ int main(void)
     pending = restricted;
     memset(pending.wifi_ssid, 0, sizeof pending.wifi_ssid);
     memset(pending.wifi_pass, 0, sizeof pending.wifi_pass);
-    for (int fail = 1; fail <= 26; fail++) {
+    for (int usb = 0; usb < 2; usb++) for (int fail = 1; fail <= 26; fail++) {
         fresh();
         assert(netcfg_save(&restricted) == ESP_OK && netcfg_load(&out, NULL, 0));
         assert(netcfg_mirror_save(1, peer) == ESP_OK);
         step = 0; failure_step = fail; power_cut = true;
-        if (!setjmp(reboot)) (void)netcfg_reset_wifi();
+        if (!setjmp(reboot)) {
+            if (usb) (void)netcfg_usb_reset_wifi(mac, wifi_only);
+            else (void)netcfg_reset_wifi();
+        }
         failure_step = 0; power_cut = false;
         if (netcfg_load(&out, NULL, 0)) {
             assert(same(&out, &restricted));

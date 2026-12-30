@@ -46,6 +46,8 @@ unsigned nvf_update_profile(void);
 bool nvf_update_busy(void);
 // One exclusion gate for the repository worker and attended service recovery.
 bool nvf_update_claim(void);
+// A restart for local service must not interrupt a trial or staged update.
+bool nvf_update_claim_restart(void);
 void nvf_update_release(void);
 uint64_t nvf_update_discard_request(uint64_t release);
 bool nvf_update_discard_result(uint64_t id,uint32_t *records);

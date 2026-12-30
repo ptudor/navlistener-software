@@ -960,8 +960,10 @@ and sharing choice survive. Local recorder permission expires. On the NEO,
 short presses still cycle panel brightness. Earlier firmware can erase
 the token on release. Check the installed version before using BOOT.
 
-To remove enrollment, use the [confirmed USB service command](docs/COMMISSIONING.md#collector-enrollment).
-It requires the attached unit's MCU MAC and keeps hardware commissioning intact.
+On firmware 37 and later, [USB service](docs/COMMISSIONING.md#collector-enrollment)
+also supports `commission reset-wifi <mcu_mac> WIFI-ONLY` for enclosed units.
+It retains enrollment. Use `commission erase-enrollment` only to retire
+the token. Both commands require the attached unit's MCU MAC.
 
 Do not hold BOOT while resetting for this gesture. That enters the ROM downloader.
 On locked devices use [locked service and label recovery](docs/LOCKED-OBSERVERS.md).

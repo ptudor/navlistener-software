@@ -24,6 +24,8 @@ typedef struct {
     nvf_update_release_t available, staged;
 } nvf_update_status_t;
 
+// State check for an attended restart while the caller owns the update gate.
+bool nvf_update_restart_allowed(const nvf_update_status_t *s);
 bool nvf_update_decode_command(const uint8_t *,size_t,nvf_update_command_t *);
 // 1 new, 0 exact duplicate, -1 invalid/stale/expired. Callers persist the accepted
 // command before effects, and report telemetry for duplicates without replay.

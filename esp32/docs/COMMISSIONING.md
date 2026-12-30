@@ -58,6 +58,7 @@ CSR reply also prints the PEM request on the following lines.
 | `commission security` | read S3 protection flags, key purposes, and public boot digests |
 | `commission label` | query attended setup mode, MAC, and AP name. Use the [private label tool](LOCKED-OBSERVERS.md#4-recoverable-setup-and-the-device-key) for installation |
 | `commission enroll <observer-id> <token>` | [prepare an observer](#collector-enrollment) for Wi-Fi-only setup |
+| `commission reset-wifi <mcu_mac> WIFI-ONLY` | firmware 37 and later, forget site Wi-Fi, keep enrollment and restart setup |
 | `commission erase-enrollment <mcu_mac> CONFIRM` | retire local enrollment and network credentials and restart setup |
 | `update status` | read the running slot, layout, updater protections, and update state |
 | `commission serial [FACTORY-SERIAL]` | read or set the printed unit serial used for DHCP |
@@ -137,6 +138,29 @@ enroll`, then reload setup. The station stays in setup until the site
 network is saved. Confirm a collector session after installation. A token
 can be stored locally even if the collector would reject it.
 
+**Change site Wi-Fi over USB on firmware 37 and later.** Allow a service
+window. Opening USB can restart the observer. A restart loses unsent samples
+in RAM. Check the queue and the active enrollment first. Run
+`commission serial` and `commission report` on the attached station.
+Match the serial, observer and MCU MAC to the service record.
+Use `update status` to check the build
+and slot. Wait for confirmed firmware with no active or staged update.
+Use the twelve lowercase hex digits of `mcu_mac` without separators.
+
+```text
+commission reset-wifi <mcu_mac> WIFI-ONLY
+```
+
+Expect `NVF-COMMISSION-OK reset-wifi` and a restart. The command requires
+active settings. It uses the same storage operation as BOOT recovery and
+expires recorder access. Join with the existing label, open a fresh setup
+page and verify the enrolled ID and fixed destination without a token
+field. For delivery leave site Wi-Fi blank and disconnect. For a site
+change save the new network and check a fresh collector session and
+paired journal read. If the acknowledgement is missing, inspect the
+actual boot and setup state before any retry. Firmware 36 requires
+[physical BOOT recovery](PROVISIONING.md#wi-fi-recovery) for this operation.
+
 To retire or replace enrollment, first arrange any replacement token.
 Check `mcu_mac` in `commission report` on the attached device. Use its
 12 lowercase hex digits without separators and the literal uppercase
@@ -149,8 +173,8 @@ commission erase-enrollment <mcu_mac> CONFIRM
 This removes the local collector, token, manual name, tunnel, Wi-Fi and
 recorder permission, then restarts setup. It preserves the hardware identity,
 certificates, signed commissioning record, label, sharing choice and updater.
-Revoke the old token separately at the collector. For a network change, use
-[BOOT recovery](PROVISIONING.md#wi-fi-recovery) instead.
+Revoke the old token separately at the collector. Never use this retirement
+command to change Wi-Fi.
 
 ### The report
 

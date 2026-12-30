@@ -8,6 +8,7 @@
 //   commission security                     read protection flags and public digest slots
 //   commission label                        query the attended setup operation
 //   commission enroll <observer-id> <token> stage Intsat enrollment before Wi-Fi setup
+//   commission reset-wifi <mac> WIFI-ONLY   keep enrollment and restart setup
 //   commission erase-enrollment <mac> CONFIRM   retire network credentials and restart
 //   commission serial [FACTORY-SERIAL]      read or store the printed unit label
 //   commission csr                          print the slot-0 CSR in PEM
@@ -516,6 +517,25 @@ static void run(char *line)
         if (token) *token++ = 0;
         answer("enroll", netcfg_enroll(argument, token),
                "check the commissioned ID, token and enrollment state");
+    }
+    else if (!strcmp(command, "reset-wifi") && label_mode == LABEL_DISABLED) {
+        uint8_t mac[6];
+        if (!argument || esp_efuse_mac_get_default(mac) != ESP_OK) {
+            puts("NVF-COMMISSION-ERROR reset-wifi requires the MCU MAC and WIFI-ONLY");
+            return;
+        }
+        if (!nvf_update_claim_restart()) {
+            puts("NVF-COMMISSION-ERROR reset-wifi requires confirmed firmware and no pending update");
+            return;
+        }
+        esp_err_t err = netcfg_usb_reset_wifi(mac, argument);
+        answer("reset-wifi", err, err == ESP_ERR_INVALID_ARG ? "target or confirmation mismatch" :
+               "Wi-Fi reset not confirmed, check the active settings before retrying");
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+            esp_restart();
+        }
+        nvf_update_release();
     }
     else if (!strcmp(command, "erase-enrollment") && label_mode == LABEL_DISABLED) {
         uint8_t mac[6];

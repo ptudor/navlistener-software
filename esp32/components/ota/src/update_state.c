@@ -1,6 +1,12 @@
 #include "update_state.h"
 #include <string.h>
 
+bool nvf_update_restart_allowed(const nvf_update_status_t *s) {
+    if (s->staged.sequence || s->error == UP_STORAGE) return false;
+    return s->state == UP_IDLE || s->state == UP_AVAILABLE || s->state == UP_CONFIRMED ||
+           s->state == UP_ROLLED_BACK || s->state == UP_FAILED;
+}
+
 static uint64_t be64(const uint8_t *p){uint64_t n=0;for(unsigned i=0;i<8;i++)n=(n<<8)|p[i];return n;}
 static void put(uint8_t *p,uint64_t n,unsigned size){for(unsigned i=0;i<size;i++)p[i]=(uint8_t)(n>>(8*(size-1-i)));}
 bool nvf_update_decode_command(const uint8_t *p,size_t length,nvf_update_command_t *out) {

@@ -281,6 +281,13 @@ password or QR payload may appear on the locked console or status display.
   enrollment, commissioning record, device key and updater state survive.
   Enter the new Wi-Fi settings in the browser and verify a fresh collector
   session. Recheck local update pairing. Older releases can erase the token.
+- For an enclosed unit on firmware 37 or later, exercise
+  [USB Wi-Fi recovery](COMMISSIONING.md#collector-enrollment) separately.
+  Check refusal with a mismatched MAC, then use the verified MAC and
+  `WIFI-ONLY`. Check the same retained state after a cold restart.
+  Confirm the previous recorder permission is gone and a stale setup
+  submission cannot restore the old Wi-Fi. Never substitute enrollment
+  erasure on firmware 36.
 - For a lost label, first use the private copy. To replace it on a unit in
   setup mode, press BOOT **after** the ROM and second-stage button sampling
   but before application setup. Hold through both app samples one second
