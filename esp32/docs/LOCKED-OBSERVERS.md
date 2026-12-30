@@ -26,17 +26,29 @@ The collector independently classified this NEO as `trusted` on two boots
 and stored board samples with its current commissioning fingerprint. It
 received navigation frames, valid 3D fixes and timing pulses on one boot.
 The NEO also authenticated after starting on a charger without a USB host.
-The X20 and P3 also reached sealed status and passed signed record readback
-and local receiver checks. The P3 retained its USB enrollment on a cold
-start, accepted local update pairing and authenticated as `trusted` with
-each of its two client certificates on separate connections. The collector
-received SBF navigation pages and measurements. The P3 installed signed
-release 37 from Stable through its paired updater, confirmed the first OTA
-slot and returned with a fresh Trusted session. The gap between stored
-board samples was about 14 seconds. Its console refused a wrong MAC and
-accepted the Wi-Fi-only command for the correct MAC. The record, eFuses,
-protected storage and OTA slot matched after restart. A fix, GNSS timing
-and the interruption and recovery tests still need separate evidence.
+
+Both sealed pilots passed signed record readback, USB enrollment and local
+update pairing. Each installed signed Stable 37 from factory 36 over Wi-Fi
+without forcing a backlog discard. Both confirmed the first OTA slot and
+returned with fresh collector-verified Trusted sessions. The gap between
+stored board samples was 14.54 seconds on X20 and 13.98 seconds on P3.
+Both consoles refused a wrong MAC and accepted the Wi-Fi-only command for
+the correct MAC. The original commissioning record, eFuses, encrypted
+stores and OTA slot matched after restart. On charger power with USB
+data detached, the X20's original QR opened setup with blank site Wi-Fi,
+the enrolled ID and destination, and no token prompt. Repeat the same
+post-reset check on the P3.
+
+| Pilot | Receiver and mirror evidence | Still to verify |
+| --- | --- | --- |
+| X20 | 3D fixes with UTC, GNSS and RTC pulses, and stored UBX navigation. The mirror delivered 843 checksum-valid frames including 61 consecutive 1 Hz RAWX epochs with code, carrier phase and Doppler observations. | NavIC L5, wired operation and failover. The receiver acknowledged RAWX rate zero on restart. Capture that acknowledgement immediately after disabling the mirror as well. |
+| P3 | Trusted sessions on both client certificates. Stored SBF navigation pages and nonempty measurements. The mirror delivered 687 valid SBF blocks, including 69 measured epochs. | Position fix, GNSS pulse and investigation of the [receiver warning](SBF-RECEIVER-OBSERVATIONS.md). |
+
+Both mirror trials began and ended with permission off. The listener
+refused an alternate source, disconnected a writer and dropped a stalled
+reader while the other reader and collector continued receiving data.
+Address changes, reprovisioning, interrupted updates, rollback and
+recovery still require separate tests.
 
 Qualify an S3 accepted at risk first, then one X20 and one mosaic-G5 P3
 separately, then the remaining designs one station at a time.
@@ -375,6 +387,9 @@ burning another block.
    restart, the Wi-Fi or wired link, a usable clock and authenticated
    journal access on the LAN. A browser may refill a form locally. Check
    the actual save response and boot diagnostics before re-entering secrets.
+   On a wired-capable board without a cable, select Wi-Fi backup for
+   the bench test. Record which interface carried the traffic. Verify
+   wired operation and failover separately.
 
    Check access to the signed firmware catalog from the board while the
    bench network is available. The collector and firmware hosts authorize
@@ -408,6 +423,14 @@ burning another block.
    measured ranges, a position fix and pulses separately. A backlog can
    drain quickly after a reconnect. Compare sample uptime, reception and
    ingest times before declaring a steady live feed.
+
+   If a USB restart leaves the receiver tracking and the queue growing,
+   keep power applied. Review Wi-Fi association, address events, DNS errors,
+   collector connections and drops in order. In one X20 trial the radio
+   associated promptly but the address event and successful connection
+   took about four minutes. Check the paired network journal after the
+   link returns. Verify a fresh session, queue drainage and live cadence
+   before restarting for service.
 8. Record a fresh post-commissioning bench result and both independent
    evidence sources before returning this station to monitoring. Keep other
    stations reporting throughout. Pause rollout on a failure.
