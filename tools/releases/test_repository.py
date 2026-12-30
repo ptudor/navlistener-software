@@ -54,13 +54,15 @@ class RepositoryTests(unittest.TestCase):
             image=b"firmware fixture" * 50, boot_key_id="ab" * 32, provenance=b"{}", licenses=b"[]", notes=b"Test release\n")
 
     def client(self, expected=0, second=None, profile=None, family=None, now=None, second_now=None,
-               second_trusted=False, third=None, first=None, revision=None):
+               second_trusted=False, third=None, first=None, revision=None, channel=None):
         self.repo.publish_local()
         command = [str(CLIENT), str(first or self.directory), str(expected)]
         if second:
             command += [str(second[0]), str(second[1])]
         if profile:
             command.append(f"--profile={profile}")
+        if channel is not None:
+            command.append(f"--channel={channel}")
         if family is not None:
             command.append(f"--family={family}")
         if revision is not None:
@@ -76,6 +78,23 @@ class RepositoryTests(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
+
+    def test_device_client_checks_the_selected_channel_on_each_refresh(self):
+        for generation, channel in enumerate(CHANNELS, 7):
+            self.repo.set_channel(channel, 31, "releases/31.json", generation=generation)
+        self.repo.online()
+        self.repo.publish_local()
+        first = shutil.copytree(self.directory, self.directory.parent / "first")
+        self.repo.set_channel("stable", 31, "releases/31.json", generation=10)
+        self.repo.online()
+        for channel, generations in (("stable", [7, 10]), ("canary", [8, 8]), ("lab", [9, 9]), (None, [9, 9])):
+            with self.subTest(channel=channel):
+                output = self.client(first=first, second=(self.directory, 0), channel=channel)
+                self.assertEqual([int(line.split("=")[1]) for line in output.splitlines()
+                                  if line.startswith("generation=")], generations)
+        for options in (["--channel="], ["--channel=preview"], ["--channel=lab", "--channel=stable"]):
+            result = subprocess.run([str(CLIENT), str(first), "0", *options], capture_output=True)
+            self.assertEqual(result.returncode, 2)
 
     def test_same_release_new_signed_generation(self):
         self.repo.set_channel("lab", 31, "releases/31.json", generation=7)
@@ -339,12 +358,14 @@ class RepositoryTests(unittest.TestCase):
         self.client(4001)
 
     def test_universal_release_fits_every_board(self):
-        # "" is a device whose manifest names no board: only a universal release fits it.
-        self.client(3002, family="")
-        self.client(3002, family="gnss-color-max")
+        # The initial release is NEO-only. An empty family means the manifest names no board.
+        self.assertIn("sequence=31", self.client())
+        others = ("gnss-color-zed-x20", "gnss-color-max", "gnss-color-mosaic-p3", "")
+        for family in others:
+            self.client(3002, family=family)
         self.repo.add_release(board_family="gnss-color", sequence=32, version="0.1.1", revision="b" * 40, image=b"image",
             boot_key_id="ab" * 32, provenance=b"{}", licenses=b"[]", notes=b"notes")
-        for family in ("gnss-color-neo", "gnss-color-zed-x20", "gnss-color-max", "gnss-color-mosaic-p3", ""):
+        for family in (None, "gnss-color-neo", *others):
             self.assertIn("sequence=32", self.client(family=family))
 
     def test_wrong_board_layout(self):

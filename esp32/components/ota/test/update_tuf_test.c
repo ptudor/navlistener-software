@@ -40,10 +40,12 @@ int main(int argc,char **argv) {
     assert(fetch(NULL,"metadata/1.root.json",8192,&bytes,&length)==UP_OK);
     uint64_t expires=0;nvf_tuf_trust_t trust;nvf_tuf_io_t io={.valid_until=&expires,.fetch=fetch,.sha256=sha,.public_key=public_key,.verify=verify,.save=save};
     unsigned profile=UP_PROFILE_TEST;
+    unsigned channel=UP_LAB-UP_STABLE;
+    bool channel_given=false;
     uint16_t hardware_revision = 1;
     // --family= sets the device's board family; empty is a device whose manifest names none.
     // --now= sets the device clock in Unix seconds, so a repository can be checked past an expiry.
-    const char *family="gnss-color-neo";bool family_given=false;uint64_t now=1800000000;
+    const char *family="gnss-color-neo";uint64_t now=1800000000;
     // --second-now= sets the device clock for the second refresh, --second-trusted marks it as
     // the board's GNSS/RTC time rather than SNTP, and --third=<expected> runs a third refresh
     // at the harness's correct time against the second directory.
@@ -59,8 +61,16 @@ int main(int argc,char **argv) {
             profile=nvf_update_catalog(hw);
             assert(profile && nvf_update_catalog_path(profile));
             assert(!strcmp(nvf_update_catalog_path(profile), hw==UP_PROFILE_TEST ? "/firmware/test/v1/" : "/firmware/v1/"));
+        } else if(!strncmp(option,"--channel=",10)) {
+            if(channel_given)return 2;
+            channel_given=true;
+            const char *name=option+10;
+            if(!strcmp(name,"stable"))channel=0;
+            else if(!strcmp(name,"canary"))channel=UP_CANARY-UP_STABLE;
+            else if(!strcmp(name,"lab"))channel=UP_LAB-UP_STABLE;
+            else return 2;
         } else if(!strncmp(option,"--family=",9)) {
-            family=option[9]?option+9:NULL;family_given=true;
+            family=option[9]?option+9:NULL;
         } else if (!strncmp(option, "--revision=", 11)) {
             const char *value = option + 11;
             char *end;
@@ -83,32 +93,22 @@ int main(int argc,char **argv) {
     nvf_update_device_t device={.now=now,.hardware_known=true,.hardware_revision=hardware_revision,.layout=3,.profile=profile,
         .board_family=family,.board_uid={0,3,16,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}};
     nvf_update_release_t result;
-    nvf_tuf_trust_t initial=trust;
-    err=nvf_tuf_refresh(&trust,2,&device,&result,&io);
+    err=nvf_tuf_refresh(&trust,channel,&device,&result,&io);
     assert(err ? expires==0 : expires>now && expires<UINT64_MAX);
     printf("refresh=%d sequence=%llu saves=%u\n",err,(unsigned long long)result.sequence,saves);
     if(err==UP_OK)printf("generation=%llu\n",(unsigned long long)result.generation);
-    if(err==UP_OK && !family_given){
-        // A release for one board is never eligible on another. These extra refreshes
-        // must not disturb the persisted state the second-refresh case reads.
-        nvf_tuf_trust_t kept=persisted,other=initial;unsigned kept_saves=saves;
-        nvf_update_device_t zed=device;nvf_update_release_t ignored;
-        zed.board_family="gnss-color-zed-x20";assert(nvf_tuf_refresh(&other,2,&zed,&ignored,&io)==UP_INELIGIBLE);
-        other=initial;zed.board_family=NULL;assert(nvf_tuf_refresh(&other,2,&zed,&ignored,&io)==UP_INELIGIBLE);
-        persisted=kept;saves=kept_saves;
-    }
     if(err!=atoi(argv[2]))return 1;
     if(argc>3) {
         trust=persisted;directory=argv[3];
         if(second_now)device.now=second_now;
         device.now_trusted=second_trusted;
-        err=nvf_tuf_refresh(&trust,2,&device,&result,&io);
+        err=nvf_tuf_refresh(&trust,channel,&device,&result,&io);
         printf("second=%d trusted_time=%llu\n",err,(unsigned long long)persisted.trusted_time);
         if(err==UP_OK)printf("generation=%llu\n",(unsigned long long)result.generation);
         if(err!=atoi(argv[4]))return 1;
         if(!third_given)return 0;
         trust=persisted;device.now=1800000000;device.now_trusted=false;
-        err=nvf_tuf_refresh(&trust,2,&device,&result,&io);
+        err=nvf_tuf_refresh(&trust,channel,&device,&result,&io);
         printf("third=%d trusted_time=%llu\n",err,(unsigned long long)persisted.trusted_time);
         return err==third?0:1;
     }

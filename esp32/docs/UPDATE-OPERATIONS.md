@@ -50,13 +50,20 @@ root, point `CANDIDATE` at the prepared transaction's `candidate` directory and
 `BOARD_FAMILY` and `BOARD_REVISION` from the board manifest, for example
 `gnss-color-zed-x20` and `2` for X20 revision B. This runs the firmware's
 metadata verifier on the host with layout 3 and today's clock. Expect
-`refresh=0` and the intended release sequence.
+`refresh=0`, the intended release sequence and the signed channel generation.
+The host verifier defaults to Lab. For a promotion, select each affected
+channel explicitly with `--channel=stable`, `--channel=canary` or
+`--channel=lab`. Test each supported board family and revision with both
+`--hardware=open` and `--hardware=trusted`. Use the firmware family from the
+board manifest, such as `gnss-color-mosaic-p3` for the P3. Omitting
+`--family` selects a NEO. Channels can select the same image with
+different generations.
 
 ```sh
 make -C esp32/components/ota/test tuf-client
 cmp "$FIELD_ROOT" "$CANDIDATE/metadata/1.root.json" &&
   esp32/components/ota/test/build/update_tuf_test "$CANDIDATE" 0 \
-    --hardware=open --family="$BOARD_FAMILY" --revision="$BOARD_REVISION" --now="$(date +%s)"
+    --channel=lab --hardware=open --family="$BOARD_FAMILY" --revision="$BOARD_REVISION" --now="$(date +%s)"
 ```
 
 **Offline USB update of a commissioned Open board.** In the pinned ESP-IDF
