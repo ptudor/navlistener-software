@@ -30,8 +30,13 @@ The X20 and P3 also reached sealed status and passed signed record readback
 and local receiver checks. The P3 retained its USB enrollment on a cold
 start, accepted local update pairing and authenticated as `trusted` with
 each of its two client certificates on separate connections. The collector
-received SBF navigation pages and measurements. These checks leave the full
-service checklist open, including update interruption and recovery.
+received SBF navigation pages and measurements. The P3 installed signed
+release 37 from Stable through its paired updater, confirmed the first OTA
+slot and returned with a fresh Trusted session. The gap between stored
+board samples was about 14 seconds. Its console refused a wrong MAC and
+accepted the Wi-Fi-only command for the correct MAC. The record, eFuses,
+protected storage and OTA slot matched after restart. A fix, GNSS timing
+and the interruption and recovery tests still need separate evidence.
 
 Qualify an S3 accepted at risk first, then one X20 and one mosaic-G5 P3
 separately, then the remaining designs one station at a time.
@@ -74,8 +79,12 @@ approved signed baseline and a compatible, higher signed OTA sequence for
 the catalog trial.
 
 For a new managed station, choose a reviewed production factory app with
-build number **36 or later** and verify that revision supports USB enrollment
-and Wi-Fi recovery. Check the signed app descriptor before erasing the Open
+build number **37 or later** and verify that revision supports USB enrollment
+and USB Wi-Fi recovery. Keeping both commands in the factory slot also
+makes them available after rollback to that image. Already sealed boards
+on 36 support USB enrollment and can update through the signed catalog.
+On those boards the factory slot stays at 36 and needs the physical BOOT
+button for Wi-Fi recovery. Check the signed app descriptor before erasing the Open
 board and check the running build again before key generation. The approved
 lock installs the factory app, so an older Open arrival image needs no
 intermediate update just for enrollment. A locked board on build 35 needs
@@ -366,6 +375,15 @@ burning another block.
    restart, the Wi-Fi or wired link, a usable clock and authenticated
    journal access on the LAN. A browser may refill a form locally. Check
    the actual save response and boot diagnostics before re-entering secrets.
+
+   Check access to the signed firmware catalog from the board while the
+   bench network is available. The collector and firmware hosts authorize
+   clients separately. If the updater reports a network error, check the
+   client certificate result and HTTP status on the configured firmware
+   hosts. For HTTP 403 after a verified handshake, check authorization of
+   that station ID before changing any credentials. Confirm channel,
+   release, check time and status on the board. A successful fetch by the
+   release workstation only proves access for its own client identity.
 6. Verify a new collector session directly. Require a healthy, matching
    registry, expected observer ID, current generation and fingerprint,
    hardware mTLS, **collector-computed `hardware_trust=trusted`**, and fresh
