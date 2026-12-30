@@ -22,8 +22,11 @@ USB. A phone joined setup from the saved QR after a cold start. Device-key
 generation and automatic sealing took about 36 seconds on that unit. Four
 reports after a power cycle matched the original sealed report, including
 the public key and encrypted context. The ROM confirmed the new key purpose.
-These checks cover one NEO. Independent session proof, interruption tests,
-service recovery and the other receiver designs still need physical evidence.
+The collector independently classified this NEO as `trusted` on two boots
+and stored board samples with its current commissioning fingerprint.
+The X20 and P3 also reached sealed status and passed signed record readback
+and local receiver checks. Each design still needs the full acceptance
+checklist, including navigation, update interruptions and service recovery.
 
 Qualify an S3 accepted at risk first, then one X20 and one mosaic-G5 P3
 separately, then the remaining designs one station at a time.
@@ -359,7 +362,15 @@ burning another block.
    profile, a certificate alone, an aggregate count, and an online dashboard
    cannot establish the verdict. Test replay, wrong-session proofs, missing
    proofs, and superseded records only on an isolated test collector.
-7. Record a fresh post-commissioning bench result and both independent
+7. Match both fresh board samples and navigation frames to that authentication
+   time and boot session. Verify the same active enrollment, authorized leaf,
+   commissioning fingerprint, feed and sharing policy on every receipt.
+   If only board samples arrive, check receiver traffic and sky view before
+   changing credentials. Leave native USB closed during acquisition if
+   opening it resets the board. Watch uptime and session continuity from
+   the collector. A valid tracking report with zero satellites differs
+   from a missing or stale report.
+8. Record a fresh post-commissioning bench result and both independent
    evidence sources before returning this station to monitoring. Keep other
    stations reporting throughout. Pause rollout on a failure.
 

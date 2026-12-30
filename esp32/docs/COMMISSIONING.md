@@ -8,9 +8,11 @@ bench, what is irreversible, and how each step fails.
 
 **Status.** An ESP32-S3 has reached security 15 on its signed factory boot
 and security 31 after device-key generation, self-test and automatic sealing.
-The complete sealed report persisted across a power cycle. A collector still
-needs to verify a live session proof. Deployment qualification remains open.
-Follow the
+The complete sealed report persisted across a power cycle. A collector
+verified the first locked NEO's session proof, classified it as `trusted`
+and stored matching board samples on two separate boots. Check navigation
+frames independently for each session. Deployment qualification remains
+open. Follow the
 [locked manufacturing and service procedure](LOCKED-OBSERVERS.md) and
 [first-burn checklist](#before-the-first-production-burn). A passing
 `make -C esp32 host-test` covers the portable logic only.
