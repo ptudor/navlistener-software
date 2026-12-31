@@ -49,7 +49,13 @@ post-reset check on the P3.
 | Pilot | Receiver and mirror evidence | Still to verify |
 | --- | --- | --- |
 | X20 | 3D fixes with UTC, GNSS and RTC pulses, and stored UBX navigation. The mirror delivered 843 checksum-valid frames including 61 consecutive 1 Hz RAWX epochs with code, carrier phase and Doppler observations. | NavIC L5, wired operation and failover. The receiver acknowledged RAWX rate zero on restart. Capture that acknowledgement immediately after disabling the mirror as well. |
-| P3 | Trusted sessions on both client certificates. Stored SBF navigation pages and nonempty measurements. The mirror delivered 687 valid SBF blocks, including 69 measured epochs. | Position fix, GNSS pulse and investigation of the [receiver warning](SBF-RECEIVER-OBSERVATIONS.md). |
+| P3 | Trusted sessions on both client certificates. Stored SBF navigation pages and nonempty measurements. The mirror delivered 687 valid SBF blocks, including 69 measured epochs. A later USB check on Stable 37 confirmed a position fix and GNSS pulses. | Investigate the [receiver warning](SBF-RECEIVER-OBSERVATIONS.md). |
+
+On 2026-12-31 UTC the locked P3 reported seven consecutive valid fixes at
+10-second intervals indoors. The eighth report showed no fix. The hardware
+pulse counter and captured rising-edge count both advanced from 271 to 348
+with no missing pulses or dropped captures. Pulse widths were about 100 ms.
+Check the receiver's position validity separately from the PPS indicator.
 
 Both mirror trials began and ended with permission off. The listener
 refused an alternate source, disconnected a writer and dropped a stalled
@@ -65,29 +71,50 @@ Open development reserve to complete the first step.
 
 ## 1. Prepare a baseline offline
 
-Use a reviewed source revision and the pinned ESP-IDF 6.0.3 and esp-pqc
+Use a clean checkout of a reviewed source revision and the pinned ESP-IDF 6.0.3 and esp-pqc
 environment. Record the revisions, clean build inputs, and hashes. Use a new
 private build directory for each configuration. From the software root,
 select the existing public field bootstrap root in `FIELD_ROOT`. Check its
 SHA-256 against a separate release record and its signed metadata against
 the current catalog. Retain the current root and rotation history. The
 historical Open and Trusted catalogs are separate from the shared field
-catalog.
+catalog. Set `BUILD` to an empty directory outside the checkout.
 
 ```sh
 make -C esp32 host-test
 python esp32/tools/test_locked_baseline.py
 (
-  cd esp32 &&
+  set -e
+  REVISION=$(git rev-parse HEAD)
+  BUILD=$(cd "${BUILD:?}" && pwd -P)
+  FLAGS=$(python -c '
+from pathlib import Path
+import shlex, sys
+print(shlex.join([
+    "-fdebug-prefix-map=" + sys.argv[1] + "=/IDF_BUILD",
+    "-ffile-prefix-map=" + str(Path(sys.argv[2]).resolve()) + "=/ESP_PQC"
+]))' "$BUILD" "${NVF_ESP_PQC_PATH:?}")
+  cd esp32
   idf.py -B "$BUILD" -D SDKCONFIG="$BUILD/sdkconfig" \
     -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;sdkconfig.defaults.production;sdkconfig.defaults.pqc' \
     -D IDF_TARGET=esp32s3 -D NVF_ESP_PQC_PATH="$NVF_ESP_PQC_PATH" \
+    -D NVF_RELEASE_REVISION="$REVISION" -D CMAKE_C_FLAGS="$FLAGS" \
+    -D CMAKE_CXX_FLAGS="$FLAGS" -D CMAKE_ASM_FLAGS="$FLAGS" \
     -D NVF_TUF_ROOT_FILE="$FIELD_ROOT" build
+  python tools/build_provenance.py --build-dir "$BUILD"
+  python tools/production_profile.py --profile trusted "$BUILD/sdkconfig"
 )
-python esp32/tools/production_profile.py --profile trusted "$BUILD/sdkconfig"
 ```
 
-Use absolute paths in the environment. Build a second time with the common
+Repeat the production build in a second empty directory at the same reviewed
+revision. Recompute the flags for that directory. On macOS the compiler can
+record the physical path in debug information even when ESP-IDF uses a
+symlink. This changes the ELF digest embedded in the app. The flags above
+use the release builder's path mappings. Require byte-for-byte agreement
+on the ELF, bootloader, partition table, blank OTA selector and factory app
+before signing. Check both provenance records against the dependency pins.
+
+Use absolute paths in the environment. For a separate field build, use the common
 defaults in place of production in another directory for **app-only** OTA.
 Check it with `--profile common`. Never install its bootloader on a locked unit.
 The common application detects the existing protections. An older field
