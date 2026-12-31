@@ -280,3 +280,42 @@ func TestOperatorNetworkReadings(t *testing.T) {
 		t.Fatal("stale diagnostic still present")
 	}
 }
+
+func TestObservedResetsIgnoreReconnectAndFirstSighting(t *testing.T) {
+	r := &receiverReadings{groups: make(map[readingKey]readingGroup)}
+	start := time.Now()
+	station := t.Name()
+	diagnostics.Lock()
+	delete(diagnostics.boots, station)
+	diagnostics.Unlock()
+	resets := func(reason string) float64 { return testutil.ToFloat64(stationResets.WithLabelValues(station, reason)) }
+	power, wd := resets("power_on"), resets("watchdog")
+	sample := func(offset int, session, reason string, code byte) {
+		b := &ingest.BoardBoot{ResetCode: code, ResetReason: reason}
+		r.observe(&ingest.RawFrame{Source: station, Session: session, Recv: start.Add(time.Duration(offset) * time.Minute),
+			Details: &ingest.ObserverDetails{Boot: b, Resources: &ingest.BoardResources{}}}, false)
+	}
+	sample(0, "first-boot", "power_on", 1)
+	sample(1, "first-boot", "power_on", 1)
+	sample(15, "second-boot", "task_watchdog", 6)
+	sample(2, "first-boot", "power_on", 1)
+	sample(16, "second-boot", "task_watchdog", 6)
+	if resets("power_on") != power || resets("watchdog") != wd+1 {
+		t.Fatal("first sighting, same boot or delayed replay counted as reset")
+	}
+	sample(17, "third-boot", "power_on", 1)
+	if resets("power_on") != power+1 {
+		t.Fatal("missed new power-on session")
+	}
+	for _, point := range r.snapshot(start.Add(17 * time.Minute)) {
+		var m dto.Metric
+		if err := point.Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range m.Label {
+			if l.GetValue() == "third-boot" {
+				t.Fatal("boot ID in metric label")
+			}
+		}
+	}
+}

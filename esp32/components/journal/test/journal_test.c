@@ -41,6 +41,48 @@ static journal_record_t record(uint8_t event)
     return r;
 }
 static void reset(void) { memset(slots,0,sizeof slots); sets=commits=0; fault=GOOD; }
+static void boot_identity(void)
+{
+    reset();
+    journal_store_t s;
+    assert(journal_store_open(&s)==ESP_OK);
+    journal_record_t r=record(JOURNAL_BOOT), got;
+    r.uptime_ms=15;
+    assert(journal_store_append(&s,&r)==ESP_OK);
+    assert(journal_store_read(&s,0,1,&got)==ESP_OK && !got.has_boot_id);
+    // Repeated offline resets with a lifecycle event in between. One NVS
+    // write per event, no extra sequence slots for the ID or streak.
+    for (unsigned i=1;i<=256;i++) {
+        journal_store_close(&s);
+        assert(journal_store_open(&s)==ESP_OK);
+        r.event=JOURNAL_BOOT;
+        r.boot=s.latest[0]+1;
+        r.has_boot_id=true;
+        for (unsigned j=0;j<16;j++) r.boot_id[j]=(uint8_t)(i+j);
+        r.fault_streak=journal_store_next_fault_streak(&s);
+        assert(r.fault_streak==(i<255?i:255));
+        assert(journal_store_append(&s,&r)==ESP_OK);
+        assert(journal_store_read(&s,0,r.boot,&got)==ESP_OK && got.has_boot_id);
+        assert(!memcmp(got.boot_id,r.boot_id,16) && got.fault_streak==r.fault_streak);
+        assert(!got.timing_flags && !got.gnss_pulses && !got.timing_hz);
+        assert(!strcmp(got.firmware,r.firmware) && !memcmp(got.elf_sha256,r.elf_sha256,32));
+        r.event=JOURNAL_CONFIRMED;
+        assert(journal_store_append(&s,&r)==ESP_OK);
+        assert(journal_store_read(&s,0,r.sequence,&got)==ESP_OK && !got.has_boot_id && got.timing_flags==15);
+    }
+    assert(sets==513 && sets==commits);
+    r.event=JOURNAL_CHECKPOINT; r.uptime_ms=60000;
+    assert(journal_store_append(&s,&r)==ESP_OK && journal_store_next_fault_streak(&s)==1);
+    r.event=JOURNAL_BOOT; r.boot=s.latest[0]+1; r.uptime_ms=10; r.fault_streak=1;
+    assert(journal_store_append(&s,&r)==ESP_OK && journal_store_next_fault_streak(&s)==2);
+    r.event=JOURNAL_TIME; r.uptime_ms=60001;
+    assert(journal_store_append(&s,&r)==ESP_OK && journal_store_next_fault_streak(&s)==1);
+    r.event=JOURNAL_BOOT; r.boot=s.latest[0]+1; r.uptime_ms=10; r.fault_streak=0;
+    assert(journal_store_append(&s,&r)==ESP_OK && journal_store_next_fault_streak(&s)==1);
+    journal_store_close(&s);
+    slots[0][(r.boot-1)%JOURNAL_LIFE_CAP].bytes[155]^=1;
+    assert(journal_store_open(&s)!=ESP_OK);
+}
 static void fifo(void)
 {
     reset(); journal_store_t s; assert(journal_store_open(&s)==ESP_OK);
@@ -180,4 +222,4 @@ static void time_events(void)
     assert(journal_store_read(&s,0,3,&r)==ESP_OK && r.event==JOURNAL_RTC_SERVICE && r.error==5);
     journal_store_close(&s);
 }
-int main(void) { fifo(); faults(); cadence(); previous_format(); reception();time_events(); puts("journal FIFO, recovery, full-store, compatibility, time-change and cadence tests passed"); }
+int main(void) { boot_identity(); fifo(); faults(); cadence(); previous_format(); reception();time_events(); puts("journal boot identity, FIFO, recovery, full-store, compatibility, time-change and cadence tests passed"); }

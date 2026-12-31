@@ -130,6 +130,11 @@ is not observed and holds its machine. Board reports are private, so a public vi
 nothing here. The debounce applies in both directions: the input is the board's own kept
 verdict, which does not flicker.
 
+The private `boot_loop` classifier uses the [ESP32 reset report](../../../docs/NETWORK-DIAGNOSTICS.md#identify-a-reboot).
+It warns on a streak of at least three fault resets and requires a reported
+uptime of at least five minutes to clear. Both transitions use the same
+debounce. Missing evidence holds the last state.
+
 ---
 
 ## Details

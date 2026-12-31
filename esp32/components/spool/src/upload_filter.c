@@ -186,6 +186,9 @@ static size_t observer(uint8_t *out, uint8_t mask, const uint8_t *b, size_t n)
         case 17: case 18: case 19: case 23: case 27: case 28: case 29:
             break;
         case 30: continue; // only the installed setting may supply this tag
+        case 31: // Reset evidence only. Review future layouts before restricted upload.
+            if (mask && (size != 11 || tlv[3] != 1)) continue;
+            break;
         default:
             if (mask) continue;
             break;

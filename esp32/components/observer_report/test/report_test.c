@@ -25,6 +25,12 @@ int main(int argc, char **argv)
     assert(observer_report_encode(actual,sizeof actual,&r)==count);
     assert(!memcmp(actual,expected,count));
     const observer_report_t golden=r;
+    observer_report_t boot=r;
+    boot.boot=(report_boot_t){.present=true,.reset_reason=6,.fault_streak=3,.journal_boot=UINT64_C(0x0102030405060708)};
+    const uint8_t boot_tail[]={31,0,11, 1,6,3, 1,2,3,4,5,6,7,8};
+    assert(!observer_report_encode(actual,count+sizeof boot_tail-1,&boot));
+    assert(observer_report_encode(actual,sizeof actual,&boot)==count+sizeof boot_tail);
+    assert(!memcmp(actual,expected,count) && !memcmp(actual+count,boot_tail,sizeof boot_tail));
     // Without an HDC policy the heater component is omitted, not sent as zeros.
     observer_report_t absent=r; absent.heater.present=false;
     assert(observer_report_encode(actual,sizeof actual,&absent)==count-61 && !memcmp(actual,expected,count-61));

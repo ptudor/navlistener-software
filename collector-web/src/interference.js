@@ -19,6 +19,14 @@ export const policyNames = ['Normal · 10 s hold', '3 s from onset', '1 s from o
 export const utcTime = (epoch) => new Date(epoch * 1000).toISOString().slice(11, 19)
 export const isRecent = (at, now) => Number.isFinite(at) && now - at >= -2 && now - at < 45
 
+// ESP-IDF reset codes. A power-on indication cannot time a power outage.
+const resetReasons = [
+  'Unknown', 'Power-on', 'External reset', 'Software reset', 'Panic',
+  'Interrupt watchdog', 'Task watchdog', 'Watchdog', 'Deep sleep wake',
+  'Brownout', 'SDIO', 'USB', 'JTAG', 'eFuse error', 'Power glitch', 'CPU lockup',
+]
+export const resetReason = (code) => resetReasons[code] ?? 'Unknown'
+
 // A more frequent clear status must never cancel a different detector's flag.
 // State zero in either u-blox report means the assessment is unavailable.
 export function authenticity(r, now) {

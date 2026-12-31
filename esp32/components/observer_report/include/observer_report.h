@@ -125,6 +125,12 @@ typedef struct {
     uint8_t state;
     uint64_t down_utc, up_utc;
 } report_rtc_backup_t;
+// Tag 31 supplements the GNF1 session. Zero journal_boot means unavailable.
+typedef struct {
+    bool present;
+    uint8_t reset_reason, fault_streak;
+    uint64_t journal_boot;
+} report_boot_t;
 typedef struct {
     uint64_t checked_ms;
     uint8_t revision_valid, revision[4], config_lock, data_lock, rng;
@@ -161,6 +167,7 @@ typedef struct {
     report_rtc_t rtc;
     report_rtc_temperature_t rtc_temperature;
     report_rtc_backup_t rtc_backup;
+    report_boot_t boot;
     report_crypto_t crypto;
     report_manifest_t manifest;
     report_resources_t resources;

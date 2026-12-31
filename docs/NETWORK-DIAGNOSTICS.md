@@ -39,6 +39,35 @@ hourly. Summaries retain link values, counters and the last native error. They
 are smaller than complete reports and do not preserve every transition or
 address. An interrupted write or failure before a checkpoint can leave a gap.
 
+## Identify a reboot
+
+On firmware 38 or later, compare the USB `update status` field `boot_id`
+with the lifecycle boot entry and `board.latest.session` in the private
+observer API. These 32 hex digits identify the ESP32 boot. The numeric
+`board.latest.details.boot.journal_boot` points to that entry's `boot`.
+The panel's boot counter is independent. A GNSS receiver can restart while
+the ESP32 keeps running. A portable C feeder can replay older disk sessions,
+so its session changes cannot establish a host reboot.
+
+| Evidence after a gap | Interpretation |
+|---|---|
+| Same ID, increasing uptime | The ESP32 stayed up. Check Wi-Fi, Ethernet and collector reconnect counters, ACK stalls and collector availability. |
+| Changed ID, `power_on` | The ESP32 reported power-on. Check power history and any matching RTC outage stamps. The length and cause of the gap remain uncertain. |
+| Changed ID, `brownout` or `power_glitch` | Investigate supply stability. |
+| Changed ID, `software` | Check the update journal and service actions. |
+| Changed ID, panic, watchdog or CPU lockup | Inspect the previous boot's health checkpoints and the reported fault streak. |
+| No fresh report | Cause unknown. An offline observer cannot report its own loss of power. |
+
+The updated collector counts changes between live ESP32 boot reports in
+`navlistener_station_resets_total`, grouped by station and cause. Its first
+report establishes a baseline. It can miss intervening offline boots. A
+private `boot_loop` warning uses the [journal's fault count](../esp32/docs/JOURNAL.md#interpreting-the-records)
+to catch three or more consecutive fault resets without a recorded minute of
+progress between them. It clears on a fresh report showing at least five
+minutes of uptime. Both transitions require 60 seconds of consistent evidence.
+A missing journal or stale board report holds the condition. Earlier
+firmware still identifies its GNF1 session and supplies network counters.
+
 ## Work from the link toward the collector
 
 | Evidence | What to investigate |

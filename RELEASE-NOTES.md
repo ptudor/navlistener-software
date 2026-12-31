@@ -1,5 +1,11 @@
 # Unreleased
 
+- Firmware 38 gives every ESP32-S3 boot one ID across USB status, the
+  persistent boot journal and the collector. The updated collector reports
+  reset reasons separately from network reconnects and warns of possible
+  boot loops, including faults logged while offline. See
+  [network diagnostics](docs/NETWORK-DIAGNOSTICS.md#identify-a-reboot).
+
 - Firmware 37 adds a USB command for enclosed ESP32 observers. Use
   `commission reset-wifi <mcu_mac> WIFI-ONLY` to forget site Wi-Fi and
   return to the protected setup page with enrollment intact. Check the

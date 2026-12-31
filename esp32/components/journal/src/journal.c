@@ -23,6 +23,7 @@ static const char *TAG="journal";
 static journal_store_t store;
 static SemaphoreHandle_t mutex;
 static journal_record_t current;
+static report_boot_t boot_report;
 static journal_policy_t policy;
 static rtc_candidate_t candidate;
 static uint8_t best_time;
@@ -49,8 +50,11 @@ static bool append(journal_record_t *r)
     else log_record("saved",r);
     return err == ESP_OK;
 }
-void journal_start(void)
+report_boot_t journal_boot_report(void) { return boot_report; }
+void journal_start(const uint8_t boot_id[16])
 {
+    const esp_reset_reason_t reason=esp_reset_reason();
+    boot_report=(report_boot_t){.present=true,.reset_reason=reason};
     mutex=xSemaphoreCreateMutex();
     if (!mutex) { ESP_LOGE(TAG,"mutex unavailable; GNSS continues without journal"); return; }
     // This is a dedicated partition. Never erase configuration or historical
@@ -69,11 +73,18 @@ void journal_start(void)
     const esp_app_desc_t *app=esp_app_get_description();
     const esp_partition_t *part=esp_ota_get_running_partition();
     current=(journal_record_t){.boot=store.latest[0]+1,.event=JOURNAL_BOOT,
-        .uptime_ms=esp_timer_get_time()/1000,.reset_reason=esp_reset_reason()};
+        .uptime_ms=esp_timer_get_time()/1000,.reset_reason=reason,.has_boot_id=true};
+    memcpy(current.boot_id,boot_id,sizeof current.boot_id);
+    if (reason==ESP_RST_PANIC || reason==ESP_RST_INT_WDT || reason==ESP_RST_TASK_WDT ||
+        reason==ESP_RST_WDT || reason==ESP_RST_CPU_LOCKUP)
+        current.fault_streak=journal_store_next_fault_streak(&store);
     snprintf(current.firmware,sizeof current.firmware,"%.*s",31,app->version);
     snprintf(current.partition,sizeof current.partition,"%.15s",part ? part->label : "unknown");
     memcpy(current.elf_sha256,app->app_elf_sha256,32);
-    append(&current);
+    if (append(&current)) {
+        boot_report.journal_boot=current.boot;
+        boot_report.fault_streak=current.fault_streak;
+    }
 }
 void journal_event(uint8_t event, int32_t error)
 {
@@ -227,7 +238,8 @@ bool journal_power_next(uint64_t after,nrp_event_t *sample)
     xSemaphoreGive(mutex);return ok;
 }
 #else
-void journal_start(void) {}
+void journal_start(const uint8_t boot_id[16]) { (void)boot_id; }
+report_boot_t journal_boot_report(void) { return (report_boot_t){0}; }
 void journal_poll(const gnss_status_t *g, const observer_report_t *r, uint64_t now)
 { (void)g; (void)r; (void)now; }
 void journal_event(uint8_t event, int32_t error) { (void)event; (void)error; }

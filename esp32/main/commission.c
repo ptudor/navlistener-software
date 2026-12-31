@@ -67,6 +67,8 @@
 #include "esp_timer.h"
 #include "journal.h"
 
+static const char *console_boot_id;
+
 _Static_assert(GNF1_EVIDENCE_EXPORTED_SIZE == NVF_MCU_EXPORTED_SIZE && GNF1_EVIDENCE_MAX == NVF_EVIDENCE_MAX,
                "gnf1 and mcu_identity disagree about the evidence exchange");
 
@@ -452,11 +454,14 @@ static void update_console(char *command)
         nvf_update_status_t s;
         nvf_update_status(&s);
         const esp_partition_t *slot = esp_ota_get_running_partition();
+        const report_boot_t boot = journal_boot_report();
         printf("NVF-UPDATE-STATUS mode=%s channel=%s running=%" PRIu64 " staged=%" PRIu64
-               " error=%s slot=%s storage_security=%u layout=%u state=%u failed=%" PRIu64 "\n",
+               " error=%s slot=%s storage_security=%u layout=%u state=%u failed=%" PRIu64
+               " boot_id=%s journal_boot=%" PRIu64 " reset_reason=%u fault_streak=%u uptime_ms=%" PRIi64 "\n",
                s.mode <= UP_INSTALL ? modes[s.mode] : "invalid", s.channel < 3 ? channels[s.channel] : "invalid",
                s.running, s.staged.sequence, nvf_update_error_name(s.error), slot ? slot->label : "unknown",
-               s.security, s.layout, s.state, s.failed);
+               s.security, s.layout, s.state, s.failed, console_boot_id, boot.journal_boot,
+               boot.reset_reason, boot.fault_streak, esp_timer_get_time()/1000);
         return;
     }
     if (nvf_update_profile() != UP_PROFILE_OPEN) {
@@ -604,8 +609,9 @@ static void console_task(void *arg)
     }
 }
 
-void commission_console_start(commission_label_mode_t mode)
+void commission_console_start(commission_label_mode_t mode, const char *boot_id)
 {
+    console_boot_id = boot_id;
     label_mode = mode;
     if (!usb_serial_jtag_is_driver_installed()) {
         // The driver gives blocking reads. Console output moves onto it as well, which keeps
@@ -620,5 +626,5 @@ void commission_console_start(commission_label_mode_t mode)
         ESP_LOGW(TAG, "could not start the commissioning console");
 }
 #else
-void commission_console_start(commission_label_mode_t mode) { (void)mode; }
+void commission_console_start(commission_label_mode_t mode, const char *boot_id) { (void)mode; (void)boot_id; }
 #endif

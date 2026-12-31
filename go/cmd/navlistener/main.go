@@ -1273,7 +1273,7 @@ func detectEvents(live *state.Store, det *detect.Detector, audienceKey string, r
 		// (spoofing_suspected, station_assurance) evaluated from each station's checks.
 		events = append(events, det.TickStations(now, live.FeedStationRF(now))...)
 		events = append(events, det.TickIntegrity(now, live.FeedStationIntegrity(now))...)
-		// Board health (rtc_backup) from each station's latest board report. Board reports
+		// Board health (rtc_backup, boot_loop) from each station's latest board report. Board reports
 		// are private, so a public view has none and raises nothing here.
 		events = append(events, det.TickBoards(now, live.FeedBoardHealth(now))...)
 		if audienceKey != "public" {

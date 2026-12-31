@@ -18,6 +18,7 @@ import {
   lampNames,
   maskNames,
   policyNames,
+  resetReason,
   securityLogs,
   session,
   utcTime,
@@ -530,6 +531,13 @@ const traces = computed(() => {
         </p>
         <template v-else>
           <div class="rf-observed">
+            <div v-if="active.reset_code != null">
+              <small>ESP32 reset reason</small>
+              <strong>{{ resetReason(active.reset_code) }} ({{ active.reset_code }})</strong>
+              <span>Uptime at last board report {{ seconds(active.boot_uptime_s) }}</span>
+              <span v-if="active.fault_streak != null">Consecutive fault resets {{ active.fault_streak }}</span>
+              <span v-else>Boot journal unavailable</span>
+            </div>
             <div v-if="active.network_time">
               <small>Last reported path</small><strong>{{ stationPath(active) }}</strong>
               <span

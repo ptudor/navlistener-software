@@ -102,6 +102,12 @@ struct BoardTelemetryView: View {
                 MetricRow(label: "setup.sharing.title", value: sharing)
             }
             MetricRow(label: "board.uptime", value: StationFormat.uptime(seconds: sample.details?.uptimeMS.map { Double($0) / 1_000 }))
+            if let boot = sample.details?.boot {
+                MetricRow(label: "board.boot.id", value: sample.session ?? StationFormat.unknown, monospaced: true)
+                MetricRow(label: "board.boot.reset", value: boot.reasonDescription)
+                MetricRow(label: "board.boot.journal", value: boot.journalBoot ?? StationFormat.unknown)
+                MetricRow(label: "board.boot.faults", value: BoardFormat.count(boot.faultStreak))
+            }
             if let rtc = sample.details?.rtc {
                 DisclosureGroup("board.rtc.title") {
                     MetricRow(label: "board.rtc.readable", value: BoardFormat.flag(rtc.hasFlag(1)))
@@ -226,7 +232,9 @@ struct BoardTelemetryView: View {
             MetricRow(label: "board.trust.title", value: BoardFormat.hardwareTrust(sample.hardwareTrust))
             MetricRow(label: "board.sample.received", value: BoardFormat.timestamp(sample.receivedAt))
             MetricRow(label: "board.sample.utc", value: BoardFormat.timestamp(sample.sampleTime))
-            MetricRow(label: "board.sample.session", value: sample.session ?? StationFormat.unknown, monospaced: true)
+            if sample.details?.boot == nil {
+                MetricRow(label: "board.sample.session", value: sample.session ?? StationFormat.unknown, monospaced: true)
+            }
             MetricRow(label: "board.sample.sequence", value: BoardFormat.count(sample.sequence))
         }
     }

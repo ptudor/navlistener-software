@@ -23,7 +23,8 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_mac.h"
-#include "esp_random.h" // esp_fill_random (regression fix session identity)
+#include "bootloader_random.h"
+#include "esp_random.h"
 #include "esp_system.h" // esp_restart
 #include "esp_secure_boot.h"
 #include "esp_ota_ops.h"
@@ -205,32 +206,24 @@ static void config_reset_start(void)
 }
 #endif
 
-// s_session is the GNF1 boot/session identity sent in every HELLO : 32 hex
-// characters, the same shape navfeeder.c mints. Written once by session_init() during
-// single-threaded startup, read-only afterwards (the pusher takes its own copy).
-//
-// WHY a NEW value every boot, unconditionally: the collector's replay-dedup key is
-// (observer, session, seq), and it must change exactly when the feeder's DATA sequence space
-// restarts from zero. The C feeder can *re-use* a session because it persists one in its disk
-// spool header and resumes the sequence with it; navfeeder-esp cannot and must not — its
-// spool is a RAM-only ring (regression fix / regression fix, spool.h), so every reboot both empties the
-// ring and restarts seq at 0. Minting fresh here is precisely what makes that acceptable:
-// post-reboot frames land in a brand-new sequence space instead of colliding with the
-// previous boot's durable ledger rows and being silently discarded as replays. It is also
-// mandatory on the wire — since the 2026-07-31 GNF1 contract revision the collector rejects a
-// HELLO without a valid session (`{"ok":false,"error":"missing or invalid session"}`).
-static char s_session[33];        // 32 hex chars + NUL (wire.SessionMaxLen is 64)
+// RAM spool sequence numbers restart on reset. The collector deduplicates
+// (observer, session, sequence), so every reconnect must reuse this boot's ID.
+static char s_session[33];
 
 static void session_init(void)
 {
-    // Called AFTER network_start(): esp_random()/esp_fill_random only guarantee true random
-    // numbers while the RF subsystem is enabled (ESP-IDF "Random Number Generation"), and the
-    // one property this value must have is that it differs from the previous boot's — a
-    // deterministic pre-RF seed would silently reinstate the exact collision regression fix fixes.
-    uint8_t b[16];
-    esp_fill_random(b, sizeof b);
-    for (size_t i = 0; i < sizeof b; i++)
-        snprintf(s_session + 2 * i, 3, "%02x", b[i]);
+    // Run before any RF or ADC user, including provisioning. Use the IDF
+    // early entropy source so even offline boots have a journal identity.
+    uint8_t id[16];
+    bootloader_random_enable();
+    esp_fill_random(id, sizeof id);
+    bootloader_random_disable();
+    for (size_t i = 0; i < sizeof id; i++)
+        snprintf(s_session + 2 * i, 3, "%02x", id[i]);
+    journal_start(id);
+    const report_boot_t boot = journal_boot_report();
+    ESP_LOGI(TAG, "session %s journal_boot=%llu reset=%u fault_streak=%u", s_session,
+             (unsigned long long)boot.journal_boot, boot.reset_reason, boot.fault_streak);
 }
 
 // Use a plausible system clock for reception timestamps. The time service can
@@ -316,8 +309,7 @@ static void ui_task(void *arg)
 // --- Uplink (NVS-first config; Kconfig values are the development fallback) --------------
 
 // The station joins only a configured network. Without one (a wired-only board) it still
-// runs: the RF subsystem is the RNG's entropy source, which TLS and the per-boot session
-// need, and an idle station that never scans or associates does not transmit.
+// runs to supply entropy for TLS. An idle station that never scans or associates does not transmit.
 static bool s_wifi_joins;
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -467,7 +459,7 @@ void app_main(void)
 #if defined(CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC) && defined(CONFIG_SPIRAM)
     ESP_ERROR_CHECK(mbedtls_platform_set_calloc_free(tls_calloc, heap_caps_free));
 #endif
-    journal_start();
+    session_init();
     esp_err_t err = nvf_update_init_default_nvs();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
 #if CONFIG_NVF_BOARD_GNSS_COLOR
@@ -561,7 +553,7 @@ void app_main(void)
         const esp_partition_t *running = esp_ota_get_running_partition();
         if (running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
             state == ESP_OTA_IMG_PENDING_VERIFY) esp_restart();
-        commission_console_start(LABEL_DISABLED);
+        commission_console_start(LABEL_DISABLED, s_session);
         return;
     }
 
@@ -615,11 +607,11 @@ void app_main(void)
             } else {
                 ESP_LOGW(TAG, "setup AP off, release BOOT and install the private label for %s over USB", name);
             }
-            commission_console_start(mode);
+            commission_console_start(mode, s_session);
             return;
         }
     }
-    commission_console_start(LABEL_DISABLED);
+    commission_console_start(LABEL_DISABLED, s_session);
     // Where the BOOT button steps the panel brightness, it does so in setup mode too.
     // Start its task before the unprovisioned path returns to the portal.
     config_reset_start();
@@ -709,13 +701,6 @@ void app_main(void)
             ESP_LOGW(TAG, "WireGuard tunnel not started (%s); using the public collector endpoint",
                      esp_err_to_name(err));
     }
-
-    // mint the boot session before the pusher can send its first HELLO (see
-    // s_session). Logged because it is the field-side handle for "which boot's sequence space
-    // is this?" when reading the collector's ingest log — it is an opaque per-boot label, not
-    // a credential, so unlike the bearer token it is safe to print.
-    session_init();
-    ESP_LOGI(TAG, "session %s", s_session);
 
     pusher_cfg_t pc = {
         .host = g_cfg.host,

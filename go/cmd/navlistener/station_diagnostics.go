@@ -29,11 +29,56 @@ type networkSample struct {
 	budget  *ingest.SpoolBudget
 }
 
+type bootSample struct {
+	at      time.Time
+	session string
+}
+
 var diagnostics = struct {
 	sync.Mutex
 	rf      map[string]rfSecond
 	network map[string]networkSample
-}{rf: make(map[string]rfSecond), network: make(map[string]networkSample)}
+	boots   map[string]bootSample
+}{rf: make(map[string]rfSecond), network: make(map[string]networkSample), boots: make(map[string]bootSample)}
+
+var stationResets = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "navlistener_station_resets_total",
+	Help: "Changes of ESP32 boot session between live board reports by reported reset cause.",
+}, []string{"station", "cause"})
+
+// Only tag 31 establishes ESP boot semantics. A portable feeder can replay
+// several disk sessions, and a collector restart has no previous observation.
+func recordBoot(f *ingest.RawFrame) {
+	at := f.ObservationTime()
+	if f.Session == "" || at.IsZero() {
+		return
+	}
+	diagnostics.Lock()
+	defer diagnostics.Unlock()
+	prev, known := diagnostics.boots[f.Source]
+	if !at.After(prev.at) {
+		return
+	}
+	diagnostics.boots[f.Source] = bootSample{at, f.Session}
+	if !known {
+		for _, cause := range []string{"power_on", "brownout", "power_glitch", "software", "panic", "watchdog", "cpu_lockup", "other"} {
+			stationResets.WithLabelValues(f.Source, cause)
+		}
+		return
+	}
+	if prev.session == f.Session {
+		return
+	}
+	cause := f.Details.Boot.ResetReason
+	switch cause {
+	case "power_on", "brownout", "power_glitch", "software", "panic", "cpu_lockup":
+	case "watchdog", "interrupt_watchdog", "task_watchdog":
+		cause = "watchdog"
+	default:
+		cause = "other"
+	}
+	stationResets.WithLabelValues(f.Source, cause).Inc()
+}
 
 func recordRFSecond(f *ingest.RawFrame, state string) {
 	at := f.ObservationTime()

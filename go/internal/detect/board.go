@@ -29,6 +29,7 @@ func (d *Detector) TickBoards(now time.Time, boards map[string]state.StationBoar
 }
 
 func (d *Detector) detectBoard(id string, board state.StationBoardHealth, emit emitFunc) {
+	detectBootLoop(id, board, emit)
 	backup := board.RTCBackup
 	if backup == nil {
 		return
@@ -66,4 +67,32 @@ func powerLossText(down, up uint64) string {
 		until = to.Format("2006-01-02 15:04")
 	}
 	return from.Format("2006-01-02 15:04") + " to " + until + " UTC"
+}
+
+// A streak spans offline boots, so a single reconnect cannot inflate it.
+// Only a new report showing sustained uptime can clear a suspected loop.
+// Neither passage of collector time nor another short boot proves recovery.
+func detectBootLoop(id string, board state.StationBoardHealth, emit emitFunc) {
+	b := board.Boot
+	if b == nil || board.Session == "" || b.FaultStreak == nil {
+		return
+	}
+	band, severity := "ok", SevInfo
+	if board.UptimeMS < 300_000 {
+		if *b.FaultStreak < 3 {
+			return
+		}
+		band, severity = "suspected", SevWarning
+	}
+	emit(id, "boot_loop", band, func(old string) Event {
+		message := fmt.Sprintf("station %s reached five minutes of uptime", id)
+		if band == "suspected" {
+			message = fmt.Sprintf("station %s possible boot loop after %d fault resets, latest %s", id, *b.FaultStreak, b.ResetReason)
+		}
+		return Event{
+			Type: "boot_loop", OldValue: old, NewValue: band, Severity: severity, Message: message,
+			Params: map[string]any{"station": id, "boot_id": board.Session, "reset_reason": b.ResetReason,
+				"journal_boot": fmt.Sprint(b.JournalBoot), "fault_streak": *b.FaultStreak, "uptime_ms": board.UptimeMS},
+		}
+	})
 }

@@ -98,6 +98,7 @@ final class BoardDetails: Codable, Sendable {
     let rtcTemperature: BoardRTCTemperature?
     let rtc: BoardRTC?
     let rtcBackup: BoardRTCBackup?
+    let boot: BoardBoot?
     let atecc: BoardATECC?
     let eeprom: BoardEEPROM?
     let resources: BoardResources?
@@ -118,6 +119,7 @@ final class BoardDetails: Codable, Sendable {
         case pressureSensor = "pressure_sensor"
         case rtcTemperature = "rtc_temperature"
         case rtcBackup = "rtc_backup"
+        case boot
         case receptionEvent = "reception_event"
         case uptimeMS = "uptime_ms"
         case eventCount = "event_count"
@@ -129,6 +131,25 @@ final class BoardDetails: Codable, Sendable {
     var hasEnvironmentalTelemetry: Bool {
         environment != nil || humidityHeater != nil || barometer != nil || regulator != nil ||
             sht3x != nil || hih8121 != nil || rtcTemperature != nil
+    }
+}
+
+struct BoardBoot: Codable, Sendable {
+    let resetCode: UInt8?
+    let resetReason: String?
+    let journalBoot: String?
+    let faultStreak: UInt8?
+
+    enum CodingKeys: String, CodingKey {
+        case resetCode = "reset_code"
+        case resetReason = "reset_reason"
+        case journalBoot = "journal_boot"
+        case faultStreak = "fault_streak"
+    }
+
+    var reasonDescription: String {
+        let name = resetReason?.replacingOccurrences(of: "_", with: " ").capitalized ?? StationFormat.unknown
+        return resetCode.map { "\(name) (\($0))" } ?? name
     }
 }
 

@@ -62,8 +62,10 @@ func stationEventUsesOpaqueSubjectAndServerClassifiedState() throws {
 }
 
 @Test
-func environmentalEventsRemainVisibleStationConditions() throws {
+func environmentAndBootEventsRemainVisibleStationConditions() throws {
     let states = [
+        ("boot_loop", "suspected", true),
+        ("boot_loop", "ok", false),
         ("environment_sensor_health", "fault", true),
         ("environment_sensor_health", "ok", false),
         ("environmental_change", "unknown", true),

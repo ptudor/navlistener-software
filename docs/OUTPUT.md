@@ -394,6 +394,9 @@ a proven backup names the loss of main power that proved it in `power_down_unix_
 ([OBSERVER-TELEMETRY.md](OBSERVER-TELEMETRY.md#rtc-backup-tag-27-version-1)). A `lost` backup
 raises the `rtc_backup` event (§3). `board.latest` separates collector
 receipt time from nullable sample UTC and includes boot session/sequence.
+On an ESP32, `board.latest.session` is the boot ID. Firmware 38 adds
+`board.latest.details.boot` with the reported reset code and reason, journal
+boot sequence and fault streak ([diagnostics](NETWORK-DIAGNOSTICS.md#identify-a-reboot)).
 `board.stale` and `board.last_interference` expose freshness and the previous
 report as interference context. `board.timing` carries independently paced GNSS
 and RTC pulse measurements, with its own `timing_stale` flag. Public views exclude
@@ -798,7 +801,9 @@ receiver's antenna supervisor, or `signal_loss` when every locked signal went wi
 interference signature. A `station_rf_degraded` that includes a Septentrio front end's gain rise
 carries `antenna_path: true`. `rtc_backup` carries `backup` (`lost`, `proven` or `unproven`),
 and on a clear by proof the `power_down` and `power_up` Unix seconds of the loss that proved it.
-`rtc_backup` is raised from board reports, so it exists only in audiences that receive them.
+The `boot_loop` warning (`suspected` or `ok`) carries `boot_id`, `journal_boot`,
+`reset_reason`, `fault_streak` and `uptime_ms`. Both `rtc_backup` and `boot_loop`
+exist only in audiences that receive private board reports.
 
 The query, summary, live detector, SSE ring, and `Last-Event-ID` cursor are all scoped to the
 server-resolved audience. Each audience has an independent monotone sequence. Operator-only

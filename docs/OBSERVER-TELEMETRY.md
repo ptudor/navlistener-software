@@ -384,6 +384,23 @@ invalid lengths/enums/ranges, and trailing partial TLVs are rejected.
 | 26 RTC temperature | 5 | The DS3231M's (or MAX31328's) own temperature; layout below |
 | 27 RTC backup | 18 | What the RTC has shown of its backup supply; layout below |
 | 29 buffer budget | 41 | Version U8 = 1, capacity bytes and slots U32 each, peak bytes and slots U32 each, queued bytes and records U32 each, cumulative bytes and records appended U64 each |
+| 31 ESP32 boot | 11 | Version U8 = 1, ESP-IDF reset code U8, consecutive fault resets U8, journal boot sequence U64 |
+
+Tag 31 accompanies full board reports from firmware 38. The 128-bit boot ID
+is already the GNF1 HELLO session, stable through reconnects. The tag adds
+no second copy. Older collectors skip it. If the first report lacked a
+timestamp, the first timed sensor poll queues a check-in for live monitoring.
+
+The private sample's `session` matches the [journal](../esp32/docs/JOURNAL.md)
+boot row's `boot_id`. Its `details.boot` includes `reset_code`, `reset_reason`,
+`journal_boot` (decimal string) and `fault_streak` (0–255). A zero sequence
+on the wire means no confirmed local record. The count must then be zero
+on the wire, the API omits `journal_boot` and returns a null `fault_streak`.
+For a recorded boot, a nonzero count requires a panic, interrupt/task/other
+watchdog or CPU lockup (4, 5, 6, 7 or 15). Other resets carry zero. The
+collector keeps unfamiliar numeric codes with reason `unknown`. An unsupported
+version, size or inconsistent count leaves this extension unavailable while
+preserving the rest of the report.
 
 Tag 29 accompanies the tag 22 network sample. It takes one atomic snapshot
 of the RAM queue. Both peaks and input counters cover the current boot.

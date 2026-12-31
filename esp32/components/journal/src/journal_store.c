@@ -32,6 +32,14 @@ static void encode(uint8_t b[JOURNAL_RECORD_SIZE], const journal_record_t *r)
     b[154]=r->timing_flags; put(b+155,r->timing_elapsed_s,4);
     put(b+159,r->gnss_pulses,8); put(b+167,r->rtc_pulses,8);
     put(b+175,r->timing_dropped,4); put(b+179,(uint32_t)r->timing_phase_ticks,4); put(b+183,r->timing_hz,4);
+    // There is no pulse sample at startup. Keep timing_flags zero for old
+    // readers and mark the boot-only extension in the last reserved byte.
+    if (r->event==JOURNAL_BOOT && r->has_boot_id) {
+        memset(b+154,0,34);
+        memcpy(b+155,r->boot_id,16);
+        b[171]=r->fault_streak;
+        b[187]=1;
+    }
     // Reception events identify firmware through their boot record. The event
     // discriminator gives bytes 68..143 a typed observation payload.
     if(r->event==JOURNAL_RECEPTION) nr_encode_sample(b+68,&r->reception);
@@ -68,6 +76,12 @@ static bool decode(journal_record_t *r, const uint8_t b[JOURNAL_RECORD_SIZE])
         r->clock_new_ns=(int64_t)get(b+78,8);r->clock_sampled_ms=(int64_t)get(b+86,8);r->clock_uncertainty_ns=get(b+94,8);
     } else {
         memcpy(r->firmware,b+68,32); memcpy(r->partition,b+100,16); memcpy(r->elf_sha256,b+116,32);
+    }
+    if (r->event==JOURNAL_BOOT && b[187]==1) {
+        r->has_boot_id=true;
+        memcpy(r->boot_id,b+155,16);
+        r->fault_streak=b[171];
+        return true;
     }
     r->timing_flags=b[154]; r->timing_elapsed_s=get(b+155,4);
     r->gnss_pulses=get(b+159,8); r->rtc_pulses=get(b+167,8); r->timing_dropped=get(b+175,4);
@@ -107,6 +121,18 @@ esp_err_t journal_store_read(journal_store_t *s, unsigned lane, uint64_t sequenc
     char key[16]; key_for(key,lane,sequence);
     esp_err_t err=read_key(s,key,r);
     return err == ESP_OK && r->sequence != sequence ? ESP_ERR_NVS_NOT_FOUND : err;
+}
+uint8_t journal_store_next_fault_streak(journal_store_t *s)
+{
+    // Count the current fault once. Carry earlier faults only across boots
+    // without a minute of recorded progress. No new flash writes or UTC needed.
+    journal_record_t row;
+    if (journal_store_read(s,0,s->latest[0],&row)!=ESP_OK || row.uptime_ms>=60000) return 1;
+    uint64_t previous=row.boot;
+    if (s->latest[1] && (journal_store_read(s,1,s->latest[1],&row)!=ESP_OK || row.boot==previous)) return 1;
+    if (journal_store_read(s,0,previous,&row)!=ESP_OK || row.event!=JOURNAL_BOOT ||
+        !row.has_boot_id || row.boot!=previous) return 1;
+    return row.fault_streak==UINT8_MAX ? UINT8_MAX : row.fault_streak+1;
 }
 esp_err_t journal_store_append(journal_store_t *s, journal_record_t *r)
 {

@@ -107,6 +107,11 @@ def journal_row(row):
     missing = [key for key in JOURNAL_FIELDS + extra if key not in row]
     if missing:
         raise ValueError("invalid journal page: a record lacks " + ", ".join(missing))
+    if "boot_id" in row or "fault_streak" in row:
+        boot_id, streak = row.get("boot_id"), row.get("fault_streak")
+        if (event != 1 or not isinstance(boot_id, str) or not re.fullmatch(r"[0-9a-f]{32}", boot_id)
+                or type(streak) is not int or not 0 <= streak <= 255):
+            raise ValueError("invalid journal boot evidence")
     if event == 13:
         row = dict(row, network=network_summary(row.get("network_summary")))
     return row
@@ -195,7 +200,9 @@ def print_journal(rows):
     for row in rows:
         utc = int(row["utc"])
         detail = journal_detail(row["event"], row.get("error", 0))
-        if row["event"] == 9:
+        if row["event"] == 1 and row.get("boot_id"):
+            detail = f"boot_id={row['boot_id']} fault_streak={row.get('fault_streak', '?')}"
+        elif row["event"] == 9:
             detail = (f"alarm=0x{row['alarm_mask']:02x} coverage=0x{row['valid_mask']:02x} "
                       f"GPS={row['observed'][0]}/{row['expected'][0]} forecast={row['expectation_id']}")
         elif row["event"] == 10:

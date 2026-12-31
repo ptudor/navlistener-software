@@ -156,6 +156,18 @@ class OtaClientTest(unittest.TestCase):
         self.assertEqual(ota.journal_detail(12, 1), "verified")
         self.assertEqual(ota.journal_detail(12, 4), "audit-failed")
 
+    def test_journal_prints_boot_id_only_where_available(self):
+        row = {"event": 1, "utc": "0", "time_source": 0, "boot": "7",
+               "uptime_ms": "100", "firmware": "test", "reset_reason": 6, "flags": 0, "dropped": "0"}
+        output = io.StringIO()
+        with redirect_stdout(output):
+            ota.print_journal([ota.journal_row(dict(row, boot_id="ab" * 16, fault_streak=3)), ota.journal_row(row)])
+        self.assertEqual(output.getvalue().count("boot_id="), 1)
+        self.assertIn("boot_id=" + "ab" * 16 + " fault_streak=3", output.getvalue())
+        for bad_id, streak in [("truncated", 1), ("ee" * 16, 256), ("ee" * 16, None)]:
+            with self.assertRaisesRegex(ValueError, "invalid journal boot evidence"):
+                ota.journal_row(dict(row, boot_id=bad_id, fault_streak=streak))
+
     def test_journal_prints_received_power_transition(self):
         row = {"event": 10, "utc": "1800000000", "time_source": 2, "boot": "7",
                "uptime_ms": "9000", "firmware": "test", "reset_reason": 1,

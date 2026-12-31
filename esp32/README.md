@@ -1144,7 +1144,11 @@ The S3 keeps four persistent FIFO histories in a dedicated 512 KiB NVS partition
 and received-power transitions, plus 128 network summaries. The same partition holds the alternating,
 CRC-protected local power-model checkpoints. New records replace the oldest
 automatically; logging errors disable logging while GNSS collection continues.
-Boot records include firmware version/ELF hash, reset reason and uptime. Qualified
+Boot records include firmware version/ELF hash, reset reason and uptime.
+From firmware 38, the USB console's `update status` and the journal's boot
+record show `boot_id`, the same 32 hexadecimal digits sent as the GNF1
+session. It changes on ESP32 reset and survives uplink changes. See
+[identifying a reboot](../docs/NETWORK-DIAGNOSTICS.md#identify-a-reboot). Qualified
 GNSS or running-RTC time anchors preserve clock provenance.
 See [installation, retention and laptop readout](docs/JOURNAL.md). Installing the
 new partition table over USB once enables the journal on earlier S3 layouts.

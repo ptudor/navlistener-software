@@ -218,6 +218,9 @@ const boardStaleAfter = 11 * time.Minute
 // StationBoardHealth is what a station's latest board report says of hardware that no GNSS
 // input covers, for the board-health classifier (detect.TickBoards).
 type StationBoardHealth struct {
+	Boot     *ingest.BoardBoot
+	Session  string
+	UptimeMS uint64
 	// RTCBackup is the RTC's own evidence about its backup supply; nil from a board
 	// whose firmware does not report it.
 	RTCBackup *ingest.BoardRTCBackup
@@ -235,7 +238,15 @@ func (s *Store) FeedBoardHealth(now time.Time) map[string]StationBoardHealth {
 			(st.latest.SampleTime != nil && now.Sub(*st.latest.SampleTime) > boardStaleAfter) {
 			continue
 		}
-		health := StationBoardHealth{}
+		health := StationBoardHealth{Session: st.latest.Session, UptimeMS: st.latest.Details.UptimeMS}
+		if boot := st.latest.Details.Boot; boot != nil {
+			b := *boot
+			if boot.FaultStreak != nil {
+				count := *boot.FaultStreak
+				b.FaultStreak = &count
+			}
+			health.Boot = &b
+		}
 		if backup := st.latest.Details.RTCBackup; backup != nil {
 			copy := *backup
 			health.RTCBackup = &copy

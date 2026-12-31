@@ -50,3 +50,31 @@ func TestFeedBoardHealthFollowsTheLatestReport(t *testing.T) {
 		t.Fatalf("stale boards listed: %+v", health)
 	}
 }
+
+func TestFeedBootHealthStaysWithSession(t *testing.T) {
+	s := New(1)
+	now := time.Now()
+	f := boardReport("s", 2, now, nil)
+	count := uint8(3)
+	f.Details.Boot = &ingest.BoardBoot{ResetReason: "panic", JournalBoot: 91, FaultStreak: &count}
+	s.Apply(f)
+	s.Apply(boardReport("s", 1, now.Add(time.Second), nil))
+	h := s.FeedBoardHealth(now)["s"]
+	if h.Boot == nil || h.Boot.JournalBoot != 91 || h.Session != "boot-a" || h.UptimeMS != 120000 {
+		t.Fatalf("boot evidence lost on replay: %+v", h)
+	}
+	*h.Boot.FaultStreak = 0
+	if *s.FeedBoardHealth(now)["s"].Boot.FaultStreak != 3 {
+		t.Fatal("streak aliases store")
+	}
+	if len(s.FeedBoardHealth(now.Add(boardStaleAfter+time.Second))) != 0 {
+		t.Fatal("stale boot")
+	}
+	next := boardReport("s", 1, now.Add(2*time.Second), nil)
+	next.Session = "boot-b"
+	next.Details = &ingest.ObserverDetails{Timing: &ingest.BoardTiming{}}
+	s.Apply(next)
+	if _, ok := s.FeedBoardHealth(now.Add(3 * time.Second))["s"]; ok {
+		t.Fatal("carried previous boot into new session")
+	}
+}

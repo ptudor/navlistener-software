@@ -78,6 +78,7 @@ extension GNSSAPIEvent {
         "regional_pressure_anomaly",
         "barometric_height_consistency",
         "rtc_backup",
+        "boot_loop",
     ]
 
     var stationID: String? {
@@ -104,6 +105,7 @@ extension GNSSAPIEvent {
         case "regional_pressure_anomaly": newValue != "coherent"
         case "barometric_height_consistency": newValue != "consistent"
         case "rtc_backup": newValue == "lost"
+        case "boot_loop": newValue == "suspected"
         default: nil
         }
     }

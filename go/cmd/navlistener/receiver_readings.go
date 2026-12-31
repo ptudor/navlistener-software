@@ -132,6 +132,14 @@ func (r *receiverReadings) observe(f *ingest.RawFrame, authenticityFlag bool) {
 	}
 	if d := f.Details; d != nil && d.Resources != nil {
 		b := d.Resources
+		if d.Boot != nil {
+			recordBoot(f)
+			put("reset_code", int64(d.Boot.ResetCode))
+			put("boot_uptime_s", int64(d.UptimeMS/1000))
+			if d.Boot.FaultStreak != nil {
+				put("fault_streak", int64(*d.Boot.FaultStreak))
+			}
+		}
 		put("buffer_time", at.Unix())
 		put("buffer_used", int64(b.Used))
 		put("buffer_capacity", int64(b.Capacity))

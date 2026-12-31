@@ -15,11 +15,21 @@ import {
   interference,
   intervals,
   maskNames,
+  resetReason,
   securityLogs,
   session,
   stationSelector,
   unpack,
 } from '../src/interference.js'
+
+test('board reset codes distinguish power, software and watchdog evidence', () => {
+  assert.equal(resetReason(1), 'Power-on')
+  assert.equal(resetReason(3), 'Software reset')
+  assert.equal(resetReason(6), 'Task watchdog')
+  assert.equal(resetReason(9), 'Brownout')
+  assert.equal(resetReason(14), 'Power glitch')
+  assert.equal(resetReason(253), 'Unknown')
+})
 
 test('observation freshness is independent of an authenticated session', () => {
   const r = { delivery_time: 100, connected: 1 }

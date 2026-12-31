@@ -146,3 +146,54 @@ func TestPowerLossTextAcrossMidnight(t *testing.T) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
+
+func TestBootLoopNeedsFaultEvidenceAndObservedRecovery(t *testing.T) {
+	d := New(0)
+	now := time.Now()
+	streak := uint8(3)
+	b := state.StationBoardHealth{Session: "boot-3", UptimeMS: 5000, Boot: &ingest.BoardBoot{
+		ResetReason: "panic", JournalBoot: 123, FaultStreak: &streak}}
+	tick := func(n int, h state.StationBoardHealth) []Event {
+		return d.TickBoards(now.Add(time.Duration(n)*DebounceDuration), map[string]state.StationBoardHealth{"roof": h})
+	}
+	if evs := tick(0, b); len(evs) != 0 {
+		t.Fatalf("no debounce: %+v", evs)
+	}
+	e, ok := find(tick(1, b), "boot_loop")
+	if !ok || e.NewValue != "suspected" || e.Severity != SevWarning || e.Params["boot_id"] != "boot-3" || e.Params["journal_boot"] != "123" {
+		t.Fatalf("onset: %+v", e)
+	}
+	if evs := tick(2, b); len(evs) != 0 {
+		t.Fatal("repeated alert")
+	}
+	for i := 3; i < 9; i++ {
+		if evs := tick(i, state.StationBoardHealth{}); len(evs) != 0 {
+			t.Fatal("missing evidence cleared the alarm")
+		}
+	}
+	streak = 0
+	b.Session = "boot-4"
+	b.Boot.ResetReason = "power_on"
+	b.UptimeMS = 299999
+	for i := 9; i < 12; i++ {
+		if evs := tick(i, b); len(evs) != 0 {
+			t.Fatal("short boot cleared alarm")
+		}
+	}
+	b.UptimeMS = 300000
+	if evs := tick(12, b); len(evs) != 0 {
+		t.Fatal("clear not debounced")
+	}
+	e, ok = find(tick(13, b), "boot_loop")
+	if !ok || e.NewValue != "ok" || e.Severity != SevInfo || e.Params["boot_id"] != "boot-4" {
+		t.Fatalf("recovery: %+v", e)
+	}
+	streak = 2
+	b.Boot.ResetReason = "task_watchdog"
+	b.UptimeMS = 1000
+	for i := 14; i < 20; i++ {
+		if evs := tick(i, b); len(evs) != 0 {
+			t.Fatal("two faults or replay raised an alarm")
+		}
+	}
+}

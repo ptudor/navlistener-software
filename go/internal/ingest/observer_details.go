@@ -14,6 +14,7 @@ const TelemObserverDetails = 0x04
 // Missing components were not reported. Nil measurements mean unavailable, not zero.
 // No field can select an observer, organization, or publication scope.
 type ObserverDetails struct {
+	Boot           *BoardBoot           `json:"boot,omitempty"`
 	UploadWithheld *uint8               `json:"upload_withheld,omitempty"`
 	Attention      *BoardAttention      `json:"attention,omitempty"`
 	Version        uint8                `json:"version"`
@@ -142,6 +143,11 @@ func decodeObserverDetails(b []byte) (*ObserverDetails, error) {
 		v := b[off : off+n]
 		off += n
 		switch tag {
+		case 31:
+			// An unsupported boot extension must not discard the other measurements.
+			if d.Boot = decodeBoardBoot(v); d.Boot == nil {
+				continue
+			}
 		case 30:
 			if n != 2 || v[0] != 1 || v[1] > 127 {
 				continue

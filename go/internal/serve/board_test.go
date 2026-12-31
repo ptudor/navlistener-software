@@ -13,7 +13,9 @@ import (
 func TestObserversBoardDetailsPrivateOnly(t *testing.T) {
 	s := testServer(nil)
 	now := time.Now()
-	s.store.Apply(&ingest.RawFrame{Source: "sensor-only", Recv: now, Details: &ingest.ObserverDetails{Environment: &ingest.BoardEnvironment{}, EEPROM: &ingest.BoardEEPROM{BoardUIDKind: "serial128", BoardUID: "02000000000000000000000000000001"}}})
+	s.store.Apply(&ingest.RawFrame{Source: "sensor-only", Session: "abcdef0123456789abcdef0123456789", Recv: now, Details: &ingest.ObserverDetails{
+		Boot:        &ingest.BoardBoot{ResetCode: 9, ResetReason: "brownout", JournalBoot: 91},
+		Environment: &ingest.BoardEnvironment{}, EEPROM: &ingest.BoardEEPROM{BoardUIDKind: "serial128", BoardUID: "02000000000000000000000000000001"}}})
 	private := s.observers(now, s.store, nil, identity.Audience{Kind: identity.AudienceOperator})
 	if len(private) != 1 || private[0].Board == nil || private[0].ID != "sensor-only" {
 		t.Fatal("sensor-only push station absent")
@@ -24,6 +26,11 @@ func TestObserversBoardDetailsPrivateOnly(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"mcp9808_c":null`) || !strings.Contains(string(data), `"board_uid":"02000000000000000000000000000001"`) {
 		t.Fatal("unknown measurement/identity lost")
+	}
+	for _, field := range []string{`"session":"abcdef0123456789abcdef0123456789"`, `"reset_reason":"brownout"`, `"journal_boot":"91"`} {
+		if !strings.Contains(string(data), field) {
+			t.Errorf("missing boot field %s", field)
+		}
 	}
 	s.store.Apply(&ingest.RawFrame{Source: "timing-only", Recv: now, Details: &ingest.ObserverDetails{Timing: &ingest.BoardTiming{Clock: "esp_apb"}}})
 	private = s.observers(now, s.store, nil, identity.Audience{Kind: identity.AudienceOperator})
@@ -107,7 +114,8 @@ func TestPublicSensorDisclosureRequiresAnAttributedRowAndOptIn(t *testing.T) {
 	ctx := identity.NewPrivateContext("station", identity.CredentialToken)
 	ctx.Publication.AggregateUse, ctx.Publication.StationMetadata = identity.AggregatePublicAttributed, identity.MetadataCoarse
 	temp, pressure, current, shunt := 0.0, uint32(101325), 0.25, int32(-360)
-	f := &ingest.RawFrame{Source: "station", Observer: ctx, Recv: now, Details: &ingest.ObserverDetails{
+	f := &ingest.RawFrame{Source: "station", Observer: ctx, Session: "private-boot", Recv: now, Details: &ingest.ObserverDetails{
+		Boot:           &ingest.BoardBoot{ResetCode: 9, ResetReason: "brownout", JournalBoot: 91},
 		Environment:    &ingest.BoardEnvironment{MCP9808C: &temp, PressurePa: &pressure},
 		PressureSensor: "bmp384", Rails: &ingest.BoardRails{Channels: []ingest.BoardRail{{Channel: 1, CurrentAmps: &current, ShuntMicrovolts: &shunt}}},
 		EEPROM: &ingest.BoardEEPROM{BoardUID: "private-serial"}, Firmware: "private-version",
@@ -137,7 +145,7 @@ func TestPublicSensorDisclosureRequiresAnAttributedRowAndOptIn(t *testing.T) {
 		delete(want, key)
 	}
 	body, err := json.Marshal(got)
-	if err != nil || strings.Contains(string(body), "private-") || strings.Contains(string(body), `"board"`) {
+	if err != nil || strings.Contains(string(body), "private-") || strings.Contains(string(body), `"board"`) || strings.Contains(string(body), "brownout") || strings.Contains(string(body), "journal_boot") {
 		t.Fatalf("private details in public readings: %s (%v)", body, err)
 	}
 	// A network-only report and an out-of-order sensor sample neither erase nor refresh the reading.

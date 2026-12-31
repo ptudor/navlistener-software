@@ -3,7 +3,9 @@
 #include "gnss_status.h"
 #include "observer_report.h"
 // Call first in app_main, before default NVS and peripheral initialization.
-void journal_start(void);
+void journal_start(const uint8_t boot_id[16]);
+// Immutable after startup. The reset reason survives a failed journal open.
+report_boot_t journal_boot_report(void);
 // Single board-task caller; UTC is GNSS-qualified or a labeled running RTC.
 void journal_poll(const gnss_status_t *gnss, const observer_report_t *report, uint64_t now_ms);
 // Thread-safe best-effort lifecycle write. Never aborts normal firmware work.

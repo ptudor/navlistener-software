@@ -104,11 +104,12 @@ static void sbf(unsigned mask)
 
 static void details(unsigned mask)
 {
-    uint8_t report[24+17+4+4+4] = {1,1};
+    uint8_t report[24+17+4+4+4+14] = {1,1};
     report[24] = 1; report[26] = 14; report[30] = 0x87;
     report[41] = 7; report[43] = 1; report[44] = '1';
     report[45] = 20; report[47] = 1; report[48] = 0x88;
     report[49] = 99; report[51] = 1; report[52] = 0x89;
+    report[53] = 31; report[55] = 11; report[56] = 1; report[57] = 9;
     size_t n = gnf1_encode_telem(rec, 5, GNF1_T_OBSERVER, report, sizeof report);
     size_t got = apply(mask, n);
     if (!mask) assert(got == sizeof report + 5 && !memcmp(body, report, sizeof report));
@@ -116,7 +117,11 @@ static void details(unsigned mask)
     assert((memchr(body, 0x87, got) == NULL) == !!(mask & WITHHOLD_ENVIRONMENT));
     assert((memchr(body, 0x88, got) == NULL) == !!(mask & WITHHOLD_CN0));
     assert(!mask || !memchr(body, 0x89, got));
+    assert(!memcmp(body+got-19,report+53,14));
     assert(!apply(mask, n-1));
+    report[56]=2;
+    n=gnf1_encode_telem(rec,5,GNF1_T_OBSERVER,report,sizeof report);
+    assert(apply(mask,n)==got-(mask ? 14 : 0));
 }
 
 static void diagnostics(void)

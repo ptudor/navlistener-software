@@ -69,6 +69,7 @@
 static const char *TAG = "observer_board";
 static observer_report_t report;
 static report_policy_t report_policy;
+static bool stamped_report_queued;
 static uint64_t (*report_now_ns)(void);
 static int64_t next_environment, last_environment = -5000;
 static rtc_candidate_t utc_candidate; // trusted UTC for the humidity heater's run interval
@@ -1175,6 +1176,7 @@ static void report_poll(const gnss_status_t *status, int64_t now, uint8_t expect
     report.event_count = status->event_count; report.event_ms = status->event_ms;
     report.event_flags = status->event_flags; report.event_states = status->event_states;
     report.rtc = observer_rtc_status();
+    report.boot = journal_boot_report();
     // Tag 27: what the RTC has shown of its backup. A board without an RTC sends none.
     const observer_rtc_backup_t backup = observer_rtc_backup();
     report.rtc_backup = (report_rtc_backup_t){.present = backup.tracked, .state = (uint8_t)backup.state};
@@ -1182,6 +1184,10 @@ static void report_poll(const gnss_status_t *status, int64_t now, uint8_t expect
         report.rtc_backup.down_utc = (uint64_t)backup.loss.down; report.rtc_backup.up_utc = (uint64_t)backup.loss.up;
     }
     report.reason = observer_report_due(&report_policy, &report);
+    // An unstamped boot report only reaches history. Send the first timed
+    // sample at the normal sensor poll instead of waiting five minutes.
+    uint64_t stamp = report_now_ns ? report_now_ns() : 0;
+    if (stamp && report_policy.sent && !stamped_report_queued) report.reason |= REPORT_CHECKIN;
     if(requested)report.reason|=REPORT_CHANGE;
     if (!report.reason) return;
     report_receiver_t *r = &report.receiver;
@@ -1204,8 +1210,9 @@ static void report_poll(const gnss_status_t *status, int64_t now, uint8_t expect
     size_t length = observer_report_encode(body, sizeof body, &report);
     if(requested)length=reception_snapshot_append(body,length,sizeof body,status,(uint64_t)last_environment);
     if (!length) return;
-    size_t n = gnf1_encode_telem(record, report_now_ns ? report_now_ns() : 0, GNF1_T_OBSERVER, body, length);
+    size_t n = gnf1_encode_telem(record, stamp, GNF1_T_OBSERVER, body, length);
     if (n && spool_append(record, n)) {
+        if (stamp) stamped_report_queued = true;
         observer_report_sent(&report_policy, &report);
         reports_queued++;
         if(requested)reception_snapshot_queued();

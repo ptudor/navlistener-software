@@ -28,6 +28,8 @@ typedef struct {
     char firmware[32], partition[16];
     uint8_t elf_sha256[32];
     uint8_t event, time_source, environment, rtc, rng, manifest;
+    bool has_boot_id;
+    uint8_t boot_id[16], fault_streak; // boot rows only
     uint8_t timing_flags;
     uint32_t timing_elapsed_s, timing_dropped, timing_hz;
     uint64_t gnss_pulses, rtc_pulses;
@@ -48,6 +50,8 @@ typedef struct { nvs_handle_t handle; uint64_t latest[4]; bool ready; } journal_
 esp_err_t journal_store_open(journal_store_t *store);
 void journal_store_close(journal_store_t *store);
 esp_err_t journal_store_append(journal_store_t *store, journal_record_t *record);
+// Called on a panic, watchdog or lockup reset, before appending this boot.
+uint8_t journal_store_next_fault_streak(journal_store_t *store);
 esp_err_t journal_store_read(journal_store_t *store, unsigned lane, uint64_t sequence,
                              journal_record_t *record);
 esp_err_t journal_store_page(journal_store_t *store, unsigned lane, uint64_t before,

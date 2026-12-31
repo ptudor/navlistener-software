@@ -247,6 +247,11 @@ static esp_err_t journal_post(httpd_req_t *req)
         if (!row) { cJSON_Delete(json); return ESP_ERR_NO_MEM; }
         cJSON_AddItemToArray(records,row);
         json_u64(row,"sequence",r->sequence); json_u64(row,"boot",r->boot);
+        if (r->has_boot_id) {
+            char id[33]; nvf_ota_hex(r->boot_id,sizeof r->boot_id,id);
+            cJSON_AddStringToObject(row,"boot_id",id);
+            cJSON_AddNumberToObject(row,"fault_streak",r->fault_streak);
+        }
         json_u64(row,"uptime_ms",r->uptime_ms); json_u64(row,"utc",r->utc);
         json_u64(row,"dropped",r->dropped);
         cJSON_AddStringToObject(row,"firmware",r->firmware);

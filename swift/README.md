@@ -17,6 +17,11 @@ A backup that did not hold is also a station condition (`rtc_backup`) until the
 board reports the loss answered; like the environmental conditions it sets station
 health and is not in a notification category.
 
+With firmware 38 and an updated collector, board diagnostics show the boot ID,
+journal boot number, reset reason and consecutive fault resets. The private
+`boot_loop` condition marks a suspected crash loop. See
+[reset evidence](../docs/NETWORK-DIAGNOSTICS.md#identify-a-reboot).
+
 The detail screen refreshes an available private timing or reception stream once per second
 while active. Other observer polling retains its 30-second cadence. Sensor and
 timing reports have separate freshness indicators, and cached samples remain

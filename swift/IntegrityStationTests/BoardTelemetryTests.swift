@@ -11,6 +11,7 @@ enum BoardFixture {
         "latest":{"received_at":"2026-09-14T12:00:00Z","sample_time":null,
           "session":"boot-a","sequence":18446744073709551615,"details":{
             "version":1,"reason":4,"uptime_ms":120000,"event_count":2,
+            "boot":{"reset_code":6,"reset_reason":"task_watchdog","journal_boot":"72623859790382856","fault_streak":3},
             "environment":{"ready_mask":7,"mcp9808_c":0,"hdc2080_c":null,
               "bmp388_bmp384_c":23.5,"humidity_percent":null,"pressure_pa":100123},
             "humidity_sensor":"hdc2080","pressure_sensor":"bmp581",
@@ -57,6 +58,10 @@ enum BoardFixture {
     try payload.validate()
     let board = try #require(payload.observers?.first?.board)
     #expect(board.latest?.sequence == UInt64.max)
+    #expect(board.latest?.session == "boot-a")
+    #expect(board.latest?.details?.boot?.journalBoot == "72623859790382856")
+    #expect(board.latest?.details?.boot?.reasonDescription == "Task Watchdog (6)")
+    #expect(board.latest?.details?.boot?.faultStreak == 3)
     #expect(board.latest?.details?.environment?.mcp9808C == 0)
     #expect(board.latest?.details?.environment?.hdc2080C == nil)
     #expect(board.latest?.details?.environment?.humidityPercent == nil)

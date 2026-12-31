@@ -66,6 +66,29 @@ the download binary hash used to authorize OTA. Boot identity is the boot record
 lifecycle sequence, not a contiguous lifetime reboot count. Reception records
 refer to that boot identity and use their payload for the assessment instead.
 
+Firmware 38 adds `boot_id` to lifecycle event 1. The ESP32 draws 16 random
+bytes with the early entropy source enabled before RF and ADC initialization.
+This also covers offline and setup boots. The USB console's `update status`,
+the journal export and each GNF1 HELLO on this boot use the same lowercase
+hex string. Keep the numeric `boot` for joining other lanes to this entry.
+Use the ID to match the boot to the collector even when UTC was unknown.
+An older boot row has no ID. If the initial write fails, the console reports
+`journal_boot=0` and the collector has no journal number or fault count.
+
+Startup has no pulse sample. On boot rows only, byte 187 equal to 1 identifies
+the extension, bytes 155–170 hold the ID in display order and byte 171 holds
+`fault_streak`. Timing flags remain zero. The CRC, record size, event numbers
+and write cadence stay the same. Old readers accept the row with timing
+unavailable. Other event layouts and earlier boot records are unchanged.
+
+A panic, watchdog or CPU lockup starts a count of one. Carry the preceding
+boot's count forward only when its boot row has this extension, no health
+checkpoint belongs to it and its latest lifecycle event was before 60 seconds.
+The count saturates at 255. Other reset reasons start at zero. A missing
+checkpoint can also mean a logging or board-task failure, so the count is
+evidence of a possible loop. Boots that fail before journal startup leave no
+entry. An interrupted log or journal erasure can break the chain.
+
 Wall time starts unknown. Time-anchor events pair UTC with uptime once a valid
 running RTC is read or GNSS passes the existing three-sample UTC checks. GNSS is
 preferred; an RTC timestamp remains labeled RTC. Neither is authenticated or
