@@ -228,13 +228,17 @@ complete record, saves it atomically, then reboots. Update-key pairing remains
 available only through this protected setup AP.
 
 The ZED/X20 starts its Ethernet DHCP client during setup and after provisioning.
-Plugging in a cable is enough to request a lease. Collector forwarding starts
-once the host, port and device token are set. The setup portal is available
-over the protected setup AP. On this board the Wi-Fi SSID field is
-optional: leave it empty for a wired-only observer. On the MAX the form also has
-two per-unit sensor settings, shown with their stored values: the mains frequency
-where the thermocouple is used (60 or 50 Hz) and the motion profile (surface or
-aerial). They are saved to the `nvf_sensor` namespace before the network record,
+Plugging in a cable is enough to request a lease. After USB enrollment,
+join the protected setup AP and open the browser portal. Check the fixed
+station ID and collector. If the portal still asks for a token, stop and
+check the station ID and service receipt. For Ethernet only, leave
+**Add Wi-Fi as a backup** unchecked. For wireless service, select it and
+enter the network details. Review sharing and select **Save & restart**.
+This activates the stored enrollment for forwarding.
+
+On the MAX the form shows the stored mains frequency for the thermocouple
+(60 or 50 Hz) and the motion profile (surface or aerial).
+They are saved to the `nvf_sensor` namespace before the network record,
 survive the configuration-reset gesture, and are set only through this form; the
 app's endpoints do not carry them. The app always verifies a Wi-Fi network
 before it saves, so a wired-only observer is set up through this form.

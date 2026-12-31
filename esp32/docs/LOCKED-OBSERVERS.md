@@ -48,7 +48,7 @@ post-reset check on the P3.
 
 | Pilot | Receiver and mirror evidence | Still to verify |
 | --- | --- | --- |
-| X20 | 3D fixes with UTC, GNSS and RTC pulses, and stored UBX navigation. The mirror delivered 843 checksum-valid frames including 61 consecutive 1 Hz RAWX epochs with code, carrier phase and Doppler observations. | NavIC L5, wired operation and failover. The receiver acknowledged RAWX rate zero on restart. Capture that acknowledgement immediately after disabling the mirror as well. |
+| X20 | 3D fixes with UTC, GNSS and RTC pulses, and stored UBX navigation. The mirror delivered 843 checksum-valid frames including 61 consecutive 1 Hz RAWX epochs with code, carrier phase and Doppler observations. A separate factory 37 unit verified wired forwarding. | NavIC L5 and Ethernet failover. The receiver acknowledged RAWX rate zero on restart. Capture that acknowledgement immediately after disabling the mirror as well. |
 | P3 | Trusted sessions on both client certificates. Stored SBF navigation pages and nonempty measurements. The mirror delivered 687 valid SBF blocks, including 69 measured epochs. A later USB check on Stable 37 confirmed a position fix and GNSS pulses. | Investigate the [receiver warning](SBF-RECEIVER-OBSERVATIONS.md). |
 
 On 2026-12-31 UTC the locked P3 reported seven consecutive valid fixes at
@@ -56,6 +56,13 @@ On 2026-12-31 UTC the locked P3 reported seven consecutive valid fixes at
 pulse counter and captured rising-edge count both advanced from 271 to 348
 with no missing pulses or dropped captures. Pulse widths were about 100 ms.
 Check the receiver's position validity separately from the PPS indicator.
+
+On factory 37 the collector verified a second locked X20 over Ethernet
+and a second locked P3 over Wi-Fi. Separate two-minute windows matched
+1,500 UBX navigation frames and 119 board samples on the X20, and 349
+SBF navigation pages and 120 board samples on the P3. The X20 reported
+a 100 Mbps Ethernet link and an active collector socket on that interface.
+Wi-Fi was unconfigured, so this trial did not exercise failover.
 
 Both mirror trials began and ended with permission off. The listener
 refused an alternate source, disconnected a writer and dropped a stalled
@@ -421,8 +428,12 @@ burning another block.
    python esp32/tools/ota.py --device 192.168.4.1 pair --key-file "$PAIRING_KEY"
    ```
 
-   Save site networking only after pairing. Verify station mode after a
-   restart, the Wi-Fi or wired link, a usable clock and authenticated
+   If local control is required, complete pairing before saving site
+   networking. Automatic signed updates can run without a local control key.
+   On an Ethernet-only X20, use **Save & restart** in the browser even
+   if DHCP already assigned an address. USB enrollment leaves the board
+   in setup until this save. Verify station mode after a restart, the
+   Wi-Fi or wired link, a usable clock and, for paired devices, authenticated
    journal access on the LAN. A browser may refill a form locally. Check
    the actual save response and boot diagnostics before re-entering secrets.
    On a wired-capable board without a cable, select Wi-Fi backup for
