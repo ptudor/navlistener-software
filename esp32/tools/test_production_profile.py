@@ -18,6 +18,17 @@ def sdkconfig(directory, values):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_bundled_tls_checks_the_component_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            values = {**REQUIRED, **settings(TOOLS.parent / "sdkconfig.defaults.pqc")}
+            verify(sdkconfig(temporary, values))
+            group = "CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_GROUP_X25519MLKEM768"
+            with self.assertRaisesRegex(ValueError, group):
+                verify(sdkconfig(temporary, {**values, group: "n"}))
+            del values["CONFIG_LIBOQS_MINIMAL_COMMON"]
+            with self.assertRaisesRegex(ValueError, "CONFIG_LIBOQS_MINIMAL_COMMON"):
+                verify(sdkconfig(temporary, values))
+
     def test_each_release_profile_accepts_only_its_own_settings(self):
         with tempfile.TemporaryDirectory() as temporary:
             verify(sdkconfig(temporary, REQUIRED))

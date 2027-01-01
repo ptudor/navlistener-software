@@ -78,8 +78,13 @@ Open development reserve to complete the first step.
 
 ## 1. Prepare a baseline offline
 
-Use a clean checkout of a reviewed source revision and the pinned ESP-IDF 6.0.3 and esp-pqc
-environment. Record the revisions, clean build inputs, and hashes. Use a new
+Start with a clean checkout. Use the ESP-IDF and esp-pqc revisions in the reviewed commit's
+[toolchain pins](../../tools/releases/toolchain.json). Keep the ESP-IDF 6.0.3
+environment for reproducing existing factory images. Firmware 40 moves the
+field app to ESP-IDF 6.1.1. An app update leaves the commissioned bootloader
+in place. Qualify any new factory bootloader separately before first use.
+
+Record the revisions, clean build inputs, and hashes. Use a new
 private build directory for each configuration. From the software root,
 select the existing public field bootstrap root in `FIELD_ROOT`. Check its
 SHA-256 against a separate release record and its signed metadata against

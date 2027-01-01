@@ -625,8 +625,10 @@ Locked observers use all three controls.
    credentials with its separate XTS scheme and protected `nvs_keys` partition.
 
 The factory bootloader establishes these protections during commissioning. The
-common field application detects them on the running ESP32. The locked factory
-profile is pinned to ESP-IDF 6.0.3 and enables the following options.
+common field application detects them on the running ESP32. Firmware 40 uses
+ESP-IDF 6.1.1 and updates only the application. Keep the commissioned ESP-IDF
+6.0.3 bootloader for OTA and rollback tests. The locked factory profile enables
+the following options.
 
 ```text
 CONFIG_SECURE_BOOT=y

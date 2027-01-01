@@ -36,7 +36,7 @@ if [[ -z ${PORT:-} ]]; then
     exit 2
 fi
 if [[ -z ${IDF_PATH:-} || ! -f $IDF_PATH/export.sh ]]; then
-    echo "first-boot-flash: set IDF_PATH to an ESP-IDF 6.0.3 checkout" >&2
+    echo "first-boot-flash: set IDF_PATH to an ESP-IDF 6.1.1 checkout" >&2
     exit 2
 fi
 

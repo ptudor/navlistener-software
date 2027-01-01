@@ -1,5 +1,5 @@
 dependencies:
-  idf: ">=6.0.3,<7"
+  idf: ">=6.1.1,<7"
   espressif/w5500: "^1.0.0"
   espressif/cjson: "^1.7.19"
   esp_hardware_discovery:

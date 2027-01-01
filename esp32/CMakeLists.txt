@@ -1,5 +1,5 @@
 # navfeeder-esp — the navlistener ESP32 edge feeder (top-level ESP-IDF project).
-# Native ESP-IDF v6.0.3 (no Arduino-as-component). Build with build-navfeeder-esp.sh.
+# Native ESP-IDF v6.1.1 (no Arduino-as-component). Build with build-navfeeder-esp.sh.
 cmake_minimum_required(VERSION 3.16)
 
 if(DEFINED IDF_TARGET AND NOT IDF_TARGET STREQUAL "esp32s3")

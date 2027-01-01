@@ -1,5 +1,10 @@
 # Unreleased
 
+- Firmware 40 uses ESP-IDF 6.1.1 and the esp-pqc component with Mbed TLS
+  4.1.2. A compatible Integrity Station app can set up Wi-Fi on an enrolled
+  observer without asking for its token. The observer keeps the token private.
+  First enrollment still requires a token. See [Station app setup](esp32/docs/PROVISIONING.md#station-app-setup).
+
 - The private Delivery view separates real-time availability from the
   fraction of records received, including delayed uploads. Firmware 39
   reports the oldest unacknowledged record, ACK progress, gateway probe

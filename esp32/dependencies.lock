@@ -79,7 +79,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.0.3
+    version: 6.1.1
 direct_dependencies:
 - esp_hardware_discovery
 - esphome/wireguard
@@ -87,6 +87,6 @@ direct_dependencies:
 - espressif/network_provisioning
 - espressif/w5500
 - idf
-manifest_hash: 3229735ff6cb1cb982d860c1b1f5fcdb428609eac121cfbb780ceeb31330b928
+manifest_hash: 9e45f58fb19110cc243b02fa45f9bbc8b127b4131aee70a8d706c07ba65efdb8
 target: esp32s3
 version: 3.0.0

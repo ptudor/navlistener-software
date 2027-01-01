@@ -70,7 +70,7 @@ elif [ -n "${NVF_MANIFEST_HDC:-}${NVF_MANIFEST_BARO:-}${NVF_MANIFEST_CORRECT:-}"
     echo "NVF_MANIFEST_HDC, NVF_MANIFEST_BARO and NVF_MANIFEST_CORRECT apply only with NVF_MANIFEST_INIT" >&2
     exit 2
 fi
-IDF="${IDF_PATH:?Set IDF_PATH to your ESP-IDF 6.0.3 checkout}"
+IDF="${IDF_PATH:?Set IDF_PATH to your ESP-IDF 6.1.1 checkout}"
 if [ ! -f "$IDF/export.sh" ]; then
     echo "ESP-IDF not found at $IDF; install ESP-IDF and set IDF_PATH" >&2
     exit 1

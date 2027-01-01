@@ -144,6 +144,10 @@ def verify(path, profile="trusted"):
     bad += [k for k in ("CONFIG_SECURE_BOOT_SIGNING_KEY", "CONFIG_SECURE_BOOT_VERIFICATION_KEY") if values.get(k, '""') != '""']
     if bad:
         raise ValueError(f"{profile} profile rejected: " + ", ".join(bad))
+    # The bundled TLS component has its own Kconfig. Check its settings too
+    # when selected, including options that the SDK can silently ignore.
+    if values.get("CONFIG_MBEDTLS_USE_BUNDLED_PQC") == "y":
+        check_defaults(path, Path(__file__).resolve().parent.parent / "sdkconfig.defaults.pqc")
     return values
 
 def main():

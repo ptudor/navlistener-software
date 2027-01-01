@@ -61,7 +61,7 @@ supported substitute. Its drivers and partition table remain as legacy source.
 
 ## Build & flash
 
-Install **ESP-IDF 6.0.3** using Espressif's installation instructions, then set
+Install **ESP-IDF 6.1.1** using Espressif's installation instructions, then set
 `IDF_PATH` to that checkout. Run its installer once for the ESP32-S3 target.
 The wrapper uses ESP-IDF's own toolchain and Python environment selection;
 set `IDF_TOOLS_PATH` if you installed the tools outside its default location.
@@ -172,11 +172,11 @@ The release builder expects a clean, recursive esp-pqc checkout beside ESP-IDF o
 
 An esp-pqc build starts with a copy of the committed dependency lock and adds its local `mbedtls` override to `pqc-dependencies.lock` in the build directory. CMake refreshes the copy when the committed lock changes. `tools/build_provenance.py` checks that every other component matches the committed resolution. The release builder requires that check to pass. Select the esp-pqc checkout with `NVF_ESP_PQC_PATH` when using `sdkconfig.defaults.pqc`.
 
-With ESP-IDF v6.0.3 loaded, use a separate build directory and the tested component revision.
+With ESP-IDF v6.1.1 loaded, use a separate build directory and the tested component revision.
 
 ```sh
 git clone --recursive https://github.com/espressif/esp-pqc.git /tmp/esp-pqc
-git -C /tmp/esp-pqc checkout 37953195672cbc7502b06fc845fc9219627f31fd
+git -C /tmp/esp-pqc checkout 0a8bd21971be0436e09b20dee9b69d17fb27bda8
 git -C /tmp/esp-pqc submodule update --init --recursive
 idf.py -B build/s3-pqc -D SDKCONFIG=build/s3-pqc/sdkconfig \
   -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.s3;sdkconfig.defaults.pqc' \
@@ -1111,7 +1111,7 @@ A reset during a trial boot rolls back unless the new application confirms its
 local initialization and receiver-task heartbeat. EEPROM presence, a GPS fix,
 WiFi association and collector availability are not boot-confirmation requirements.
 A failed metadata commit can leave either boot selection; any newly selected
-image has already passed validation. [ESP-IDF OTA and rollback](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-reference/system/ota.html)
+image has already passed validation. [ESP-IDF OTA and rollback](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/api-reference/system/ota.html)
 
 The local `GET /ota` response reports direct-image progress and the running
 partition. Direct-image recovery gives the collector up to five seconds to
@@ -1291,7 +1291,7 @@ category with `INTSAT_MOSAIC_P3`, part identification, `eeprom_has_ic_at()` and 
 board templates, whose X20 revision-B list adds the receiver-control MCP23008 at `0x25` to
 the 162mm assembly's DS3231M, interrupt collector and BMP581, whose P3 list
 names both MCP9808s, and whose NEO list takes its barometer, a BMP388 or a BMP384, from the
-batch), with the IDF 6.0.3/ESP32-S3
+batch), with the IDF 6.1.1/ESP32-S3
 resolution committed in `dependencies.lock`. Updating the pin is a deliberate
 source change: review upstream layout changes and run the component's
 `test/host` read/write, page-boundary, interrupted-write, timestamp/footer,
@@ -1338,8 +1338,8 @@ with the withholding mask at offset 518 before the checksum. Firmware that
 knows only formats 1 and 2 rejects this record and reopens setup. Do not
 reprovision with older firmware if the observer needs a restriction.
 
-The storage transaction relies on ESP-IDF 6.0 NVS's alternate blob chunk
-versions and final blob-index publication, not on `nvs_commit` rolling back
+The storage transaction relies on the alternate blob chunk versions and final
+blob-index publication in ESP-IDF 6.1 NVS. `nvs_commit` cannot roll back
 failed setters. A failed save can leave the complete old or complete new
 configuration durable. Full flash, write errors and interruptions cannot pair
 a new host with an old token. Storage operations are serialized. A malformed or

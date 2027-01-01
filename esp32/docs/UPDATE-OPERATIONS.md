@@ -312,7 +312,14 @@ file again, reads each one back, and verifies every listed release. The origin
 stores a file it has lost and refuses one whose bytes differ, so this restores
 a missing file and stops on a changed one.
 
-Activate the pinned ESP-IDF v6.0.3 environment and set these make variables:
+For firmware 40, use a fresh shell and the [pinned toolchain](../../tools/releases/toolchain.json).
+Install ESP-IDF v6.1.1 in its own directory with a separate tools directory
+and Python environment. Set `NVF_ESP_PQC_PATH` to the matching recursive
+[esp-pqc checkout](../README.md#hybrid-tls-on-the-esp32-s3). This component
+supplies Mbed TLS 4.1.2 in the field build. Upgrading ESP-IDF alone leaves
+that library unchanged. Retain the previous environment to reproduce firmware 39.
+
+Activate the environment and set the release variables.
 
 ```sh
 export RELEASE_CONFIG=/secure/navlisten/release.json
