@@ -135,6 +135,94 @@ Rotation: 7 generations, at 10 MB, mode 640, owned by the daemon user, with `J` 
 `daemon(8)` runs as root and would otherwise create it `root:wheel 0600` — unreadable to the
 daemon user and the operator group until the first rotation.
 
+### Routing and collector takeover
+
+Run **one active collector per historian database**. All receivers contributing to
+a detector must reach that collector. Dividing receivers between independent
+processes can suppress a quorum alarm or make a moved station appear offline.
+HTTP requests also depend on the same live state, authorization epochs and
+event ring. Keep a stable service address in front of the active process.
+
+Every historian-backed daemon claims a PostgreSQL session advisory lock before
+opening the update state, initializing the historian or starting data listeners.
+This also excludes accidental second starts on the same host, in another jail,
+or under a different deployment ID. The replay ledger and public event cursor
+span the database. Use a direct connection to a single writable primary. Budget
+**one additional session** beyond the configured pools. Transaction pooling
+cannot preserve the session lock. A live-only deployment without a historian
+has no cross-host interlock and cannot be a standby.
+
+| Internal probe | Route on HTTP 200 |
+|---|---|
+| `/readyz` | Read API enabled, feeds refreshed after the first fresh live input if configured, all health probes clear |
+| `/readyz/push` | Push enabled and healthy enough to receive feeders, even when a lack of input degrades the API |
+| `/healthz` | Process liveness only. A standby, a draining collector or a degraded pipeline can return 200 |
+
+Both routing probes send `Cache-Control: no-store` and return 503 during startup,
+standby, drain, failure or when the corresponding listener is disabled. Put
+these probes on the private metrics network. A ready API still needs time to
+relearn orbits and detector history.
+
+Use the same `collector.instance_id`, service credentials, authorization source,
+station configuration and historian on both nodes. Give each deployment slot a
+different `collector.node_id`. The default is a hostname digest. A random
+`process_id` distinguishes restarts in logs and probes. Neither identifier
+changes grants, receipt keys, or event cursors. A passive configuration adds
+`standby = true` under `[collector]` and requires an explicit node ID. Only
+observability starts. The standby holds no database connections. Run
+`-check-config` on both hosts, then rehearse against a scratch database.
+
+1. Verify both binaries support ownership. Older binaries ignore the lock.
+   Check the actual collector child PID before sending signals. On FreeBSD
+   use the child pidfile described above. Keep log rotation on the supervisor.
+2. Send `SIGUSR1` to the active child and wait for both routing probes to
+   return 503. New requests and TLS connections are refused. Established
+   feeder and event streams continue. Dial sources continue collecting.
+   Send `SIGUSR2` to the same child to cancel the drain if needed.
+3. Stop the old service including its supervisor, disable automatic restart
+   there, and confirm shutdown. If the host is unreachable, fence its power or
+   its access to feeders, data services and the database first. A lost database
+   session alone cannot establish that the host has stopped.
+4. Preserve the latest update control state and manufacturer registry
+   checkpoints after shutdown. Keep signing material and configuration in sync.
+   Never run two writers on the same state files. Purge public proxy entries
+   before cutover.
+5. Send `SIGUSR2` to the standby child. A busy lock or connection error leaves
+   it passive. A successful claim starts normal initialization. Check
+   `/readyz/push` before admitting reconnects, then `/readyz` before routing
+   reads. Verify fresh rows, observer sessions and queue pressure. Reconcile
+   SSE clients against the conditions snapshot on `replay_gap`.
+6. Set the desired modes for future starts. Promotion is in memory. Restarting
+   a node still configured for standby returns it to standby. For failback,
+   repeat the same stop, state transfer and promotion in the opposite direction.
+
+The owner checks its original backend and lock every two seconds with a
+three-second timeout. A failed check closes admission and triggers an ordered
+shutdown with a nonzero exit. A supervisor can retry the configured active
+node. The standby never promotes itself. Database partitions and competing
+writable primaries require external fencing. Durable push feeders replay
+unacknowledged records within their spool limits. Dial sources may lose data
+during an outage. Stickiness alone cannot preserve a detector quorum or an
+event stream across live collectors.
+
+### Public response caching
+
+Allow shared caching only for anonymous GET and HEAD requests to the public
+JSON feeds under `/gnss/api/v2/` such as `global`, `svs` and `observers`.
+Use an explicit feed allowlist. Bypass cache lookup and storage whenever
+`Authorization` is present or a private audience is selected. Preserve
+`Vary: Authorization, X-GNSS-Audience`, the full request target and the
+response cache directives. Cache only successful public responses for at most
+their advertised 30 seconds. Revalidate with `If-None-Match`. Disable stale
+serving and purge on policy withdrawal, or bypass caching where immediate
+withdrawal is required. Keep discovery, history, controls, errors and event
+streams out of the shared cache. Stream SSE without response buffering.
+
+Route feeder TCP connections for their full lifetime. Pass TLS through to
+the collector so client credentials and session-bound hardware proofs remain
+valid. Preserve the source address for pre-authentication limits. The listener
+does not parse a PROXY protocol header. Never balance individual frames.
+
 ### Reverse-proxy request limits
 
 The read API binds to loopback behind the TLS reverse proxy (`docs/OUTPUT.md §5`). The collector
@@ -175,7 +263,7 @@ including stations whose policy keeps them out of the public audience — in its
 `observer` label values, while the push series show which observers are connected and why
 their authentication fails. `/healthz` reports only a fixed reason code for a failed component;
 the actual error is in the log. Never add a reverse-proxy location that forwards to the
-metrics port: `/metrics`, `/healthz` and `/debug/state` must stay unreachable through the
+metrics port. All probes, metrics and debug state must stay unreachable through the
 public hostname (`go/internal/server/README.md`).
 
 ### Deploying a new binary

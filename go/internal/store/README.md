@@ -3,7 +3,7 @@
 **Headline:** the forensic system of record. Raw broadcast frame bytes stored side by side with a
 decoded JSONB projection, so a decoder fix can re-derive every historical ephemeris **without
 re-collecting**. Plus the durable integrity-event table and periodic feed snapshots. It runs off
-the live hot path: a slow database degrades the historian, never live decoding.
+the live hot path. The daemon separately checks its ownership session.
 
 ---
 
@@ -12,6 +12,7 @@ the live hot path: a slow database degrades the historian, never live decoding.
 | File | What it is |
 |---|---|
 | `store.go` | `Store`, the batched `CopyFrom` writer goroutine, schema bootstrap, retention/compression policies, and the degraded-health probe. |
+| `ownership.go` | Dedicated PostgreSQL session and active collector lock. |
 | `events.go` | `EventRow`, `StoredEvent`, `EventQuery`, event writes and the windowed read API. |
 | `observer_history.go` | Private sensor samples filtered by receipt-time audience and collector, with bounded pages. |
 | `evidence.go` | Station event evidence: `CaptureEventEvidence` copies an event's stored input window into retention-less tables; `QueryEventEvidence` pages it back under the same per-sample cap and page byte budget as the sensor history. |
@@ -61,10 +62,10 @@ without bound. The first drop after a clean flush cycle logs one warning; the re
 streak is visible only through the counter and, from the second consecutive overflowing cycle,
 through `Degraded()`.
 
-This is the deliberate priority ordering: **live decoding and the integrity monitor matter more
-than the forensic archive.** If the database stalls, the daemon keeps decoding, keeps detecting,
-and keeps serving; what degrades is history. `Degraded()` surfaces that to `/healthz` as
-`degraded` (HTTP 200, not 503) so a DB blip can't flap rc.d into a restart loop.
+A stalled batch writer leaves live processing running while the separate
+ownership session remains healthy. `Degraded()` reports history problems through
+`/healthz` (HTTP 200) and the routing probes (503). Losing the ownership
+session triggers an ordered shutdown. See [collector takeover](../../deploy/README.md#routing-and-collector-takeover).
 
 ### The pool and the writer's connection
 

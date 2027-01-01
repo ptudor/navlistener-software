@@ -23,7 +23,7 @@ behind the Integrity Constellation Map. Feeders forward raw frames; decoding and
 | `internal/detect/` | The integrity *detect* stage: debounced classifiers → typed events. |
 | `internal/store/` | The TimescaleDB historian: batched raw frames, events, feed snapshots. |
 | `internal/serve/` | The native `/gnss/api/v2/*` read API and the events SSE stream. |
-| `internal/server/` | The observability listener: `/metrics`, `/healthz`, `/debug/state`. |
+| `internal/server/` | The observability listener: `/metrics`, `/healthz`, `/readyz`, `/readyz/push`, `/debug/state`. |
 | `internal/metrics/` | Prometheus collector definitions. |
 | `internal/version/` | Build identity, injected at link time. |
 | `deploy/freebsd/` | The rc.d service script and newsyslog rotation config. |
@@ -177,6 +177,11 @@ without blocking startup.
 
 ## Deployment
 
+One active collector owns the historian database. Budget one direct PostgreSQL
+session for this lock in addition to the historian and authorization pools.
+For traffic routing, public feed caching and a manual standby handoff, follow
+[the takeover procedure](deploy/README.md#routing-and-collector-takeover).
+
 Target is **`collector-host`** (FreeBSD, PG17 + TimescaleDB), under **rc.d**, served behind a TLS reverse
 proxy as `intsat.space`.
 
@@ -208,7 +213,7 @@ Three, deliberately separate:
 
 | Listener | Config | Binding | Purpose |
 |---|---|---|---|
-| Metrics/health | `[metrics].addr` | loopback | `/metrics`, `/healthz`, `/debug/state` |
+| Metrics/health | `[metrics].addr` | loopback | `/metrics`, `/healthz`, `/readyz`, `/readyz/push`, `/debug/state` |
 | Native read API | `[serve].addr` | loopback, TLS-fronted | `/gnss/api/v2/*`, `/gnss/events` (SSE) |
 | Fleet push | `[push].addr` | public, TLS mandatory | GNF1 feeder ingest |
 

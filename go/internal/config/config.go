@@ -143,6 +143,10 @@ type Config struct {
 // deliberately process configuration, not an observer- or request-supplied id.
 type Collector struct {
 	InstanceID string `toml:"instance_id"`
+	// NodeID identifies a deployment slot in diagnostics only. Standby starts
+	// just the observability listener and requires explicit activation.
+	NodeID  string `toml:"node_id"`
+	Standby bool   `toml:"standby"`
 }
 
 // Serve is the native v2 read API listener (docs/OUTPUT.md). It binds loopback and
@@ -812,6 +816,12 @@ func (c *Config) finalize() error {
 	}
 	if !identity.ValidScopeID(c.Collector.InstanceID) {
 		return fmt.Errorf("collector.instance_id %q is invalid", c.Collector.InstanceID)
+	}
+	if id := c.Collector.NodeID; id != "" && (!identity.ValidScopeID(id) || len(id) > 63) {
+		return fmt.Errorf("collector.node_id must be a scope identifier of at most 63 bytes")
+	}
+	if c.Collector.Standby && (c.Store.DSN == "" || c.Collector.NodeID == "") {
+		return fmt.Errorf("collector.standby requires store.dsn and an explicit collector.node_id")
 	}
 	switch c.Logging.Format {
 	case "", "json", "text":

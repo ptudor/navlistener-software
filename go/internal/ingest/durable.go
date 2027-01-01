@@ -205,6 +205,14 @@ func (t *DurableTracker) Resolved(source, session string, seq uint64) {
 	}
 }
 
+// Pending counts actual unresolved records. Sequence numbers may be sparse
+// and the same receipt may have been replayed on several connections.
+func (t *DurableTracker) Pending() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.outstanding
+}
+
 // Watermark returns the current ACK value for the session: the highest
 // received sequence when nothing is outstanding, else one below the oldest
 // outstanding sequence. A replayed low sequence (reconnect) can make the

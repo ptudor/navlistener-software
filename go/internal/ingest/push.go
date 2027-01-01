@@ -179,6 +179,7 @@ type ReceptionCoordinator interface {
 type receptionContextKey struct{}
 
 type PushServer struct {
+	accepting func() bool
 	renewal   renewal.Exchange
 	reception ReceptionCoordinator
 	attention func(identity.ObserverContext, time.Time) []byte
@@ -243,6 +244,18 @@ type PushServer struct {
 // SetDurableTracker installs the regression fix durability watermark source. Must be
 // called before Run/Serve (connections read the field without a lock).
 func (p *PushServer) SetDurableTracker(t *DurableTracker) { p.durable = t }
+
+// SetAdmissionGate is installed before Serve. Recheck after authentication
+// so a handshake started just before a drain cannot open a new stream.
+func (p *PushServer) SetAdmissionGate(accepting func() bool) { p.accepting = accepting }
+
+func (p *PushServer) refusing() bool {
+	if p.accepting == nil || p.accepting() {
+		return false
+	}
+	metrics.PushConnectionsRefusedTotal.WithLabelValues("draining").Inc()
+	return true
+}
 
 func (p *PushServer) SetRenewal(exchange renewal.Exchange) { p.renewal = exchange }
 
@@ -439,6 +452,10 @@ func (p *PushServer) serve(ctx context.Context, ln net.Listener) error {
 			continue
 		}
 		backoff = acceptBackoffInitial
+		if p.refusing() {
+			_ = conn.Close()
+			continue
+		}
 		// Nothing here blocks the accept loop or costs TLS work: a connection
 		// over its address's bounds, or arriving while every pre-auth slot is
 		// held by a connection still in its handshake, is simply closed. The
@@ -530,6 +547,10 @@ func (p *PushServer) handle(ctx context.Context, conn net.Conn, preAuthDone func
 	defer sessionCancel()
 	authorized, ok := p.handshake(sessionCtx, conn, w, remote)
 	if !ok {
+		return
+	}
+	if p.refusing() {
+		_ = w.write(wire.Welcome, mustWelcome(wire.WelcomeMsg{OK: false, Error: "collector draining"}))
 		return
 	}
 	observerContext, feed, session, useZstd := authorized.observer, authorized.feed, authorized.session, authorized.useZstd
@@ -1083,13 +1104,27 @@ func matchPeerIdentity(chain []*x509.Certificate, observer string) error {
 func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter, observerContext identity.ObserverContext, feed, session string) {
 	observer := observerContext.ObserverID
 	var (
-		mu      sync.Mutex
-		highest uint64 // highest sequence received this connection
-		acked   uint64
+		mu        sync.Mutex
+		highest   uint64 // highest sequence received this connection
+		acked     uint64
+		sampleSeq uint64
+		sampleAt  time.Time
 		// updateStatusRejectedLogged keeps the undecodable-tag warning to one
 		// line per session; the counter still moves for every report.
 		updateStatusRejectedLogged bool
 	)
+	// Sample one real receipt at a time. Neither sparse sequences nor
+	// retries are a measure of time spent waiting for a durable ACK.
+	admitted := func(seq uint64) {
+		mu.Lock()
+		defer mu.Unlock()
+		if seq > highest {
+			highest = seq
+			if sampleSeq == 0 {
+				sampleSeq, sampleAt = seq, time.Now()
+			}
+		}
+	}
 	// Serialize watermark selection and writing across the ticker and final
 	// flood ACK so concurrent writers cannot put a lower ACK on the wire.
 	sendAck := func() bool {
@@ -1107,6 +1142,10 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 			return false
 		}
 		acked = last
+		if sampleSeq != 0 && last >= sampleSeq {
+			metrics.PushAckDelay.Observe(time.Since(sampleAt).Seconds())
+			sampleSeq = 0
+		}
 		return true
 	}
 	closeAfterDurable := func(seq uint64) {
@@ -1221,11 +1260,7 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 		if !admitReceipt(seq, false) {
 			return false
 		}
-		mu.Lock()
-		if seq > highest {
-			highest = seq
-		}
-		mu.Unlock()
+		admitted(seq)
 		return true
 	}
 	for {
@@ -1342,11 +1377,7 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 				quarantined := p.checkReception(f, observerContext, session)
 				select {
 				case p.out <- f:
-					mu.Lock()
-					if seq > highest {
-						highest = seq
-					}
-					mu.Unlock()
+					admitted(seq)
 					if quarantined {
 						closeAfterDurable(seq)
 						return

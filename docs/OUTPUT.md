@@ -75,6 +75,11 @@ are rendered outside the shared public cache. Clients partition local caches and
 applicable private cache family on logout, revision change, audience loss, server/principal
 change, or `401`/`403`.
 
+Anonymous public JSON feed responses include a weak `ETag` for the rendered
+bytes. A matching `If-None-Match` on GET or HEAD returns 304 only after the
+same policy checks as a full response. Responses to feed requests carrying
+`Authorization` use `private, no-store` even for a public selection.
+
 Historical event windows are additionally clamped to the collector's current policy epoch.
 The conservative epoch starts at process boot and advances for every audience affected by an
 ingest-authorization change; older durable rows remain forensic evidence but are not silently
@@ -1170,7 +1175,9 @@ policy epochs clears the previous state and requires a fresh reconciliation.
 
 SSE sends `status: replay_gap` before replay when the supplied cursor is absent from
 the surviving ring, including after collector restart/reset or without a cursor.
-Clients must reconcile rather than infer current conditions from the recent tail.
+It also signals a nonconsecutive sequence after a known cursor, during replay
+or before the next live event. Duplicate and late IDs cannot rewind the stream.
+Clients must reconcile current conditions on every gap.
 Integrity Station reconciles on launch, polling, reconnect, and replay-gap status;
 a recent history page supplies the history display only, never proof of complete
 current state. A known-offline station can still display offline during reconciliation.

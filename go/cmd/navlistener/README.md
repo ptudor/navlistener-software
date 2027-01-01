@@ -12,7 +12,8 @@ genuinely belong to the process rather than to a package.
 
 | File | What it is |
 |---|---|
-| `main.go` | The whole command: flags, startup ordering, the decode loop, the detect/propagate/expire tickers, the event pipeline, signal handling, and ordered shutdown. |
+| `main.go` | Flags, startup ordering, the decode loop, the detect/propagate/expire tickers, the event pipeline, signal handling, and ordered shutdown. |
+| `activation.go` | Process identity, standby promotion and drain signals. |
 | `*_test.go` | Startup-ordering, shutdown-drain, event-pipeline retry, and `/debug/state` access-control tests. |
 | `README.md` | This file. |
 
@@ -26,7 +27,7 @@ genuinely belong to the process rather than to a package.
 |---|---|
 | `-config <path>` | Config file path. Without it, `config.DefaultPaths` is searched in order. |
 | `-version` | Print build identity and exit. |
-| `-check-config` | Load and validate the config, print a summary, exit. **Startup parity** for everything bound before readiness: it loads the `[push]` TLS keypair and client CA, parses the store DSN, validates NTRIP CA files, verifies the manufacturer keys and registry, and probes the directories of `manufacturer_authority.registry_state` and `updates.state_file` for writability (and an existing update state file for loadability) without creating or locking anything. Not covered: database connectivity, listener binds, the update state's instance lock. On a bare host without certs it fails by design — that's the point. |
+| `-check-config` | Load and validate the config, print a summary, exit. **Startup parity** for everything bound before readiness: it loads the `[push]` TLS keypair and client CA, parses the store DSN, validates NTRIP CA files, verifies the manufacturer keys and registry, and probes the directories of `manufacturer_authority.registry_state` and `updates.state_file` for writability (and an existing update state file for loadability) without creating or locking anything. Not covered: database connectivity and ownership, listener binds, the update state's instance lock. On a bare host without certs it fails by design — that's the point. |
 
 ### What lives here rather than in a package
 
@@ -45,27 +46,21 @@ genuinely belong to the process rather than to a package.
 
 ### Startup order, and why it is this order
 
-The sequence is deliberate. Anything that can fail on a misconfiguration is bound
-**synchronously, before the daemon logs "ready"**:
+1. Load and validate the configuration, establish process identity and arm signals.
+2. Start the observability listener with both routing probes closed. A configured
+   standby waits here for an explicit promotion request.
+3. Claim the historian database lock when persistence is enabled. Then open
+   authorization and update state, configure the live projections and construct
+   the bounded ingest queue.
+4. Bind both configured data listeners before starting the historian. Initialize
+   the schema and writer, restore station checkpoints and recheck ownership. A known ownership loss
+   during service skips the final station checkpoints to protect a successor.
+5. Start the pipeline, listeners and ownership monitor. Admit feeders before
+   waiting for input freshness. The API routing probe waits for the first
+   fresh input when applicable and a subsequent refresh of the cached feeds.
 
-1. **Load config** and set up `slog`. Any non-fatal `Warnings` from validation are logged
-   immediately — a world-readable secrets file or a non-loopback bind of an
-   unauthenticated surface is never silent, even though neither is fatal.
-2. **Build live state** (`state.New(cfg.State.Shards)`) and install declared capabilities from
-   both `[[ingest]]` sources and `[[push.observer]]` entries.
-3. **Create the ingest→decode channel**, bounded at 8192 frames. A full queue **backpressures
-   ingest** rather than dropping silently.
-4. **Bind the metrics listener synchronously**. A malformed or already-bound
-   `[metrics].addr` must kill the process immediately, not leave it running with no `/metrics`
-   or `/healthz` while rc.d cheerfully reports it healthy.
-5. **Bind the push listener synchronously**, before any producer or historian goroutine starts.
-6. **Open the store** and start the historian's writer goroutine — on its own context, because
-   it must outlive the ingest context during shutdown.
-7. **Bind the read API listener**, then start the ingest manager, the push server, the API
-   server, the decode loop, and the tickers.
-
-The pattern throughout is **`Listen()` synchronously, `Start()` in a goroutine.** Binding is a
-startup concern; serving is a runtime one.
+For signal handling and the database connection budget see
+[the takeover procedure](../../deploy/README.md#routing-and-collector-takeover).
 
 ### The decode loop and its panic guard
 

@@ -1,5 +1,12 @@
 # Unreleased
 
+- The collector supports separate API and feeder readiness probes, draining,
+  manual standby promotion and public feed revalidation. A historian now needs
+  one extra PostgreSQL session for the active collector lock. Losing that
+  session stops the collector. See [the takeover procedure](go/deploy/README.md#routing-and-collector-takeover)
+  before upgrading. Event streams report skipped IDs during replay and live
+  delivery. New metrics cover queues, processing, commits, pools and ACK delay.
+
 - Firmware 38 gives every ESP32-S3 boot one ID across USB status, the
   persistent boot journal and the collector. The updated collector reports
   reset reasons separately from network reconnects and warns of possible

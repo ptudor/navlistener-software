@@ -10,7 +10,8 @@ separate from the native read API and from the ingest path, and that separation 
 
 | File | What it is |
 |---|---|
-| `server.go` | The whole package: `Server`, `Listen`/`Start`/`Shutdown`, `AddProbe`, `Fail`. |
+| `server.go` | `Server`, `Listen`/`Start`/`Shutdown`, `AddProbe`, `Fail`. |
+| `readiness.go` | Routing probes, process identity and admission state. |
 | `server_test.go` | Health states, probe registration, and the listener lifecycle. |
 | `README.md` | This file. |
 
@@ -48,6 +49,8 @@ func (s *Server) Fail(err error)
 |---|---|
 | `/metrics` | The Prometheus scrape target — every collector from `internal/metrics`. |
 | `/healthz` | Aggregate health across the registered data-plane probes. |
+| `/readyz` | API routing after fresh input and cache warmup. |
+| `/readyz/push` | Feeder routing. A stale input alone permits recovery. |
 | `/debug/state` | A compact diagnostic view of live per-SV state. Served only when `debugState` is non-nil. |
 
 ---

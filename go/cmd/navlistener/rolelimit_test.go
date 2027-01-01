@@ -81,3 +81,11 @@ func TestRoleLimitedPoolsSkipsAbsentComponents(t *testing.T) {
 		t.Fatalf("roleLimitedPools(nil, nil) = %v, want none", pools)
 	}
 }
+
+func TestRoleLimitIncludesOwner(t *testing.T) {
+	p := fakeRoleLimited{pool: rolelimit.Pool{Name: "store", Cluster: "1", Role: "collector", MaxConns: 6, Limit: 6}}
+	recs := roleLimitWarnings(t, historianWithOwner{p})
+	if len(recs) != 1 || recs[0]["pool_connections"] != float64(7) || recs[0]["pools"] != "store+owner" {
+		t.Fatalf("ownership session missing from role budget: %v", recs)
+	}
+}

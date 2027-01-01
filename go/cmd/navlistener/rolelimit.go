@@ -28,9 +28,19 @@ func roleLimitedPools(auth *authorization.Provider, historian *store.Store) []ro
 		pools = append(pools, auth)
 	}
 	if historian != nil {
-		pools = append(pools, historian)
+		pools = append(pools, historianWithOwner{historian})
 	}
 	return pools
+}
+
+// The ownership session connects with the historian's role outside its pool.
+type historianWithOwner struct{ roleLimited }
+
+func (h historianWithOwner) RoleLimit(ctx context.Context) (rolelimit.Pool, error) {
+	p, err := h.roleLimited.RoleLimit(ctx)
+	p.Name += "+owner"
+	p.MaxConns++
+	return p, err
 }
 
 // warnOnRoleConnectionLimit logs when a database role's CONNECTION LIMIT is

@@ -55,9 +55,9 @@ fleet ingest. The daemon runs happily as a collector-only process.
 
 | Section | Enables | Key fields |
 |---|---|---|
-| `[collector]` | always | stable `instance_id` for the deployment/CA/operator audience realm |
+| `[collector]` | always | stable realm `instance_id`, diagnostic `node_id`, optional `standby` |
 | `[logging]` | always | `level` (debug/info/warn/error), `format` (json/text) |
-| `[metrics]` | `addr` set | Prometheus `/metrics` + `/healthz`, loopback-bound |
+| `[metrics]` | `addr` set | Prometheus `/metrics`, `/healthz`, `/readyz`, `/readyz/push` on loopback |
 | `[state]` | always | shard count, propagate cadence, SV TTL, `leap_seconds` |
 | `[store]` | `dsn` set | TimescaleDB historian, `raw_retention`, `compress_after`, `max_conns` |
 | `[authorization]` | `dsn` set | DB-backed observer/read grants, bounded cache, active-session recheck |
@@ -88,14 +88,14 @@ default) means the DSN's own `pool_max_conns` when it carries one, otherwise `8`
 rejected at load. `-check-config` sizes the pool exactly as `store.New` does (one
 `Store.PoolConfig`), so the two cannot disagree.
 
-A database role created with a `CONNECTION LIMIT` needs one that covers every pool connecting
-as it. PostgreSQL counts a role's sessions across all databases of the cluster, so when
+A role’s `CONNECTION LIMIT` must cover all its pools **plus one direct ownership session**
+for each active historian database. PostgreSQL counts a role's sessions across all databases of the cluster, so when
 `[authorization]` connects as the same role its pool counts too: the DSN's `pool_max_conns`,
 or pgx's default of four or the CPU count, whichever is larger. Leave room for an operator's
 own session as that role. A limit below the total breaks nothing until both pools are busy
 together, and then shows only as an occasional `too many connections for role` on a write or
 an authorization lookup. The collector therefore reads the limit at startup and logs a warning
-naming the role, its limit and the pools' total when the limit is the smaller
+naming the role, its limit and the total session budget when the limit is the smaller
 (`internal/rolelimit`). It cannot make that check under `-check-config`, which opens no
 connection.
 

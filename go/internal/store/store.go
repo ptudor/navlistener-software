@@ -1074,6 +1074,14 @@ func (s *Store) dropOverflow(f *NavFrame, bound string) {
 	}
 }
 
+// ObserveCapacity registers the active daemon's historian with Prometheus.
+func (s *Store) ObserveCapacity() {
+	metrics.Queue("historian", cap(s.in), func() int { return len(s.in) })
+	metrics.Gauge("store_queue_bytes", "Accounted bytes in the historian queue.", func() float64 { return float64(s.queueBytes.Load()) })
+	metrics.Gauge("store_queue_limit_bytes", "Historian queue byte budget.", func() float64 { return float64(s.queueByteLimit()) })
+	metrics.Pool("historian", s.pool)
+}
+
 // queueByteLimit is the configured byte bound, maxQueueBytes for a Store built
 // without New (tests).
 func (s *Store) queueByteLimit() int64 {
@@ -1505,6 +1513,8 @@ func (s *Store) claimSeqKeys(ctx context.Context, q pgx.Tx, unique []seqKey) (fr
 // in an earlier transaction and are therefore omitted. Duplicate keys inside one
 // batch are also emitted only once.
 func (s *Store) persistAtomicOnce(ctx context.Context, batch []*NavFrame) (written int64, err error) {
+	start := time.Now()
+	defer func() { metrics.StoreBatchDuration.Observe(time.Since(start).Seconds()) }()
 	s.writerMu.Lock()
 	defer s.writerMu.Unlock()
 	conn, err := s.writerConn(ctx)
@@ -1591,9 +1601,11 @@ func (s *Store) persistAtomicOnce(ctx context.Context, batch []*NavFrame) (writt
 		written += n
 	}
 
+	commit := time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
+	metrics.StoreCommitDuration.Observe(time.Since(commit).Seconds())
 	s.rememberSessionKeys(resolved)
 	for kind, n := range boardCounts {
 		metrics.StoreBoardRowsTotal.WithLabelValues(kind).Add(float64(n))

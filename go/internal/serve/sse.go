@@ -162,6 +162,11 @@ func (b *Broker) Publish(e EventMsg) {
 }
 
 func (b *Broker) publishLocked(e EventMsg) {
+	// One audience has one ordered durable cursor. Ignore duplicate
+	// notifications and never allow a late arrival to rewind a client.
+	if n := len(b.recent); n > 0 && e.ID <= b.recent[n-1].ID {
+		return
+	}
 	e.brokerGeneration = b.generation.Load()
 	b.recent = append(b.recent, e)
 	if len(b.recent) > sseRecentCap {
@@ -199,17 +204,20 @@ func (b *Broker) replaySnapshot(lastID int64, hasLast bool) ([]EventMsg, bool) {
 		}
 		return append([]EventMsg(nil), b.recent[start:]...), true
 	}
-	found := false
+	found, gap := false, false
+	previous := lastID
 	var out []EventMsg
 	for _, e := range b.recent {
 		if e.ID == lastID {
 			found = true
 		}
 		if e.ID > lastID {
+			gap = gap || e.ID != previous+1
+			previous = e.ID
 			out = append(out, e)
 		}
 	}
-	return out, !found
+	return out, !found || gap
 }
 
 // subscribe adds a new client, unless this audience's share or the global
@@ -306,8 +314,11 @@ func (b *Broker) serveEvents(w http.ResponseWriter, r *http.Request) {
 	// highest id actually written by the replay loop — ids are monotonic within a
 	// process, so a `<=` compare is exact either way.
 	lastID, hasLast := parseLastEventID(r)
-	var lastReplayedID int64
 	replay, gap := b.replaySnapshot(lastID, hasLast)
+	var delivered int64
+	if !gap {
+		delivered = lastID
+	}
 	if gap && !writeAndFlush(func() error { return writeStatus(w, "replay_gap") }) {
 		return
 	}
@@ -318,7 +329,7 @@ func (b *Broker) serveEvents(w http.ResponseWriter, r *http.Request) {
 		if !writeAndFlush(func() error { return b.writeSSE(w, "gnss", e) }) {
 			return
 		}
-		lastReplayedID = e.ID
+		delivered = e.ID
 	}
 	if !writeAndFlush(func() error { return writeStatus(w, "connected") }) {
 		return
@@ -334,12 +345,18 @@ func (b *Broker) serveEvents(w http.ResponseWriter, r *http.Request) {
 			if !b.eventCurrent(client, e) {
 				return
 			}
-			if e.ID <= lastReplayedID {
+			if e.ID <= delivered {
 				continue // already delivered via the replay above
+			}
+			if delivered > 0 && e.ID != delivered+1 {
+				if !writeAndFlush(func() error { return writeStatus(w, "replay_gap") }) {
+					return
+				}
 			}
 			if !writeAndFlush(func() error { return b.writeSSE(w, "gnss", e) }) {
 				return
 			}
+			delivered = e.ID
 		case <-heartbeat.C:
 			if !writeAndFlush(func() error { return writeStatus(w, "heartbeat") }) {
 				return

@@ -88,7 +88,8 @@ func run() int {
 		return 0
 	}
 
-	log := setupLogger(cfg.Logging)
+	process := processIdentity(cfg.Collector)
+	log := setupLogger(cfg.Logging).With("instance_id", process.InstanceID, "node_id", process.NodeID, "process_id", process.ProcessID)
 	slog.SetDefault(log)
 	log.Info("starting", "version", version.Version, "build_number", version.BuildNumber, "revision", version.Revision, "build", version.BuildTime)
 
@@ -106,6 +107,10 @@ func run() int {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	signal.Ignore(syscall.SIGHUP)
+	control := make(chan os.Signal, 4)
+	signal.Notify(control, syscall.SIGUSR1, syscall.SIGUSR2)
+	defer signal.Stop(control)
+	defer signal.Stop(sigCh)
 	// The shutdown plan is fixed by the configuration, so it is decided here
 	// and handed to the historian before it runs: its drain budget is the
 	// plan's store share, not a constant that happens to fit.
@@ -123,6 +128,58 @@ func run() int {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Only observability runs during startup and on a passive node.
+	live, publicLive, publicEventsLive := newAudienceStores(cfg.State.Shards)
+	debug := newDebugStateHandler(live, log)
+	var obs *server.Server
+	obs = server.New(cfg.Metrics.Addr, log, func(w http.ResponseWriter, r *http.Request) {
+		if !obs.Accepting() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		debug(w, r)
+	})
+	obs.SetProcess(process)
+	obs.SetRoutes(cfg.Serve.Addr != "", cfg.Push.Addr != "")
+	metrics.Collector(process.InstanceID, process.NodeID, obs.Readiness)
+	obsLn, err := obs.Listen()
+	if err != nil {
+		log.Error("metrics server", "error", err)
+		return 1
+	}
+	defer obs.Close()
+	// Any required listener that terminates after readiness fails health and drives
+	// the same ordered shutdown path as a signal.
+	fatalCh := make(chan error, 1)
+	reportFatal := func(component string, err error) {
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		wrapped := fmt.Errorf("%s: %w", component, err)
+		obs.Fail(wrapped)
+		select {
+		case fatalCh <- wrapped:
+		default:
+		}
+	}
+	go func() {
+		if err := obs.Start(obsLn); err != nil {
+			log.Error("metrics server", "error", err)
+			reportFatal("metrics server", err)
+		}
+	}()
+
+	owner, err := activate(ctx, cfg, obs, sigCh, control, fatalCh, log)
+	if err != nil {
+		return activationExit(err, log)
+	}
+	if owner != nil {
+		defer owner.Close()
+	}
+	if err := interrupted(sigCh, fatalCh); err != nil {
+		return activationExit(err, log)
+	}
+
 	var authProvider *authorization.Provider
 	if cfg.Authorization.DSN != "" {
 		connectCtx, connectCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -144,6 +201,7 @@ func run() int {
 			cancel()
 			authProvider.Close()
 		}()
+		authProvider.ObserveCapacity()
 		go authProvider.RunInvalidation(ctx)
 		log.Info("database authorization enabled", "cache_ttl", cfg.Authorization.CacheTTL,
 			"session_recheck_interval", cfg.Authorization.RecheckEvery)
@@ -168,7 +226,6 @@ func run() int {
 
 	// Pipeline: ingest → decode → live state (+ optional persist historian).
 	state.SetLeapSeconds(cfg.State.LeapSeconds) // interim config override for ΔtLS
-	live, publicLive, publicEventsLive := newAudienceStores(cfg.State.Shards)
 	publicLive.ConfigurePublicStations(cfg.Serve.PublicStations)
 	publicSources := audience.PublicSources(cfg.Ingest)
 	publicLive.ConfigurePublicStationMetadata(publicSources)
@@ -203,6 +260,7 @@ func run() int {
 		publicEventsLive.SetDeclaredCapabilities(decl)
 	}
 	frames := make(chan *ingest.RawFrame, frameQueue)
+	metrics.Queue("decode", cap(frames), func() int { return len(frames) })
 	mgr := ingest.New(cfg.Ingest, frames, log)
 	// lastFrameNano tracks receipts admitted to live state. Historical replay
 	// alone must not keep the /healthz ingest probe healthy.
@@ -233,6 +291,7 @@ func run() int {
 		}
 		pushSrv.SetReauthorization(cfg.Authorization.RecheckEvery, cfg.Authorization.CacheTTL)
 		pushSrv.SetCollectorInstance(cfg.Collector.InstanceID)
+		pushSrv.SetAdmissionGate(obs.Accepting)
 		evidenceVerifier, err := startManufacturers(ctx, cfg.ManufacturerAuthorities, log)
 		if err != nil {
 			log.Error("hardware trust init failed", "error", err)
@@ -242,7 +301,7 @@ func run() int {
 	}
 
 	// Update control state (docs/esp32 UPDATE-OPERATIONS). Opened here, before
-	// any listener binds or pipeline goroutine starts: Open creates the state
+	// any data listener binds or pipeline goroutine starts: Open creates the state
 	// directory and takes the instance lock, so a directory the daemon user
 	// cannot write, an unreadable or corrupt state file, or a lock still held by
 	// a predecessor draining under the supervisor must fail while the process
@@ -260,15 +319,8 @@ func run() int {
 		updateManager.SetHardwareVerification(cfg.ManufacturerAuthorities.Enabled())
 	}
 
-	// Bind every configured listener before starting the historian or any producer.
+	// Bind every configured data listener before starting the historian or any producer.
 	// A startup address conflict therefore accepts zero frames and needs no drain.
-	obs := server.New(cfg.Metrics.Addr, log, newDebugStateHandler(live, log))
-	obsLn, err := obs.Listen()
-	if err != nil {
-		log.Error("metrics server", "error", err)
-		return 1
-	}
-	defer obsLn.Close()
 	// /healthz must reflect the data plane, not just listener liveness
 	// — before these probes it stayed "ok" while every source was down or the
 	// historian dropped every frame. The ingest probe is armed only when at
@@ -341,6 +393,7 @@ func run() int {
 		// The drain gives up inside the plan's store phase, leaving the pool
 		// close its reserve, instead of racing a constant against the share.
 		historian.SetShutdownBudget(plan.store)
+		historian.ObserveCapacity()
 		go func() { defer close(storeDone); historian.Run(storeCtx) }()
 		// surface persistent flush failure (the historian silently
 		// dropping the forensic record) as a degraded /healthz.
@@ -353,6 +406,7 @@ func run() int {
 		if pushSrv != nil {
 			tracker := ingest.NewDurableTracker()
 			pushSrv.SetDurableTracker(tracker)
+			metrics.Gauge("durable_pending_records", "Received records awaiting durable resolution across retained sessions.", func() float64 { return float64(tracker.Pending()) })
 			historian.SetDurableNotify(tracker.Resolved)
 			// A disconnected observer's policy is kept for reconciliation as
 			// long as anything it contributed is still retained.
@@ -401,6 +455,32 @@ func run() int {
 		}
 	}
 
+	// Recheck after startup I/O, before starting dial, push, API or detection.
+	// Close the guard only after the watcher and the entire drain have ended.
+	if owner != nil {
+		err = owner.Check(ctx)
+	}
+	if err == nil {
+		err = interrupted(sigCh, fatalCh)
+	}
+	if err != nil {
+		storeCancel()
+		<-storeDone
+		return activationExit(err, log)
+	}
+	var ownerLost atomic.Bool
+	if owner != nil {
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			if err := owner.Watch(ctx); err != nil {
+				ownerLost.Store(true)
+				reportFatal("collector ownership", err)
+			}
+		}()
+		defer func() { cancel(); <-watchDone }()
+	}
+
 	// ingestWG tracks only the frame producers (dial connectors + the authenticated
 	// push server) so shutdown can wait for "nothing will ever send to frames again"
 	// before closing it. decodeLoop's own completion (tracked in wg below)
@@ -436,28 +516,7 @@ func run() int {
 		stateLoop(ctx, cfg.State, audienceRegistry, publicEventsLive, publicLive, live)
 	}()
 
-	// Any required listener that terminates after readiness fails health and drives
-	// the same ordered shutdown path as a signal.
-	fatalCh := make(chan error, 1)
-	reportFatal := func(component string, err error) {
-		if err == nil || ctx.Err() != nil {
-			return
-		}
-		wrapped := fmt.Errorf("%s: %w", component, err)
-		obs.Fail(wrapped)
-		select {
-		case fatalCh <- wrapped:
-		default:
-		}
-	}
-	go func() {
-		if err := obs.Start(obsLn); err != nil {
-			log.Error("metrics server", "error", err)
-			reportFatal("metrics server", err)
-		}
-	}()
-
-	// The update manager was opened before any listener bound (above); the push
+	// The update manager was opened before any data listener bound (above); the push
 	// endpoint only needs it before Serve, and the lifetime watch is a pipeline
 	// goroutine like the rest.
 	if updateManager != nil {
@@ -495,6 +554,7 @@ func run() int {
 		}
 		apiSrv = serve.NewForAudience(cfg.Serve.Addr, serveState, eventStore, serveSources,
 			cfg.Serve.RefreshFast, cfg.Serve.RefreshSlow, log, cfg.Serve.AudienceContext)
+		apiSrv.SetAdmissionGate(obs.Accepting)
 		apiSrv.SetPolicyEpochs(policyEpochs)
 		if historian != nil {
 			apiSrv.SetObserverHistory(historian, cfg.Collector.InstanceID)
@@ -516,7 +576,12 @@ func run() int {
 			log.Info("authenticated read audience selection enabled", "static_principals", len(cfg.Serve.Principals))
 		}
 		wg.Add(1)
-		go func() { defer wg.Done(); apiSrv.Run(ctx) }()
+		var warm atomic.Bool
+		obs.SetWarm(warm.Load)
+		go func() {
+			defer wg.Done()
+			apiSrv.Run(ctx, func() bool { return !ingestConfigured || lastFrameNano.Load() != 0 }, func() { warm.Store(true) })
+		}()
 		go func() {
 			if err := apiSrv.Start(apiLn); err != nil {
 				log.Error("v2 serve", "error", err)
@@ -603,21 +668,13 @@ func run() int {
 		}()
 	}
 
+	obs.SetPhase(server.Accepting)
 	log.Info("ready", "ingest_sources", len(cfg.Ingest), "metrics_addr", cfg.Metrics.Addr, "serve_addr", cfg.Serve.Addr, "shards", cfg.State.Shards)
 	if len(cfg.Ingest) == 0 {
 		log.Warn("no ingest sources configured")
 	}
 
-	// sigCh was armed at the top of run(), so a stop that arrived during startup
-	// is already waiting here and shuts the collector down in order.
-	exitCode := 0
-	select {
-	case sig := <-sigCh:
-		log.Info("shutdown signal", "signal", sig.String())
-	case fatal := <-fatalCh:
-		exitCode = 1
-		log.Error("required component failed; shutting down", "error", fatal)
-	}
+	exitCode := awaitShutdown(obs, sigCh, control, fatalCh, log)
 
 	// Ordered shutdown : cancel() stops every producer's accept/dial loop, but
 	// decodeLoop must not race them to give up on a momentarily-empty frames channel —
@@ -691,7 +748,11 @@ func run() int {
 	// every accepted RF sample and before closing the historian pool. The phase
 	// has its own share of the plan: it is neither the historian's reservation
 	// nor free time outside the bound.
-	if historian != nil {
+	if ownerLost.Load() {
+		// A replacement may already be restoring the last good checkpoint.
+		// Never overwrite its station model after a known ownership loss.
+		log.Warn("skipping final station checkpoints after ownership loss")
+	} else if historian != nil {
 		checkpointCtx, checkpointCancel := context.WithTimeout(context.Background(), plan.checkpoint)
 		if err := saveReceptionPowerModels(checkpointCtx, historian, cfg.Collector.InstanceID, stationManager, true); err != nil {
 			incomplete = append(incomplete, "reception power model checkpoint")
@@ -916,7 +977,6 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 			metrics.LiveProjectionRejectedTotal.WithLabelValues(f.Source, reason).Inc()
 			return
 		}
-		lastFrame.Store(now.UnixNano())
 		readings.delivery(f)
 		if stations != nil && f.RF != nil && len(f.RF.Sats) != 0 {
 			observations := make([]reception.PowerObservation, 0, len(f.RF.Sats))
@@ -950,9 +1010,12 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 		if publicEventFrame, ok := audience.ProjectPublicEvents(f); ok {
 			publicEventsLive.Apply(publicEventFrame)
 		}
+		lastFrame.Store(now.UnixNano())
 	}
 	for f := range frames {
+		start := time.Now()
 		apply(f)
+		metrics.DecodeDuration.Observe(time.Since(start).Seconds())
 	}
 }
 
@@ -2041,6 +2104,7 @@ func isLoopbackPeer(remoteAddr string) bool {
 func printConfigSummary(cfg *config.Config) {
 	fmt.Println("Configuration valid.")
 	fmt.Printf("  collector realm: %s\n", cfg.Collector.InstanceID)
+	fmt.Printf("  collector node:  %s (standby=%t, database guard=%t)\n", collectorNode(cfg.Collector), cfg.Collector.Standby, cfg.Store.DSN != "")
 	fmt.Printf("  metrics addr:   %s\n", cfg.Metrics.Addr)
 	serveAddr := cfg.Serve.Addr
 	if serveAddr == "" {

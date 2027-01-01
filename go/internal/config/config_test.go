@@ -901,3 +901,23 @@ func TestStoreMaxConnsSizesThePool(t *testing.T) {
 		t.Fatalf("explicit max_conns = 0: cfg %+v err %v, want accepted as automatic", c, err)
 	}
 }
+
+func TestCollectorStandbyValidation(t *testing.T) {
+	for _, tc := range []struct {
+		node, dsn      string
+		standby, valid bool
+	}{
+		{"", "", false, true},
+		{"west", "", true, false},
+		{"", "dbname=test", true, false},
+		{"bad id", "", false, false},
+		{strings.Repeat("a", 64), "", false, false},
+		{"west", "dbname=test", true, true},
+	} {
+		c := defaults()
+		c.Collector.NodeID, c.Collector.Standby, c.Store.DSN = tc.node, tc.standby, tc.dsn
+		if err := c.finalize(); (err == nil) != tc.valid {
+			t.Errorf("case %+v: %v", tc, err)
+		}
+	}
+}

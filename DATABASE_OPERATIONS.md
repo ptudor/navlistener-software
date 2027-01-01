@@ -17,6 +17,15 @@ store connection does none of those things. A collector deployment therefore
 needs one successful writer startup before its database policy can be considered
 current.
 
+A historian-backed collector needs **one direct PostgreSQL session in addition
+to its pools**. This session holds an exclusive advisory lock per database
+from before schema setup through ordered shutdown. The daemon checks the lock
+and backend identity every two seconds. A lost session or timed-out check is
+fatal. Reserve operator headroom in the role limit and use a single writable
+primary with persistent sessions. A passive collector opens no sessions until
+an operator requests promotion. See [routing and takeover](go/deploy/README.md#routing-and-collector-takeover)
+before doing database maintenance or moving the service.
+
 The application repository owns:
 
 - hypertable definitions, indexes, compression layout and idempotent migrations;

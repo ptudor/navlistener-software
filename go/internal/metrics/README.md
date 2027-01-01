@@ -1,6 +1,6 @@
 # `internal/metrics` — the Prometheus collectors
 
-**Headline:** every metric navlistener exposes, defined in one file as package-level `promauto`
+**Headline:** every metric navlistener exposes, registered with `promauto`
 collectors so any pipeline stage can record without threading a registry through. Labels stay
 low-cardinality by design — and there is exactly one, carefully bounded, exception.
 
@@ -10,7 +10,8 @@ low-cardinality by design — and there is exactly one, carefully bounded, excep
 
 | File | What it is |
 |---|---|
-| `metrics.go` | The whole package: every collector, with the reasoning for each in its doc comment. |
+| `metrics.go` | Pipeline counters and gauges. |
+| `capacity.go` | Active capacity, readiness and latency measurements. |
 | `README.md` | This file. |
 
 Exposed at `/metrics` by `internal/server`.
@@ -65,6 +66,26 @@ stays bounded, but:
 | Metric | Type | Labels |
 |---|---|---|
 | `navlistener_build_info` | gauge (always 1) | version, build_time |
+
+### Capacity and routing
+
+All names below have the `navlistener_` prefix. Compare rates and histogram
+quantiles over a representative peak before changing capacity.
+
+| Series | Interpretation |
+|---|---|
+| `collector_info`, `collector_ready{route}` | Stable instance and node IDs, and current API or push routing decision. Process IDs stay in logs and readiness responses. |
+| `queue_depth`, `queue_capacity` | Waiting records by queue, `decode` or `historian`. |
+| `store_queue_bytes`, `store_queue_limit_bytes` | Historian byte pressure independent of the record cap. |
+| `pool_acquired`, `pool_capacity` | Checked out and maximum connections by pool. The dedicated owner session is outside both. |
+| `decode_duration_seconds` | Processing per dequeued frame, including projections and historian enqueue. |
+| `store_batch_duration_seconds`, `store_commit_duration_seconds` | Batch attempts including retries and failures, and time waiting for successful commits. |
+| `durable_pending_records` | Unresolved receipts across retained sessions. Sequence gaps and duplicate deliveries add no backlog. |
+| `push_ack_delay_seconds` | One sampled receipt per connection at a time, from admission until an ACK covering it is written. A stalled connection emits no new samples. |
+
+A growing decode queue with an empty historian queue suggests processing pressure.
+A growing historian queue alongside rising commit time points to the database.
+Check pending receipts, drops and connected feeders alongside ACK latency.
 
 ### Ingest
 

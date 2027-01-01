@@ -54,6 +54,9 @@ func runCallOrder(t *testing.T) (calls []string, exits bool) {
 }
 
 func selectorName(call *ast.CallExpr) string {
+	if fn, ok := call.Fun.(*ast.Ident); ok {
+		return fn.Name
+	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return ""
@@ -68,7 +71,7 @@ func selectorName(call *ast.CallExpr) string {
 // TestStartupOrderFailsBeforeAnythingIsAccepted pins the construction order in
 // run(): everything that can fail on misconfiguration or on a stale instance
 // (the update state's directory, file and instance lock) is bound before any
-// listener accepts a connection or a pipeline goroutine starts, and signals are
+// data listener accepts a connection or a pipeline goroutine starts, and signals are
 // disposed of before the first blocking startup wait, so a stop or a mis-aimed
 // SIGHUP during startup is held rather than terminating the process. Every
 // failure path returns from run() so the deferred cleanups run; os.Exit is
@@ -96,9 +99,13 @@ func TestStartupOrderFailsBeforeAnythingIsAccepted(t *testing.T) {
 	// Signal disposition precedes the first startup wait that can take seconds.
 	before("signal.Notify", "authorization.NewDatabase")
 	before("signal.Ignore", "authorization.NewDatabase")
-	// The update state (directory, file, instance lock) is opened before any
-	// listener binds, and before the historian or any producer starts.
-	before("updates.Open", "obs.Listen")
+	// Only observability is available on standby. The update state is
+	// opened before binding data listeners or starting any data work.
+	before("obs.Listen", "activate")
+	before("activate", "authorization.NewDatabase")
+	before("activate", "updates.Open")
+	before("store.New", "owner.Check")
+	before("owner.Check", "ingestWG.Add")
 	before("updates.Open", "net.Listen")
 	before("updates.Open", "pushSrv.Listen")
 	before("updates.Open", "store.New")

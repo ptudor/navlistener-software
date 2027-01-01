@@ -451,3 +451,36 @@ func TestServeEventsClientCapEnforced(t *testing.T) {
 		b.unsubscribe(ch)
 	}
 }
+
+func TestServeEventsReportsInteriorGap(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		b := newBroker()
+		b.Publish(EventMsg{ID: 1})
+		if !live {
+			b.Publish(EventMsg{ID: 3})
+		}
+		req := httptest.NewRequest("GET", "/gnss/events", nil)
+		req.Header.Set("Last-Event-ID", "1")
+		rr := newSyncRecorder()
+		done := make(chan struct{})
+		go func() { defer close(done); b.serveEvents(rr, req) }()
+		defer b.Close()
+		waitFor(t, func() bool { return strings.Contains(rr.String(), "connected") })
+		if live {
+			b.Publish(EventMsg{ID: 3})
+		}
+		b.Publish(EventMsg{ID: 2})
+		b.Publish(EventMsg{ID: 3})
+		b.Publish(EventMsg{ID: 4})
+		waitFor(t, func() bool { return strings.Contains(rr.String(), "id: 4\n") })
+		b.Close()
+		<-done
+		got := rr.String()
+		if strings.Count(got, "replay_gap") != 1 || strings.Index(got, "replay_gap") > strings.Index(got, "id: 3\n") || strings.Contains(got, "id: 2\n") || strings.Count(got, "id: 3\n") != 1 {
+			t.Fatalf("live=%v, gap or cursor regression: %s", live, got)
+		}
+		if tail, gap := b.replaySnapshot(3, true); gap || len(tail) != 1 || tail[0].ID != 4 {
+			t.Fatalf("contiguous tail: %v, gap=%v", tail, gap)
+		}
+	}
+}

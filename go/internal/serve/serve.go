@@ -105,6 +105,7 @@ type cacheKey struct {
 // state generation still match, and, for entries with a serve-time TTL, while
 // it is younger than that TTL.
 type cacheEntry struct {
+	etag       string
 	body       []byte
 	epoch      uint64
 	state      uint64
@@ -273,6 +274,23 @@ func NewForAudience(addr string, st *state.Store, events EventStore, sources []c
 	return s
 }
 
+// SetAdmissionGate runs per request, including on reused connections. A
+// pre-drain leaves existing SSE handlers and their rechecks untouched.
+// Install it once, before Start.
+func (s *Server) SetAdmissionGate(accepting func() bool) {
+	next := s.http.Handler
+	s.http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !accepting() {
+			boundRequestBodyRead(w)
+			w.Header().Set("Retry-After", "1")
+			w.Header().Set("Connection", "close")
+			writeError(w, http.StatusServiceUnavailable, "collector unavailable")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // SetPolicyEpochs shares the collector's current-policy boundary with history,
 // pending-event, and SSE invalidation. It must be called before serving.
 func (s *Server) SetPolicyEpochs(epochs *audience.PolicyEpochs) {
@@ -328,13 +346,24 @@ func (s *Server) Start(ln net.Listener) error {
 
 // Run drives the refresh tickers until ctx is cancelled. The fast tick rebuilds the
 // per-SV/global/observer/sbas/has/l1s feeds; the slow tick rebuilds the almanac.
-func (s *Server) Run(ctx context.Context) {
+// Once input is live, replace the initial empty snapshots before advertising
+// readiness. Waiting for the regular slow tick can take several minutes.
+func (s *Server) Run(ctx context.Context, hasInput func() bool, warmed func()) {
+	warm := time.NewTicker(250 * time.Millisecond)
+	defer warm.Stop()
+	wake := warm.C
 	fast := time.NewTicker(s.fast)
 	defer fast.Stop()
 	slow := time.NewTicker(s.slow)
 	defer slow.Stop()
 	for {
 		select {
+		case <-wake:
+			if hasInput() && s.refreshAll() {
+				warmed()
+				warm.Stop()
+				wake = nil
+			}
 		case <-fast.C:
 			for _, f := range fastFeeds {
 				s.refresh(f)
@@ -539,24 +568,30 @@ func (s *Server) SnapshotAllFeeds() []FeedSnapshot {
 	return out
 }
 
-func (s *Server) refreshAll() {
-	for _, f := range fastFeeds {
-		s.refresh(f)
+// Only advertise an initial set that survived a complete refresh without
+// crossing a policy reset or losing a render to a concurrent invalidation.
+func (s *Server) refreshAll() bool {
+	generation := s.store.Generation()
+	epoch, _ := s.policyEpochs.Current(s.audience.Key())
+	complete := true
+	for _, feed := range snapshotFeedNames() {
+		if !s.refresh(feed) {
+			complete = false
+		}
 	}
-	for _, f := range slowFeeds {
-		s.refresh(f)
-	}
+	current, _ := s.policyEpochs.Current(s.audience.Key())
+	return complete && current == epoch && s.store.Generation() == generation
 }
 
 // refresh rebuilds one of the default audience's cached envelopes: the ticker
 // path, and the on-demand path for a cold default-audience feed. A marshalling
 // failure is logged and leaves the previous (stale) bytes in place rather than
 // serving a broken body.
-func (s *Server) refresh(feed string) {
+func (s *Server) refresh(feed string) bool {
 	key := cacheKey{audience: s.audience.Key(), feed: feed}
 	unlock := s.lockRender(key)
 	defer unlock()
-	s.render(key, feed, s.audience, s.store, s.sources)
+	return s.render(key, feed, s.audience, s.store, s.sources)
 }
 
 // lockRender serializes renders of one cache key (single-flight). The caller
@@ -581,7 +616,7 @@ func (s *Server) lockRender(key cacheKey) (unlock func()) {
 // lock. The refresh metrics describe the ticker-warmed default-audience feeds
 // only: coverage and the public-under-private-default cache are rendered on
 // demand, so a quiet period would otherwise read as a stalled refresh loop.
-func (s *Server) render(key cacheKey, feed string, selected identity.Audience, st *state.Store, sources []config.Source) {
+func (s *Server) render(key cacheKey, feed string, selected identity.Audience, st *state.Store, sources []config.Source) bool {
 	now := s.now()
 	stateGeneration := st.Generation()
 	epoch, _ := s.policyEpochs.Current(selected.Key())
@@ -592,21 +627,30 @@ func (s *Server) render(key cacheKey, feed string, selected identity.Audience, s
 			metrics.ServeFeedMarshalErrorsTotal.WithLabelValues(feed).Inc()
 		}
 		s.log.Error("serve feed marshal failed", "feed", feed, "audience", selected.Key(), "error", err)
-		return
+		return false
+	}
+	entry := cacheEntry{body: body, epoch: epoch, state: stateGeneration, renderedAt: now}
+	if selected.Kind == identity.AudiencePublic {
+		// Compute once per admitted representation. A weak tag also works
+		// through a proxy that compresses the response.
+		entry.etag = fmt.Sprintf(`W/"%x"`, sha256.Sum256(body))
 	}
 	if s.beforeCacheAdmission != nil {
 		s.beforeCacheAdmission()
 	}
+	admitted := false
 	s.mu.Lock()
 	s.policyEpochs.IfCurrent(selected.Key(), epoch, func() {
 		if st.Generation() == stateGeneration {
-			s.cache[key] = cacheEntry{body: body, epoch: epoch, state: stateGeneration, renderedAt: now}
+			s.cache[key] = entry
+			admitted = true
 		}
 	})
 	s.mu.Unlock()
-	if tickerWarmed {
+	if tickerWarmed && admitted {
 		metrics.ServeFeedRefreshTimestamp.WithLabelValues(feed).SetToCurrentTime()
 	}
+	return admitted
 }
 
 // cacheTTL is the serve-time age bound of a cached entry; zero means the entry
@@ -627,20 +671,20 @@ func (s *Server) cacheTTL(feed string, selected identity.Audience) time.Duration
 	}
 }
 
-// cachedBody returns key's admitted body when it is still current for a request
+// cachedEntry returns key's admitted render when it is still current for a request
 // made at now under the audience's policy generation and the view's state
-// generation, or nil when the request must render.
-func (s *Server) cachedBody(key cacheKey, epoch, stateGeneration uint64, ttl time.Duration, now time.Time) []byte {
+// generation, or a zero entry when the request must render.
+func (s *Server) cachedEntry(key cacheKey, epoch, stateGeneration uint64, ttl time.Duration, now time.Time) cacheEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	entry, ok := s.cache[key]
 	if !ok || len(entry.body) == 0 || entry.epoch != epoch || entry.state != stateGeneration {
-		return nil
+		return cacheEntry{}
 	}
 	if ttl > 0 && now.Sub(entry.renderedAt) > ttl {
-		return nil
+		return cacheEntry{}
 	}
-	return entry.body
+	return entry
 }
 
 func (s *Server) buildFeed(feed string, selected identity.Audience, st *state.Store, sources []config.Source, now time.Time) ([]byte, error) {
@@ -740,26 +784,32 @@ func (s *Server) serveFeed(feed string) http.HandlerFunc {
 		key := cacheKey{audience: view.audience.Key(), feed: feed}
 		ttl := s.cacheTTL(feed, view.audience)
 		now := s.now()
-		body := s.cachedBody(key, delivery.generation, view.store.Generation(), ttl, now)
-		if body == nil {
+		entry := s.cachedEntry(key, delivery.generation, view.store.Generation(), ttl, now)
+		if entry.body == nil {
 			// Single-flight: a burst of misses after a reset or on a cold/expired
 			// entry waits for one render; the re-check after the lock finds it.
 			unlock := s.lockRender(key)
-			body = s.cachedBody(key, delivery.generation, view.store.Generation(), ttl, now)
-			if body == nil {
+			entry = s.cachedEntry(key, delivery.generation, view.store.Generation(), ttl, now)
+			if entry.body == nil {
 				s.render(key, feed, view.audience, view.store, view.sources)
-				body = s.cachedBody(key, delivery.generation, view.store.Generation(), ttl, now)
+				entry = s.cachedEntry(key, delivery.generation, view.store.Generation(), ttl, now)
 			}
 			unlock()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		s.setAudienceCacheHeaders(w, view.audience)
-		if body == nil {
+		if entry.body == nil {
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusServiceUnavailable, "feed not ready")
 			return
 		}
-		delivery.write(w, body)
+		if len(r.Header.Values("Authorization")) != 0 {
+			// An explicit public selection may have arrived with a bearer.
+			// Never offer that response to a shared cache.
+			w.Header().Set("Cache-Control", "private, no-store")
+			entry.etag = ""
+		}
+		delivery.writeRepresentation(w, entry.body, entry.etag, r.Header.Values("If-None-Match"))
 	}
 }
 

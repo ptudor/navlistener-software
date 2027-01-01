@@ -116,3 +116,45 @@ func TestHealthzDegradedFromDataPlaneProbes(t *testing.T) {
 		t.Errorf("failed+degraded: got %d %s, want 503 failed (failure trumps degraded)", code, body)
 	}
 }
+
+func TestRoutingReadiness(t *testing.T) {
+	s := New("127.0.0.1:0", slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	s.SetProcess(Process{InstanceID: "realm", NodeID: "west", ProcessID: "unique"})
+	check := func(api, push int, status string) {
+		t.Helper()
+		for path, want := range map[string]int{"/readyz": api, "/readyz/push": push} {
+			w := httptest.NewRecorder()
+			s.http.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			body := w.Body.String()
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(body, `"process_id":"unique"`) || (path == "/readyz" && !strings.Contains(body, `"status":"`+status+`"`)) || strings.Contains(body, "secret") {
+				t.Fatalf("%s got %d %s, want %d status %s", path, w.Code, body, want, status)
+			}
+		}
+	}
+	check(503, 503, "starting")
+	s.SetPhase(Standby)
+	check(503, 503, "standby")
+	s.SetPhase(Accepting)
+	check(503, 503, "disabled")
+	s.SetRoutes(true, true)
+	warm := false
+	s.SetWarm(func() bool { return warm })
+	check(503, 200, "warming")
+	warm = true
+	check(200, 200, "accepting")
+	s.AddProbe("ingest", func() string { return "no fresh data" })
+	check(503, 200, "degraded")
+	s.AddProbe("historian", func() string { return "secret" })
+	check(503, 503, "degraded")
+	s.SetPhase(Draining)
+	check(503, 503, "draining")
+	if s.Accepting() {
+		t.Fatal("draining admitted work")
+	}
+	s.Fail(errors.New("secret"))
+	s.SetPhase(Accepting)
+	check(503, 503, "failed")
+	if s.Accepting() {
+		t.Fatal("resume reopened a failed component")
+	}
+}

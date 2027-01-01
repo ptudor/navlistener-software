@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/ptudor/navlistener/internal/identity"
@@ -70,6 +71,25 @@ func (s *Server) invalidateDeliveries(selected identity.Audience) {
 }
 
 func (d *responseDelivery) write(w http.ResponseWriter, body []byte) {
+	d.writeRepresentation(w, body, "", nil)
+}
+
+// If-None-Match uses weak comparison for GET and HEAD. Our opaque tags
+// contain only hex digits. Match a complete tag, never a substring.
+func matchesETag(headers []string, tag string) bool {
+	opaque := strings.TrimPrefix(tag, "W/")
+	for _, header := range headers {
+		for item := range strings.SplitSeq(header, ",") {
+			item = strings.TrimSpace(item)
+			if item == "*" || strings.TrimPrefix(item, "W/") == opaque {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *responseDelivery) writeRepresentation(w http.ResponseWriter, body []byte, tag string, validators []string) {
 	if !d.server.revalidateRead(w, d.ctx, d.view) {
 		return
 	}
@@ -79,6 +99,15 @@ func (d *responseDelivery) write(w http.ResponseWriter, body []byte) {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, "audience policy changed; retry request")
 		return
+	}
+	// A 304 renews the cached representation. It must pass the same
+	// policy and authorization gates as returning the bytes.
+	if tag != "" {
+		w.Header().Set("ETag", tag)
+		if matchesETag(validators, tag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	if d.head {
 		return

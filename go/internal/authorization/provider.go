@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ptudor/navlistener/internal/identity"
+	"github.com/ptudor/navlistener/internal/metrics"
 	"github.com/ptudor/navlistener/internal/rolelimit"
 )
 
@@ -725,6 +726,9 @@ type notifier interface {
 	Wait(ctx context.Context) error
 	Release()
 }
+
+// ObserveCapacity registers the daemon's authorization pool with Prometheus.
+func (p *Provider) ObserveCapacity() { metrics.Pool("authorization", p.pool) }
 
 type poolNotifier struct{ conn *pgxpool.Conn }
 

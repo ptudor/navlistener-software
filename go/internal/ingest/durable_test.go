@@ -32,6 +32,11 @@ func TestDurableTrackerWatermark(t *testing.T) {
 		t.Fatalf("all-outstanding watermark = %d, want 0", got)
 	}
 
+	tr.Received(obs, sess, 5, true)
+	if got := tr.Pending(); got != 4 {
+		t.Fatalf("sparse receipts with duplicates counted as %d", got)
+	}
+
 	// Resolving out of order: 2 first frees nothing below 1.
 	tr.Resolved(obs, sess, 2)
 	if got := tr.Watermark(obs, sess); got != 0 {
@@ -49,6 +54,10 @@ func TestDurableTrackerWatermark(t *testing.T) {
 	tr.Resolved(obs, sess, 5)
 	if got := tr.Watermark(obs, sess); got != 5 {
 		t.Fatalf("watermark = %d, want 5", got)
+	}
+
+	if got := tr.Pending(); got != 0 {
+		t.Fatalf("pending after resolution = %d", got)
 	}
 
 	// Telemetry (non-persistable) advances highest without holding.

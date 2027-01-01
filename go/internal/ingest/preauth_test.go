@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,4 +303,44 @@ func TestObserverSessionCeiling(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func TestPushDrainPreservesExistingSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tc := &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}, MinVersion: tls.VersionTLS12}
+	srv := newPushServer("127.0.0.1:0", tc, make(chan *RawFrame, 4), tokenAuth("observer16", "s3cret", "ubx"), time.Second, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var open atomic.Bool
+	open.Store(true)
+	srv.SetAdmissionGate(open.Load)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.serve(ctx, ln) }()
+	hello := wire.HelloMsg{Token: "s3cret", Station: "observer16", Feed: "ubx", Session: "one"}
+	conn, w, err := feederHello(ln.Addr().String(), hello)
+	if err != nil || !w.OK {
+		t.Fatalf("initial feeder %v %v", w, err)
+	}
+	defer conn.Close()
+	open.Store(false)
+	hello.Session = "two"
+	if next, _, err := feederHello(ln.Addr().String(), hello); err == nil {
+		next.Close()
+		t.Fatal("accepted new TLS connection while draining")
+	}
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := wire.WriteFrame(conn, wire.Ping, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ft, _, err := wire.ReadFrame(conn); err != nil || ft != wire.Pong {
+		t.Fatalf("existing stream lost during drain, got %d %v", ft, err)
+	}
+	open.Store(true)
+	next, w, err := feederHello(ln.Addr().String(), hello)
+	if err != nil || !w.OK {
+		t.Fatalf("new feeder after resume %v %v", w, err)
+	}
+	next.Close()
 }

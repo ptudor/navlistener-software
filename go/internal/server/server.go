@@ -23,11 +23,15 @@ import (
 
 // Server is the metrics/health HTTP server.
 type Server struct {
-	http    *http.Server
-	log     *slog.Logger
-	mu      sync.RWMutex
-	failure string
-	probes  []healthProbe
+	http                    *http.Server
+	log                     *slog.Logger
+	mu                      sync.RWMutex
+	failure                 string
+	probes                  []healthProbe
+	process                 Process
+	phase                   Phase
+	apiEnabled, pushEnabled bool
+	warm                    func() bool
 }
 
 // healthProbe is one data-plane liveness check. fn returns "" while
@@ -44,7 +48,7 @@ type healthProbe struct {
 // AddProbe registers a data-plane liveness probe under name. A degraded probe
 // yields status "degraded" with HTTP 200 — deliberately NOT 503, so a transient
 // ingest gap or DB blip cannot flap rc.d/daemon(8) restarts; 503 stays reserved
-// for Fail() (a required component terminated). Call before Start.
+// for Fail() (a required component terminated). May be installed during startup.
 func (s *Server) AddProbe(name string, fn func() string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -57,6 +61,11 @@ func (s *Server) AddProbe(name string, fn func() string) {
 func New(addr string, log *slog.Logger, debugState http.HandlerFunc) *Server {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
+	for _, path := range []string{"/readyz", "/readyz/push"} {
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			healthStateFromContext(r.Context()).readiness(w, r)
+		})
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		status, failure, degraded := "ok", "", map[string]string(nil)
@@ -89,6 +98,7 @@ func New(addr string, log *slog.Logger, debugState http.HandlerFunc) *Server {
 		mux.HandleFunc("/debug/state", debugState)
 	}
 	s := &Server{
+		phase: Starting,
 		http: &http.Server{
 			Addr:              addr,
 			Handler:           mux,
@@ -188,6 +198,9 @@ func (s *Server) Start(ln net.Listener) error {
 	}
 	return err
 }
+
+// Close also handles early initialization errors before a normal shutdown.
+func (s *Server) Close() error { return s.http.Close() }
 
 // Shutdown gracefully stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {

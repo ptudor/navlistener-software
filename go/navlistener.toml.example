@@ -15,6 +15,8 @@
 # and standalone/on-site collectors both need their own durable value.
 [collector]
 instance_id = "local" # e.g. "intsat-production" or "airport-f-onsite"
+# node_id = "collector-a" # diagnostic slot, defaults to a hostname digest
+# standby = false # true requires node_id and store.dsn. See the takeover procedure in deploy/README.md.
 
 [logging]
 level  = "info"   # debug | info | warn | error
@@ -46,9 +48,8 @@ compress_after = "1 day" # columnar-compress raw chunks older than this
 raw_retention  = "7 days" # drop raw frames older than this; events/snapshots have separate policies
 # max_conns    = 8        # historian pool: the writer keeps one connection, the rest serve reads.
 #                         # 0 or absent: the DSN's pool_max_conns if it has one, else 8.
-#                         # A role CONNECTION LIMIT must cover this pool plus the
-#                         # [authorization] pool when both connect as one role; the
-#                         # collector warns at startup when it does not.
+#                         # Allow one extra direct session for the database ownership lock.
+#                         # Include the authorization pool if it uses the same role.
 
 # Production ownership, enrollment, credential, membership, and publication
 # resolution. When dsn is set, [[push.observer]] bootstrap rows are forbidden—DB
