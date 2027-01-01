@@ -11,7 +11,7 @@
 static int64_t clock_us, start_us, restore_us, next_slow_us;
 static uint64_t produced, durable, lost, slow_limit;
 static bool persisted[10000], finish_allowed, finished;
-static int phase, connections, hellos, pings;
+static int phase, connections, hellos, pings, snapshots;
 static enum { STALL, IDLE, SLOW, FLOOD, FORWARD } mode;
 static uint8_t inbound[65536];
 static size_t head, tail;
@@ -30,7 +30,17 @@ ssize_t esp_tls_conn_write(esp_tls_t *tls,const void *buf,size_t n){
     if(phase==0){assert(n==4&&!memcmp(b,"GNF1",4));phase++;return (ssize_t)n;}
     if(phase==1){assert(n==5&&b[0]==GNF1_F_HELLO);phase++;return (ssize_t)n;}
     if(phase==2){assert(strstr((const char *)b,"\"session\":\"same-boot\""));hellos++;phase++;
-        const uint8_t welcome[]="{\"ok\":true}";queue(GNF1_F_WELCOME,welcome,sizeof welcome-1);return (ssize_t)n;}
+        assert(strstr((const char *)b,"\"delivery\":1"));
+        const char *welcome=mode==STALL?"{\"ok\":true,\"delivery\":1}":"{\"ok\":true}";
+        queue(GNF1_F_WELCOME,(const uint8_t *)welcome,strlen(welcome));return (ssize_t)n;}
+    if(b[0]==GNF1_F_DELIVERY){
+        assert(mode==STALL && n==81 && gnf1_rd_be32(b+1)==76 && b[5]==1 && b[6]==255);
+        assert(gnf1_rd_be32(b+37)==produced-spool_acked());
+        assert(gnf1_rd_be32(b+41)==1024 && !gnf1_rd_be64(b+45));
+        if(finish_allowed && lost && phase==3) assert(gnf1_rd_be32(b+13)>=30);
+        snapshots++;phase++;return (ssize_t)n;
+    }
+    if(mode==STALL)assert(phase>3);
     if(b[0]==GNF1_F_DATA){
         uint64_t seq=gnf1_rd_be64(b+5);assert(seq<=produced);
         if(mode==FORWARD && seq==100){
@@ -121,7 +131,7 @@ int main(void){
     mode=FLOOD;start_us=clock_us;produce();before=connections;
     assert(serve(s_cfg.host, NULL, false)==0);
     assert(connections==before+1&&clock_us-start_us>=ACK_STALL_US&&clock_us-start_us<ACK_STALL_US+2000000);
-    assert(hellos==connections);
+    assert(hellos==connections && snapshots>=7);
     nh_report_t health;network_health_read(&health);
     assert(health.counters[NH_ACK_STALLS]==4);
     assert(health.counters[NH_CONNECTS]==(unsigned)connections);

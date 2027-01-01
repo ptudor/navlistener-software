@@ -226,7 +226,7 @@ export async function history(station, minutes, signal, now) {
     filter +
     '} or navlistener_receiver_reading{' +
     filter +
-    ',field=~"fix|pps|satellites|accuracy_m|fix_time|pps_time|lamp_time|center_hz|mode|flagged_hz|last_auth_flag|siglog_time|siglog_count|network_time|network_uptime_s|route|socket|wifi_ap|wifi_channel|wifi_rssi|wifi_associated|ethernet_mbps|queue_peak|queue_records|buffer_time|buffer_fraction|queue_fraction|peak_fraction|reserve_s"} or ' +
+    ',field=~"delivery_.*|net_drops|fix|pps|satellites|accuracy_m|fix_time|pps_time|lamp_time|center_hz|mode|flagged_hz|last_auth_flag|siglog_time|siglog_count|network_time|network_uptime_s|route|socket|wifi_ap|wifi_channel|wifi_rssi|wifi_associated|ethernet_mbps|queue_peak|queue_records|buffer_time|buffer_fraction|queue_fraction|peak_fraction|reserve_s"} or ' +
     eventMetric +
     '{' +
     filter +

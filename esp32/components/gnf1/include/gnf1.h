@@ -45,6 +45,7 @@ extern "C" {
 #define GNF1_RENEW_ID        32u
 #define GNF1_RENEW_CSR       1024u
 #define GNF1_RENEW_OFFER     (1u + GNF1_RENEW_ID + 2u * 1868u + 1u)
+#define GNF1_F_DELIVERY    0x11 // negotiated, unsequenced spool snapshot
 #define GNF1_F_PING        0x05 // keepalive
 #define GNF1_F_PONG        0x06 // keepalive
 #define GNF1_F_SIGNED_DATA 0x07 // P-hw: ATECC ECDSA batch (reserved)

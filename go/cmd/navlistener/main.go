@@ -292,6 +292,7 @@ func run() int {
 		pushSrv.SetReauthorization(cfg.Authorization.RecheckEvery, cfg.Authorization.CacheTTL)
 		pushSrv.SetCollectorInstance(cfg.Collector.InstanceID)
 		pushSrv.SetAdmissionGate(obs.Accepting)
+		pushSrv.SetDelivery(readings.deliveries.report)
 		evidenceVerifier, err := startManufacturers(ctx, cfg.ManufacturerAuthorities, log)
 		if err != nil {
 			log.Error("hardware trust init failed", "error", err)
@@ -972,6 +973,7 @@ func decodeLoop(frames <-chan *ingest.RawFrame, live, publicLive, publicEventsLi
 		}
 		// Persist first, then fence every live projection and detector from
 		// backlog replay. Arrival time alone cannot make an old sample current.
+		readings.deliveries.observe(f)
 		now := time.Now()
 		if reason := f.LiveRejection(now); reason != "" {
 			metrics.LiveProjectionRejectedTotal.WithLabelValues(f.Source, reason).Inc()

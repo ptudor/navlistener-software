@@ -5,6 +5,7 @@
 #include "sdkconfig.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 static spool_ring_t g;
@@ -13,6 +14,56 @@ static SemaphoreHandle_t producer_gate;
 static bool external;
 static upload_filter_t filter;
 static uint8_t withheld = UINT8_MAX;
+
+// Protected by mu, including snapshots taken just before replay. Sample
+// before pruning or eviction so the oldest outstanding age is never lost.
+static struct {
+    uint32_t peak, ack, probe, start, end, last_duration;
+    uint64_t baseline, last_drops;
+    bool active, completed, probed;
+    uint8_t replies;
+} timing;
+
+static uint32_t seconds(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
+static uint32_t sample(uint32_t now)
+{
+    uint32_t age = g.count ? now - g.slots[g.head].queued_s : 0;
+    if (age > timing.peak) timing.peak = age;
+    if (!timing.active && age >= 120) {
+        timing.active = true;
+        timing.start = now - age;
+        timing.baseline = g.dropped;
+    }
+    return age;
+}
+
+void spool_gateway_probe(uint8_t replies)
+{
+    xSemaphoreTake(mu, portMAX_DELAY);
+    timing.replies = replies;
+    timing.probe = seconds();
+    timing.probed = true;
+    xSemaphoreGive(mu);
+}
+
+void spool_delivery(spool_delivery_t *out)
+{
+    xSemaphoreTake(mu, portMAX_DELAY);
+    uint32_t now = seconds(), oldest = sample(now);
+    *out = (spool_delivery_t){
+        .uptime = now, .oldest = oldest, .peak = timing.peak,
+        .ack_age = g.acked ? now - timing.ack : UINT32_MAX,
+        .probe_age = timing.probed ? now - timing.probe : UINT32_MAX,
+        .replies = timing.probed ? timing.replies : UINT8_MAX,
+        .used = g.used, .bytes = g.byte_capacity, .queued = g.count, .frames = g.capacity,
+        .dropped = g.dropped, .last_duration = timing.last_duration,
+        .end_age = timing.completed ? now - timing.end : UINT32_MAX,
+        .last_drops = timing.last_drops, .active = timing.active ? now - timing.start : 0,
+        .active_drops = timing.active ? g.dropped - timing.baseline : 0
+    };
+    xSemaphoreGive(mu);
+}
 
 bool spool_set_sharing(uint8_t mask)
 {
@@ -32,7 +83,16 @@ static uint64_t enqueue(const uint8_t *data, uint32_t len, bool optional)
         len = upload_filter(&filter, withheld, &data, len);
         if (!len) return 0;
     }
-    return optional ? spool_ring_try_append(&g, data, len) : spool_ring_append(&g, data, len);
+    uint32_t now = seconds(), age = sample(now);
+    uint64_t before = g.dropped;
+    uint64_t seq = optional ? spool_ring_try_append(&g, data, len) : spool_ring_append(&g, data, len);
+    if (seq) g.slots[(g.head + g.count - 1) % g.capacity].queued_s = now;
+    if (!timing.active && g.dropped > before) {
+        timing.active = true;
+        timing.start = now - age;
+        timing.baseline = before;
+    }
+    return seq;
 }
 
 static bool allocate(size_t frames, size_t bytes, uint32_t caps)
@@ -105,7 +165,20 @@ void spool_resume_producers(void) { xSemaphoreGive(producer_gate); }
 void spool_ack(uint64_t seq)
 {
     xSemaphoreTake(mu, portMAX_DELAY);
+    uint32_t now = seconds();
+    sample(now);
+    uint64_t before = g.acked;
     spool_ring_ack(&g, seq);
+    if (g.acked > before) {
+        timing.ack = now;
+        if (timing.active && sample(now) < 10) {
+            timing.active = false;
+            timing.completed = true;
+            timing.end = now;
+            timing.last_duration = now - timing.start;
+            timing.last_drops = g.dropped - timing.baseline;
+        }
+    }
     xSemaphoreGive(mu);
 }
 size_t spool_collect(uint64_t after, spool_frame_t *out, size_t max)
@@ -116,14 +189,15 @@ size_t spool_collect(uint64_t after, spool_frame_t *out, size_t max)
     const spool_slot_t *slot;
     uint64_t sequence;
     while (out && n < max && (slot = spool_ring_after(&g, after, n, &sequence))) {
-        if (n && bytes + slot->len > SPOOL_COLLECT_BYTES) break;
+        size_t len = spool_ring_length(&g, slot);
+        if (n && bytes + len > SPOOL_COLLECT_BYTES) break;
         // Keep transport copies on the same heap as the spool. On PSRAM
         // boards AES still needs internal DMA buffers while a batch is sent.
-        uint8_t *copy = heap_caps_malloc(slot->len, caps);
+        uint8_t *copy = heap_caps_malloc(len, caps);
         if (!copy) break;
         spool_ring_copy(&g, slot, copy);
-        out[n++] = (spool_frame_t){.seq = sequence, .len = slot->len, .data = copy};
-        bytes += slot->len;
+        out[n++] = (spool_frame_t){.seq = sequence, .len = len, .data = copy};
+        bytes += len;
     }
     xSemaphoreGive(mu);
     return n;

@@ -84,6 +84,81 @@ receiving side's view: `idle_timeout`, `eof` or `read_error`. It counts read-sid
 stream termination, not every possible shutdown. Compare it with observer
 connection counters and historian health rather than assuming a cable fault.
 
+## Delivery history
+
+Open **Interference** on the private collector dashboard, select a station
+and choose the interval under **Delivery**. The interval also controls
+signal and connection history. All times are UTC. Move the pointer across
+a chart or use the slider and arrow keys to inspect a sample. The collector
+retains the last measurements in memory for up to 24 hours. Prometheus
+supplies the sampled history. There is no backfill from the historian.
+
+- **Observation age** measures time since the newest valid station timestamp
+  on a GNSS record. A handshake, board report, duplicate or invalid timestamp
+  cannot advance it. **Arrival delay** measures time from that timestamp
+  to receipt at the collector. It disappears after 30 seconds without
+  progress. Both values depend on clock agreement.
+- **Real-time availability** is the fraction of known samples with an
+  observation under 30 seconds old and no reported disconnection. Unknown
+  samples are excluded and the coverage count is shown. The chart samples
+  every 15 seconds, or every minute in the 24-hour view.
+- **Sequence completeness** counts distinct admitted DATA records, including
+  diagnostics, over the inclusive first-to-highest sequence range the
+  collector has seen in this session. Replay can fill holes. A new session
+  or collector restart starts a new range. More than 64 outstanding missing
+  ranges makes the estimate unavailable. This measures receipts, separate
+  from durable commits, GNSS fix quality and records lost before transmission.
+  A complete prefix leaves the unreceived tail unknown.
+- **Buffer used** shows the larger of byte and record utilization when
+  both limits are available. Compare queue depth, drops, advancement of
+  acknowledgments and receiver boot identity. Power loss clears the RAM
+  queue. The last report before a disconnection may miss that loss.
+
+**Delayed** starts at 30 seconds of age. **Interrupted** means the socket
+is down or progress has stopped for at least 120 seconds. **Catching up**
+means delayed observations are advancing and the latest arrival delay has
+fallen more than three seconds below this episode's peak. When delivery
+returns to target the live indicator clears. The elapsed outage still
+counts against availability. The separate one-minute live analysis limit
+continues to exclude old records from GNSS decisions.
+
+An incident lists observed peaks and changes such as movement to another
+access point. Treat these as clues. A failed gateway probe can reflect
+filtered traffic. Successful replies only cover the first hop. For exact
+reconstruction, compare the boot session and DATA sequences in the historian
+with the board counters and the collector's own health during that interval.
+
+### Firmware 39 delivery report
+
+The feeder offers `"delivery":1` in HELLO and sends the report only when
+WELCOME echoes that version. It sends once before the first replay batch
+and every 30 seconds while connected. Older peers keep using ordinary DATA.
+The authenticated control frame is private, unsequenced and outside the
+spool. It contains no addresses, network names or position. It consumes
+no ACK, creates no historian record and never refreshes live GNSS state.
+The collector limits reports to one per five seconds per connection.
+
+Frame type `0x11` carries 76 bytes, unsigned big-endian. Ages use monotonic
+whole seconds within one boot. An absent ACK, probe or completed interruption
+has age `0xffffffff`.
+
+| Byte offset | Width | Field |
+| --- | --- | --- |
+| 0, 1, 2–3 | 1, 1, 2 | Version 1, gateway replies out of six (255 if absent), reserved zero |
+| 4, 8, 12 | 4 each | Uptime, oldest unacknowledged age, boot peak of that age |
+| 16, 20 | 4 each | Time since advancing ACK and since last completed gateway probe |
+| 24, 28, 32, 36 | 4 each | Payload bytes used and available capacity, records queued and record capacity |
+| 40 | 8 | Cumulative drops this boot |
+| 48, 52, 56 | 4, 4, 8 | Last completed interruption duration, age since its end and drops during it |
+| 64, 68 | 4, 8 | Current interruption duration and drops during it |
+
+The station opens an interruption when the oldest record reaches 120
+seconds or the spool drops a record. It measures from the oldest enqueue
+time and closes on an advancing ACK with the oldest remaining record under
+10 seconds. This includes time spent draining the queue. A duplicate ACK
+does not restart the clock. Only existing Wi-Fi recovery probes contribute
+results. No extra probing or automatic reboot is enabled.
+
 ## Interpret time, gaps and unavailable measurements
 
 Counters saturate and belong to one boot/session. Compare deltas only within

@@ -71,6 +71,18 @@ typedef struct {
 } spool_budget_t;
 void spool_budget(spool_budget_t *out);
 
+// Ages are monotonic seconds within one boot. UINT32_MAX means no such
+// event yet. A gateway probe records only the reply count, never addresses.
+typedef struct {
+    uint32_t uptime, oldest, peak, ack_age, probe_age;
+    uint32_t used, bytes, queued, frames;
+    uint64_t dropped, last_drops, active_drops;
+    uint32_t last_duration, end_age, active;
+    uint8_t replies;
+} spool_delivery_t;
+void spool_delivery(spool_delivery_t *out);
+void spool_gateway_probe(uint8_t replies);
+
 void spool_memory_stats(size_t *used, size_t *capacity, bool *psram);
 
 #ifdef __cplusplus

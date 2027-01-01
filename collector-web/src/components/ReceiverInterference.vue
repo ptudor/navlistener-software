@@ -1,4 +1,6 @@
 <script setup>
+import DeliveryPanel from './DeliveryPanel.vue'
+import { point as deliveryPoint } from '../delivery.js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   authenticity,
@@ -100,9 +102,9 @@ const seconds = (n) => {
 const sessionText = (r) =>
   r.connected == null ? 'Session unknown' : r.connected > 0 ? 'Connected' : 'Disconnected'
 const deliveryText = (r) => {
-  const { age, stale } = delivery(r, clock.value)
+  const { age, status } = deliveryPoint(r, clock.value)
   if (age == null) return 'Observation age unknown'
-  return (stale ? 'Stale data · ' : 'Last data · ') + seconds(age) + ' ago'
+  return status + ' · ' + seconds(age) + ' ago'
 }
 const uplinkAlarms = computed(() =>
   [...stations.value].filter(([, r]) => delivery(r, clock.value).alarm),
@@ -332,7 +334,7 @@ const traces = computed(() => {
     </div>
     <template v-else>
       <div v-if="uplinkAlarms.length" class="rf-alert" role="alert">
-        <strong>Receiver delivery interrupted</strong>
+        <strong>Live observations delayed or interrupted</strong>
         <div v-for="[id, r] in uplinkAlarms" :key="id">
           {{ title(id) }} · {{ sessionText(r) }} · {{ deliveryText(r) }}
         </div>
@@ -416,9 +418,7 @@ const traces = computed(() => {
           {{ active.crossings }} crossings · signature {{ active.signature }}</span
         >
       </div>
-      <div class="rf-box">
-        <div class="rf-head">
-          <h2>Signal and connection history</h2>
+      <DeliveryPanel :active="active" :bins="bins" :now="clock">
           <div class="rf-window">
             <button
               v-for="[n, t] in [
@@ -434,6 +434,10 @@ const traces = computed(() => {
               {{ t }}
             </button>
           </div>
+      </DeliveryPanel>
+      <div class="rf-box">
+        <div class="rf-head">
+          <h2>Signal and connection history</h2>
         </div>
         <div class="rf-observed" v-if="coverage">
           <div>

@@ -21,7 +21,8 @@ type readingGroup struct {
 }
 type receiverReadings struct {
 	sync.Mutex
-	groups map[readingKey]readingGroup
+	groups     map[readingKey]readingGroup
+	deliveries deliveryBook
 }
 
 var readings = &receiverReadings{groups: make(map[readingKey]readingGroup)}
@@ -63,7 +64,11 @@ func (r *receiverReadings) snapshot(now time.Time) []prometheus.Metric {
 	return points
 }
 func (r *receiverReadings) Collect(ch chan<- prometheus.Metric) {
-	for _, m := range r.snapshot(time.Now()) {
+	now := time.Now()
+	for _, m := range r.deliveries.snapshot(now) {
+		ch <- m
+	}
+	for _, m := range r.snapshot(now) {
 		ch <- m
 	}
 }

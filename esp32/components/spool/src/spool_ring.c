@@ -6,9 +6,19 @@ void spool_ring_init(spool_ring_t *r, spool_slot_t *slots, size_t capacity,
     *r = (spool_ring_t){.slots = slots, .bytes = bytes, .capacity = capacity,
                         .byte_capacity = byte_capacity};
 }
+// Consecutive payloads have no padding. Derive length in O(1) so a
+// monotonic enqueue timestamp fits the original eight-byte slot budget.
+size_t spool_ring_length(const spool_ring_t *r, const spool_slot_t *slot)
+{
+    size_t next = ((size_t)(slot - r->slots) + 1) % r->capacity;
+    size_t end = next == (r->head + r->count) % r->capacity ?
+        r->write_offset : r->slots[next].offset;
+    // Nonempty records with identical endpoints fill the entire arena.
+    return end > slot->offset ? end - slot->offset : r->byte_capacity - slot->offset + end;
+}
 static void remove_oldest(spool_ring_t *r)
 {
-    r->used -= r->slots[r->head].len;
+    r->used -= spool_ring_length(r, &r->slots[r->head]);
     r->head = (r->head + 1) % r->capacity;
     r->count--;
 }
@@ -24,7 +34,7 @@ uint64_t spool_ring_append(spool_ring_t *r, const uint8_t *data, uint32_t len)
         r->dropped++;
     }
     spool_slot_t *slot = &r->slots[(r->head + r->count) % r->capacity];
-    *slot = (spool_slot_t){.len = len, .offset = r->write_offset};
+    *slot = (spool_slot_t){.offset = r->write_offset};
     size_t first = r->byte_capacity - r->write_offset;
     if (first > len) first = len;
     memcpy(r->bytes + r->write_offset, data, first);
@@ -64,8 +74,9 @@ const spool_slot_t *spool_ring_after(const spool_ring_t *r, uint64_t after, size
 }
 void spool_ring_copy(const spool_ring_t *r, const spool_slot_t *slot, uint8_t *out)
 {
+    size_t len = spool_ring_length(r, slot);
     size_t first = r->byte_capacity - slot->offset;
-    if (first > slot->len) first = slot->len;
+    if (first > len) first = len;
     memcpy(out, r->bytes + slot->offset, first);
-    memcpy(out + first, r->bytes, slot->len - first);
+    memcpy(out + first, r->bytes, len - first);
 }

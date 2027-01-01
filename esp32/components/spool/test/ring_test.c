@@ -67,8 +67,8 @@ int main(void)
             for (size_t i = 0; i < count; i++) {
                 uint64_t actual;
                 const spool_slot_t *s = spool_ring_after(&ring, 0, i, &actual); uint8_t out[300];
-                assert(s && actual == model[i].seq && s->len == model[i].len);
-                spool_ring_copy(&ring, s, out); assert(!memcmp(out, model[i].data, s->len));
+                assert(s && actual == model[i].seq && spool_ring_length(&ring, s) == model[i].len);
+                spool_ring_copy(&ring, s, out); assert(!memcmp(out, model[i].data, spool_ring_length(&ring, s)));
                 assert(spool_ring_after(&ring, actual - 1, 0, NULL) == s);
             }
             assert(!spool_ring_after(&ring, seq, 0, NULL));

@@ -90,8 +90,8 @@ int main(int argc, char **argv)
                             .feed = "sbf", .sbf_format = GNF1_SBF_FORMAT, .session = "boot-1" };
 
     // 1. The HELLO names the feed and the format; a WELCOME confirming it opens the session.
-    assert(run("{\"ok\":true,\"durable_ack\":true,\"sbf\":1}") == 0);
-    assert(hello_contains("\"feed\":\"sbf\"") && hello_contains(",\"sbf\":1}"));
+    assert(run("{\"ok\":true,\"durable_ack\":true,\"sbf\":1,\"delivery\":1}") == 0);
+    assert(hello_contains("\"feed\":\"sbf\"") && hello_contains(",\"sbf\":1,\"delivery\":1}"));
     assert(atomic_load(&s_durable));
 
     // 2. A collector that accepts the session without confirming the format, or confirms
@@ -103,7 +103,7 @@ int main(int argc, char **argv)
 
     // 3. The reception capability rides along after the format.
     s_cfg.reception_control = reception_stub;
-    assert(run("{\"ok\":true,\"sbf\":1}") == 0 && hello_contains(",\"sbf\":1,\"reception\":2}"));
+    assert(run("{\"ok\":true,\"sbf\":1,\"delivery\":1}") == 0 && hello_contains(",\"sbf\":1,\"delivery\":1,\"reception\":2}"));
     s_cfg.reception_control = NULL;
 
     // 4. A u-blox feeder asks for no format and is unaffected by one in the WELCOME.

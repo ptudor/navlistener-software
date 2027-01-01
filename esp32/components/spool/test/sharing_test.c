@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int64_t now;
+int64_t esp_timer_get_time(void) { return now * 1000000; }
 static upload_filter_t filter;
 static uint8_t rec[GNF1_SBF_RECORD_MAX];
 static const uint8_t *sent;
@@ -189,6 +191,32 @@ static void replay(void)
     uint64_t dropped;
     spool_stats(NULL, &dropped, NULL);
     assert(!dropped);
+    spool_delivery_t s;
+    now = 119;
+    spool_delivery(&s);
+    assert(!s.active && s.oldest == 119 && s.ack_age == UINT32_MAX && s.replies == 255);
+    spool_gateway_probe(0);
+    now = 120;
+    spool_ack(1);
+    now = 133;
+    spool_ack(1); // duplicate does not advance
+    spool_delivery(&s);
+    assert(s.active == 133 && s.oldest == 133 && s.ack_age == 13);
+    assert(!s.replies && s.probe_age == 14 && s.queued == 1);
+    for (int i = 0; i < 32; i++) assert(spool_append(rec, n));
+    spool_delivery(&s);
+    assert(s.active_drops == 1 && s.dropped == 1 && !s.oldest && s.peak == 133);
+    now = 134;
+    spool_ack(34);
+    now = 150;
+    spool_delivery(&s);
+    assert(!s.active && s.last_duration == 134 && s.last_drops == 1 && s.end_age == 16);
+    assert(s.ack_age == 16 && !s.queued && !s.used);
+    assert(spool_append(rec, n));
+    now = 300;
+    spool_ack(35); // no intermediate poll
+    spool_delivery(&s);
+    assert(s.last_duration == 150 && !s.last_drops && !s.end_age && s.peak == 150);
 }
 
 int main(void)

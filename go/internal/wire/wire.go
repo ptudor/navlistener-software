@@ -74,6 +74,7 @@ const (
 	ReceptionPower       FrameType = 0x0D
 	RenewalRequest       FrameType = 0x0e
 	RenewalReply         FrameType = 0x0f
+	Delivery             FrameType = 0x11 // negotiated, unsequenced delivery snapshot
 	AttentionControl     FrameType = 0x10 // leased per-station lamp settings
 )
 
@@ -91,11 +92,12 @@ var (
 // pusher that can never authenticate. An sbf feed names its record format in SBF, which the
 // WELCOME confirms before any SBF record may be sent (docs/DESIGN.md §2).
 type HelloMsg struct {
-	Token   string `json:"token"`
-	Station string `json:"station"`
-	Feed    string `json:"feed"`
-	SW      string `json:"sw"`
-	Zstd    bool   `json:"zstd,omitempty"`
+	Delivery uint8  `json:"delivery,omitempty"`
+	Token    string `json:"token"`
+	Station  string `json:"station"`
+	Feed     string `json:"feed"`
+	SW       string `json:"sw"`
+	Zstd     bool   `json:"zstd,omitempty"`
 	// SBF is the SBF record format this session sends: required on an sbf feed and absent
 	// on every other. SBFFormat is the only format defined; any other value, or one on
 	// another feed, is refused before WELCOME.
@@ -149,6 +151,7 @@ func ValidSession(s string) bool {
 
 // WelcomeMsg is the collector's handshake reply (JSON).
 type WelcomeMsg struct {
+	Delivery      uint8  `json:"delivery,omitempty"`
 	Renewal       bool   `json:"renewal,omitempty"`
 	OK            bool   `json:"ok"`
 	Error         string `json:"error,omitempty"`

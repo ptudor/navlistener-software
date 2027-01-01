@@ -82,7 +82,7 @@ static atomic_bool s_durable;
 // of its TLS call stack, which is also responsible for reconnect and replay.
 _Static_assert(NRP_MAX_WIRE <= GNF1_RENEW_OFFER, "control frame capacity");
 static uint8_t s_control_frame[GNF1_RENEW_OFFER + 1]; // trailing NUL for the certificate decoder
-static bool s_renewal;
+static bool s_renewal, s_delivery;
 static unsigned preferred_certificate;
 static int64_t retry_trial_us;
 #define RENEW_POLL_US (INT64_C(300) * 1000000)
@@ -445,8 +445,9 @@ static int handshake(esp_tls_t *tls)
     char *hello = s_hello;
     int hn = gnf1_build_hello(hello, sizeof s_hello, s_cfg.token, s_cfg.station, s_cfg.feed,
                               s_cfg.session, false, evidence_len > 0, s_cfg.sbf_format);
-    if(hn>0 && s_cfg.reception_control) {
-        int extra=snprintf(hello+hn-1,sizeof s_hello-(size_t)hn+1,",\"reception\":2}");
+    if(hn>0) {
+        int extra=snprintf(hello+hn-1,sizeof s_hello-(size_t)hn+1,",\"delivery\":1%s}",
+                           s_cfg.reception_control ? ",\"reception\":2" : "");
         hn=extra<0 || (size_t)extra>=sizeof s_hello-(size_t)hn+1 ? -1 : hn-1+extra;
     }
     if (hn < 0) {
@@ -488,6 +489,8 @@ static int handshake(esp_tls_t *tls)
         uj_free(&welcome);
         return -2;
     }
+    const uj_node *delivery = uj_get(&welcome, uj_root(&welcome), "delivery");
+    s_delivery = ok && delivery && delivery->kind == UJ_UINT && delivery->number == 1;
     const uj_node *renew = uj_get(&welcome, uj_root(&welcome), "renewal");
     s_renewal = ok && renew && renew->kind == UJ_BOOL && renew->number == 1 &&
                 s_cfg.renewal_csr && s_cfg.renewal_stage && s_cfg.renewal_confirm &&
@@ -504,6 +507,35 @@ static int handshake(esp_tls_t *tls)
         return -2;
     }
     return 0;
+}
+
+// Send outside DATA so a reconnect can describe the current queue before
+// replaying it. It never consumes a sequence number or advances an ACK.
+static int send_delivery(esp_tls_t *tls)
+{
+    uint8_t frame[GNF1_FRAME_HDR + 76] = {0};
+    uint8_t *b = frame + GNF1_FRAME_HDR;
+    spool_delivery_t s;
+    spool_delivery(&s);
+    gnf1_frame_header(frame, GNF1_F_DELIVERY, 76);
+    b[0] = 1;
+    b[1] = s.replies;
+    gnf1_be32(b+4, s.uptime);
+    gnf1_be32(b+8, s.oldest);
+    gnf1_be32(b+12, s.peak);
+    gnf1_be32(b+16, s.ack_age);
+    gnf1_be32(b+20, s.probe_age);
+    gnf1_be32(b+24, s.used);
+    gnf1_be32(b+28, s.bytes);
+    gnf1_be32(b+32, s.queued);
+    gnf1_be32(b+36, s.frames);
+    gnf1_be64(b+40, s.dropped);
+    gnf1_be32(b+48, s.last_duration);
+    gnf1_be32(b+52, s.end_age);
+    gnf1_be64(b+56, s.last_drops);
+    gnf1_be32(b+64, s.active);
+    gnf1_be64(b+68, s.active_drops);
+    return tls_write_all(tls, frame, sizeof frame);
 }
 
 // send_record writes one spooled record as a DATA frame. A record that fits GNF1_RECORD_MAX goes
@@ -595,9 +627,13 @@ static int serve(const char *host, const char *verify, bool via_tunnel)
     int64_t last_tx_us = esp_timer_get_time();
     ack_progress_t progress = { .acked = sent_upto, .since_us = last_tx_us };
 
-    int64_t next_renewal_poll = 0;
+    int64_t next_renewal_poll = 0, next_delivery = 0;
     for (;;) {
         int64_t now = esp_timer_get_time();
+        if (s_delivery && now >= next_delivery) {
+            if (send_delivery(tls) != 0) break;
+            next_delivery = now + 30000000;
+        }
         if (s_renewal && now >= next_renewal_poll) {
             next_renewal_poll = now + RENEW_POLL_US;
             // A poll over a newly authenticated leaf is the installation receipt.

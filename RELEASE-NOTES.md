@@ -1,5 +1,10 @@
 # Unreleased
 
+- The private Delivery view separates real-time availability from the
+  fraction of records received, including delayed uploads. Firmware 39
+  reports the oldest unacknowledged record, ACK progress, gateway probe
+  results and queue loss before replay. See [delivery history](docs/NETWORK-DIAGNOSTICS.md#delivery-history).
+
 - The monitoring map uses BKG's stream-derived orbit file while the new UTC
   day's merged file is pending. Older orbits keep the map useful during
   rollover. Independent comparisons resume only with a fresh reference.

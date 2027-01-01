@@ -150,7 +150,7 @@ int main(void)
     assert(exports == 1 && evidence_calls == 1 && !strcmp(export_label, GNF1_EVIDENCE_EXPORTER_LABEL));
     assert(seen_exported && exported_copy[0] == 0x40 && exported_copy[31] == 0x40 + 31);
     body = frame(0, &type, &len);
-    assert(body && type == GNF1_F_HELLO && contains(body, len, ",\"evidence\":true}"));
+    assert(body && type == GNF1_F_HELLO && contains(body, len, ",\"evidence\":true,\"delivery\":1}"));
     body = frame(1, &type, &len);
     assert(body && type == GNF1_F_EVIDENCE && len == sizeof PAYLOAD && !memcmp(body, PAYLOAD, len));
     assert(!frame(2, &type, &len) && written_at_first_read == written_len);
@@ -190,7 +190,7 @@ int main(void)
     s_cfg.reception_control=reception_stub;oversize=false;payload_len=sizeof PAYLOAD;
     assert(run("{\"ok\":true}")==0);
     body=frame(0,&type,&len);
-    assert(body && contains(body,len,"\"evidence\":true,\"reception\":2}"));
+    assert(body && contains(body,len,"\"evidence\":true,\"delivery\":1,\"reception\":2}"));
     // The actual TLS reader routes availability, power and snapshot controls,
     // including each maximum-size forecast.
     const uint8_t kinds[]={0x0b,0x0d,0x0c};const size_t lengths[]={552,2088,20};

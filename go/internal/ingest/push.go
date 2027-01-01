@@ -177,10 +177,12 @@ type ReceptionCoordinator interface {
 }
 
 type receptionContextKey struct{}
+type deliveryContextKey struct{}
 
 type PushServer struct {
 	accepting func() bool
 	renewal   renewal.Exchange
+	delivery  func(string, string, wire.DeliveryReport, time.Time)
 	reception ReceptionCoordinator
 	attention func(identity.ObserverContext, time.Time) []byte
 	updates   UpdateCoordinator
@@ -263,7 +265,10 @@ func (p *PushServer) SetAttention(f func(identity.ObserverContext, time.Time) []
 	p.attention = f
 }
 func (p *PushServer) SetUpdates(updates UpdateCoordinator) { p.updates = updates }
-func (p *PushServer) SetReception(r ReceptionCoordinator)  { p.reception = r }
+func (p *PushServer) SetDelivery(fn func(string, string, wire.DeliveryReport, time.Time)) {
+	p.delivery = fn
+}
+func (p *PushServer) SetReception(r ReceptionCoordinator) { p.reception = r }
 
 // SetEvidenceVerifier installs the hardware-evidence verifier. Must be called
 // before Run/Serve.
@@ -622,6 +627,9 @@ func (p *PushServer) handle(ctx context.Context, conn net.Conn, preAuthDone func
 		p.reception.BeginSession(observerContext, session, authorized.reception)
 		sessionCtx = context.WithValue(sessionCtx, receptionContextKey{}, authorized.reception)
 	}
+	if authorized.welcome.Delivery == 1 {
+		sessionCtx = context.WithValue(sessionCtx, deliveryContextKey{}, true)
+	}
 	sessionCtx = context.WithValue(sessionCtx, admissionContextKey{}, admission)
 	go p.watchAuthorization(sessionCtx, ctx, conn, authorized.token, observer, feed, observerContext, authorized.evidence, admission)
 	p.stream(sessionCtx, frames, w, observerContext, feed, session)
@@ -748,6 +756,9 @@ func (p *PushServer) handshake(ctx context.Context, conn net.Conn, w *connWriter
 		DurableACK: p.durable != nil, OK: true, AckIntervalMS: int(p.ackInterval / time.Millisecond), Zstd: h.Zstd,
 		SBF:     h.SBF,
 		Renewal: p.renewal != nil && observerContext.CredentialTier == identity.CredentialHardwareMTLS,
+	}
+	if h.Delivery == 1 && p.delivery != nil {
+		welcome.Delivery = 1
 	}
 	// Hardware evidence is read only now: the HELLO has authenticated and named
 	// a usable feed and session, so an unauthenticated or malformed peer never
@@ -1247,6 +1258,8 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 	// unforwarded counts consecutive frames that produced no p.out
 	// delivery; see maxConsecutiveUnforwarded for why it exists and its bound.
 	unforwarded := 0
+	allowDelivery, _ := ctx.Value(deliveryContextKey{}).(bool)
+	var nextDelivery time.Time
 	var renewCadence renewalCadence
 	// dropPermanentlyMalformed handles a record a retransmit can never repair.
 	// It is counted, registered as never-persistable so it advances the durable
@@ -1398,6 +1411,21 @@ func (p *PushServer) stream(ctx context.Context, frames io.Reader, w *connWriter
 				case <-ctx.Done(): // daemon teardown; frame is unacked, feeder replays on reconnect
 					return
 				}
+			}
+		case wire.Delivery:
+			// No DATA, ACK or liveness credit. Bound work even for an
+			// authenticated peer interleaving reports with valid records.
+			unforwarded++
+			now := time.Now()
+			admission, _ := ctx.Value(admissionContextKey{}).(*Admission)
+			if !allowDelivery || now.Before(nextDelivery) || !admission.Current() || ctx.Err() != nil {
+				break
+			}
+			if report, valid := wire.DecodeDelivery(payload); valid {
+				nextDelivery = now.Add(5 * time.Second)
+				p.delivery(observer, session, report, now)
+			} else {
+				metrics.PushErrorsTotal.WithLabelValues(observer, "bad_delivery").Inc()
 			}
 		case wire.RenewalRequest:
 			if p.renewal == nil || observerContext.CredentialTier != identity.CredentialHardwareMTLS {

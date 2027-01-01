@@ -125,6 +125,7 @@ void wifi_recovery_poll(const nh_report_t *r, uint64_t now)
     if (received == RUNNING) return;
     if (received >= 0) {
         atomic_store(&replies, IDLE);
+        spool_gateway_probe((uint8_t)received);
         if (received <= WIFI_PROBES / 2 && wifi_still_stalled(r, &watch))
             consider_rejoin(&watch, now, received);
     }
