@@ -83,17 +83,20 @@ Choose **Set up an ESP32-S3 observer** in onboarding or Settings. Scan the physi
 setup label, or enter its device name and password. The app joins the observer's
 `navfeeder-XXYYZZ` setup network with that password, after iOS asks to allow it,
 then provisions over that network with Espressif's SoftAP transport. The app
-requires Security 2 and the firmware's `nav-config-v1` capability. It then sends
-the collector's feeder hostname, GNF1 TLS port, assigned station ID and enrollment
-token before submitting Wi-Fi credentials. The collector read token is a separate
+requires Security 2 and the firmware's `nav-config-v1` capability. For a new
+enrollment it sends the collector's feeder hostname, GNF1 TLS port, assigned
+station ID and enrollment token before submitting Wi-Fi credentials. On a
+commissioned board, the board supplies its own name. The collector read token is a separate
 credential. Leaving setup removes the observer's network from the phone, which
 then rejoins its own. A label holding the ESP Provisioning BLE payload comes from
 an observer built for Bluetooth setup, and the app uses Bluetooth for it instead.
 
-For a Wi-Fi change on an enrolled observer running firmware 36 or later,
+On an enrolled observer with `nav-enrollment-v1`, verify the read-only
+collector and station, then enter the site Wi-Fi and review sharing. Station
+reuses the enrollment without reading or resending the token. If it changes
+during setup, reconnect. For older firmware (36 or later) or an older app,
 use [browser recovery](../esp32/docs/PROVISIONING.md#wi-fi-recovery)
-without reentering the token. App setup still requires the original
-collector address, station and token.
+to change Wi-Fi without entering the token.
 
 On supported firmware, **Share with the collector** shows the observer’s
 current selection. Choose **Full**, **Limited** or adjust individual switches.

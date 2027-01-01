@@ -2433,6 +2433,16 @@
         }
       }
     },
+    "setup.collector.legacy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If this observer is already enrolled, open the setup portal below to change Wi-Fi without entering its token on firmware 36 or later."
+          }
+        }
+      }
+    },
     "setup.collector.note": {
       "localizations": {
         "en": {
@@ -2449,6 +2459,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "GNF1 TLS port"
+          }
+        }
+      }
+    },
+    "setup.collector.retained": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This observer is already enrolled. Its token stays on the device. Review the Wi-Fi and sharing settings before saving."
           }
         }
       }
@@ -2589,6 +2609,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Could not connect to the observer. Check device power and the setup label, allow iOS to join the observer’s setup network, then reconnect."
+          }
+        }
+      }
+    },
+    "setup.error.enrollment_changed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved enrollment could not be used. Reconnect and check the collector and station before trying again."
           }
         }
       }
@@ -3058,7 +3088,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste the WireGuard .conf your collector operator gave you. AllowedIPs is the collector’s address inside the tunnel. Leave empty to connect over the public endpoint."
+            "value": "Paste the WireGuard profile from the collector operator to set or replace a tunnel. Leave this blank to keep the current connection settings."
           }
         }
       }

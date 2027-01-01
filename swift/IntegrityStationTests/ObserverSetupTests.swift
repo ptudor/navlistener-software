@@ -90,6 +90,31 @@ import Testing
     #expect(!ObserverSetupContract.supportsIdentity(["prov": ["sec_ver": 1], "navfeeder": ["cap": ["nav-config-v1", "nav-identity-v1"]]]))
 }
 
+@Test func retainedEnrollmentUsesOnlyDestinationAndMatchingGeneration() throws {
+    let generation = Data([1, 2, 3, 4, 5, 6, 7, 8])
+    let empty = Data("NVE1".utf8) + Data(repeating: 0, count: 8)
+    #expect(try ObserverEnrollment.parse(empty) == nil)
+    let data = Data("NVE1".utf8) + generation + Data([25, 0x15, 0xcc, 17, 4]) + Data("collector.exampleroof".utf8)
+    let parsed = try ObserverEnrollment.parse(data)
+    let saved = try #require(parsed)
+    #expect(saved.host == "collector.example" && saved.stationID == "roof" && saved.port == 5580 && saved.withhold == 25)
+    #expect(try ObserverSetupConfig.reuse(saved, withhold: 127).encoded() == Data("NVF3".utf8) + [127] + generation)
+    for n in 0..<data.count {
+        #expect(throws: ObserverSetupError.self) { try ObserverEnrollment.parse(data.prefix(n)) }
+    }
+    for invalid in [empty + [1], data + [1], Data("NVI1".utf8) + generation, data.dropLast() + [0]] {
+        #expect(throws: ObserverSetupError.self) { try ObserverEnrollment.parse(invalid) }
+    }
+    let base = ["nav-config-v1", "nav-identity-v1", "nav-sharing-v1-19"]
+    func version(_ caps: [String]) -> [String: Any] { ["prov": ["sec_ver": 2], "navfeeder": ["cap": caps]] }
+    #expect(try !ObserverSetupContract.supportsEnrollment(version(base)))
+    #expect(try ObserverSetupContract.supportsEnrollment(version(base + ["nav-enrollment-v1"])))
+    for bad in [base + ["nav-enrollment-v2"], base + ["nav-enrollment-v1", "nav-enrollment-v1"],
+                ["nav-config-v1", "nav-enrollment-v1"]] {
+        #expect(throws: ObserverSetupError.self) { try ObserverSetupContract.supportsEnrollment(version(bad)) }
+    }
+}
+
 @MainActor private final class SetupTransportStub: ObserverProvisioningTransport {
     var reply = ObserverSetupReply.waitingForWiFi
     var tunnelReply = ObserverSetupReply.waitingForWiFi
@@ -99,6 +124,13 @@ import Testing
     var supportsTunnel = false
     var uploadMask: UInt8?
     var supportsIdentity = false
+    var supportsEnrollment = false
+    var saved: ObserverEnrollment?
+    var frame: Data?
+    func enrollment() async throws -> ObserverEnrollment? {
+        calls.append("enrollment")
+        return saved
+    }
     var commissioned: String?
     var identityError: ObserverSetupError?
     func connect(label: ObserverSetupLabel) async throws { calls.append("connect") }
@@ -111,7 +143,7 @@ import Testing
         if let gate { await gate.hold() }
         return ["Test Wi-Fi"]
     }
-    func configure(_ data: Data) async throws -> ObserverSetupReply { calls.append("config"); return reply }
+    func configure(_ data: Data) async throws -> ObserverSetupReply { frame = data; calls.append("config"); return reply }
     func configureTunnel(_ data: Data) async throws -> ObserverSetupReply { calls.append("tunnel"); return tunnelReply }
     func provisionWiFi(ssid: String, password: String) async throws {
         calls.append("wifi")
@@ -127,6 +159,38 @@ import Testing
     }
     private var config: ObserverSetupConfig {
         ObserverSetupConfig(host: "collector.invalid", port: 5580, stationID: "roof", enrollmentToken: "ingest-token")
+    }
+
+    @Test func resumeNeverSendsATokenOrFallsBackToFirstEnrollment() async throws {
+        for commissioned: String? in [nil, "board-0003-0011"] {
+            let transport = SetupTransportStub()
+            let setup = ObserverProvisioner(transport: transport)
+            transport.supportsEnrollment = true
+            transport.supportsIdentity = true
+            transport.commissioned = commissioned
+            transport.uploadMask = 0
+            let saved = ObserverEnrollment(generation: 7, withhold: 25, host: "collector.example", port: 5580,
+                                           stationID: commissioned == nil ? "roof" : "")
+            transport.saved = saved
+            await setup.connect(label)
+            #expect(setup.uploadMask == 25 && setup.savedEnrollment == saved)
+            await setup.provision(config, ssid: "test", password: "")
+            #expect(transport.frame == nil)
+            let request = ObserverSetupConfig.reuse(saved, withhold: 25)
+            transport.reply = .invalid
+            await setup.provision(request, ssid: "test", password: "")
+            #expect(setup.stage == .ready && !transport.calls.contains("wifi"))
+            #expect(transport.frame == Data("NVF3".utf8) + [25, 0, 0, 0, 0, 0, 0, 0, 7])
+            transport.reply = .waitingForWiFi
+            await setup.provision(request, ssid: "test", password: "")
+            #expect(setup.stage == .awaitingCollector && setup.stationID == (commissioned ?? "roof"))
+            transport.saved = nil
+            transport.frame = nil
+            await setup.connect(label)
+            #expect(setup.savedEnrollment == nil)
+            await setup.provision(request, ssid: "test", password: "")
+            #expect(transport.frame == nil)
+        }
     }
 
     @Test func uploadSettingsUseTheBoardChoiceAndNeverFallBack() async throws {

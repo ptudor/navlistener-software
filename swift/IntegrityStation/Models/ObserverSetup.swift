@@ -2,7 +2,7 @@ import Foundation
 
 enum ObserverSetupError: Error, LocalizedError {
     case invalidLabel, invalidConfig, invalidTunnel, incompatibleDevice, invalidResponse, saveFailed, powerCycle
-    case tunnelUnsupported, tunnelTooLate, connection, wifi, timeout
+    case tunnelUnsupported, tunnelTooLate, connection, wifi, timeout, enrollmentChanged
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +18,7 @@ enum ObserverSetupError: Error, LocalizedError {
         case .connection: String(localized: "setup.error.connection")
         case .wifi: String(localized: "setup.error.wifi")
         case .timeout: String(localized: "setup.error.timeout")
+        case .enrollmentChanged: String(localized: "setup.error.enrollment_changed")
         }
     }
 }
@@ -80,6 +81,38 @@ struct ObserverSetupLabel: Decodable, Sendable {
     }
 }
 
+/// Only public fields of the retained record travel back inside Security 2.
+/// The station is empty when the commissioned name comes from NVI1.
+struct ObserverEnrollment: Equatable, Sendable {
+    static let request = Data("NVE1".utf8)
+    let generation: UInt64
+    let withhold: UInt8
+    let host: String
+    let port: UInt16
+    let stationID: String
+
+    static func parse(_ data: Data) throws -> Self? {
+        let bytes = Array(data)
+        guard bytes.count >= 12, bytes.prefix(4).elementsEqual(request) else { throw ObserverSetupError.invalidResponse }
+        let generation = bytes[4..<12].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        if generation == 0 {
+            guard bytes.count == 12 else { throw ObserverSetupError.invalidResponse }
+            return nil
+        }
+        guard bytes.count >= 17, bytes[12] <= 0x7f else { throw ObserverSetupError.invalidResponse }
+        let port = UInt16(bytes[13]) << 8 | UInt16(bytes[14])
+        let h = Int(bytes[15]), s = Int(bytes[16])
+        guard port > 0, (1...63).contains(h), s <= 32, bytes.count == 17 + h + s,
+              bytes[17...].allSatisfy({ (32...126).contains($0) }),
+              bytes[17..<(17 + h)].contains(where: { $0 != 32 }),
+              s == 0 || bytes.suffix(s).contains(where: { $0 != 32 })
+        else { throw ObserverSetupError.invalidResponse }
+        return Self(generation: generation, withhold: bytes[12],
+                    host: String(decoding: bytes[17..<(17 + h)], as: UTF8.self), port: port,
+                    stationID: String(decoding: bytes.suffix(s), as: UTF8.self))
+    }
+}
+
 struct ObserverSetupConfig: Sendable {
     let host: String
     let port: UInt16
@@ -88,12 +121,27 @@ struct ObserverSetupConfig: Sendable {
 
     // nil selects the legacy contract only on devices without sharing support.
     var withhold: UInt8? = nil
+    private(set) var saved: ObserverEnrollment? = nil
     static let limited: UInt8 = 0x19
 
-    /// Exact NVF1 / NVF2 framing in esp32/docs/PROVISIONING.md. Never normalize tokens
+    static func reuse(_ saved: ObserverEnrollment, withhold: UInt8) -> Self {
+        Self(host: saved.host, port: saved.port, stationID: saved.stationID, enrollmentToken: "",
+             withhold: withhold, saved: saved)
+    }
+
+    /// NVF1/2 submit enrollment and NVF3 reuses the saved record. Never normalize tokens
     /// or opaque station IDs, and never accept URLs in the host field. The station is
     /// empty for a commissioned observer, which names itself (`ObserverSetupIdentity`).
     func encoded() throws -> Data {
+        if let saved {
+            guard enrollmentToken.isEmpty, host == saved.host, port == saved.port,
+                  stationID == saved.stationID, saved.generation != 0, let withhold, withhold <= 0x7f
+            else { throw ObserverSetupError.invalidConfig }
+            var data = Data("NVF3".utf8)
+            data.append(withhold)
+            withUnsafeBytes(of: saved.generation.bigEndian) { data.append(contentsOf: $0) }
+            return data
+        }
         let hostBytes = Array(host.utf8)
         let stationBytes = Array(stationID.utf8)
         let tokenBytes = Array(enrollmentToken.utf8)
@@ -183,6 +231,16 @@ enum ObserverSetupContract {
         guard supports(version), let app = version?["navfeeder"] as? [String: Any],
               let capabilities = app["cap"] as? [String], capabilities.contains("nav-identity-v1")
         else { return false }
+        return true
+    }
+
+    static func supportsEnrollment(_ version: [String: Any]?) throws -> Bool {
+        guard supports(version), let app = version?["navfeeder"] as? [String: Any],
+              let capabilities = app["cap"] as? [String] else { throw ObserverSetupError.incompatibleDevice }
+        let flags = capabilities.filter { $0.hasPrefix("nav-enrollment-") }
+        if flags.isEmpty { return false }
+        guard flags == ["nav-enrollment-v1"], supportsIdentity(version), try uploadMask(version) != nil
+        else { throw ObserverSetupError.incompatibleDevice }
         return true
     }
 

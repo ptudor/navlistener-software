@@ -59,6 +59,7 @@ final class ESPObserverTransport: ObserverProvisioningTransport, @preconcurrency
     private(set) var supportsTunnel = false
     private(set) var uploadMask: UInt8?
     private(set) var supportsIdentity = false
+    private(set) var supportsEnrollment = false
 
     func connect(label: ObserverSetupLabel) async throws {
         disconnect()
@@ -93,7 +94,10 @@ final class ESPObserverTransport: ObserverProvisioningTransport, @preconcurrency
                                 case .connected:
                                     if self.supports(device) {
                                         let version = device.versionInfo as? [String: Any]
-                                        do { self.uploadMask = try ObserverSetupContract.uploadMask(version) }
+                                        do {
+                                            self.uploadMask = try ObserverSetupContract.uploadMask(version)
+                                            self.supportsEnrollment = try ObserverSetupContract.supportsEnrollment(version)
+                                        }
                                         catch { complete(.failure(.incompatibleDevice)); return }
                                         self.supportsTunnel = ObserverSetupContract.supportsTunnel(version)
                                         self.supportsIdentity = ObserverSetupContract.supportsIdentity(version)
@@ -143,6 +147,12 @@ final class ESPObserverTransport: ObserverProvisioningTransport, @preconcurrency
         guard supportsIdentity else { throw ObserverSetupError.incompatibleDevice }
         return try await exchange(path: "nav-identity", data: ObserverSetupIdentity.request,
                                   parse: ObserverSetupIdentity.parse)
+    }
+
+    func enrollment() async throws -> ObserverEnrollment? {
+        guard supportsEnrollment else { throw ObserverSetupError.incompatibleDevice }
+        return try await exchange(path: "nav-identity", data: ObserverEnrollment.request,
+                                  parse: ObserverEnrollment.parse)
     }
 
     private func send(path: String, data: Data) async throws -> ObserverSetupReply {
@@ -204,6 +214,7 @@ final class ESPObserverTransport: ObserverProvisioningTransport, @preconcurrency
         supportsTunnel = false
         uploadMask = nil
         supportsIdentity = false
+        supportsEnrollment = false
         callback?()
     }
 

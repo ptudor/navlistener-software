@@ -129,27 +129,21 @@ static esp_err_t nav_config_handler(uint32_t session_id,
     netcfg_t requested;
     char reason[NETCFG_ERR_CAP] = {0};
     netcfg_prov_status_t status = NETCFG_PROV_INVALID_REQUEST;
-    if (inlen >= 0 && netcfg_prov_decode(inbuf, (size_t)inlen, &requested,
-                                         reason, sizeof reason)) {
-        netcfg_t saved;
-        uint64_t generation = netcfg_setup_enrollment(&saved);
-        if (!generation || (saved.port == requested.port && !strcmp(saved.host, requested.host) &&
-                            !strcmp(saved.station, requested.station) && !strcmp(saved.token, requested.token))) {
-            // Older app clients supply the token again. Keep the existing
-            // tunnel when no replacement was submitted through nav-tunnel.
-            if (generation) requested.tunnel = saved.tunnel;
-            xSemaphoreTake(context.lock, portMAX_DELAY);
-            context.app_config = requested;
-            context.enrollment = generation;
-            context.app_received = true;
-            status = finish_if_ready();
-            xSemaphoreGive(context.lock);
-        }
-        netcfg_setup_clear(&saved, sizeof saved);
-        netcfg_setup_clear(&requested, sizeof requested);
+    netcfg_t saved;
+    uint64_t generation = netcfg_setup_enrollment(&saved);
+    if (inlen >= 0 && netcfg_prov_config(inbuf, (size_t)inlen, &saved, generation,
+                                         &requested, reason, sizeof reason)) {
+        xSemaphoreTake(context.lock, portMAX_DELAY);
+        context.app_config = requested;
+        context.enrollment = generation;
+        context.app_received = true;
+        status = finish_if_ready();
+        xSemaphoreGive(context.lock);
     } else {
         ESP_LOGW(TAG, "rejected nav-config request: %s", reason[0] ? reason : "invalid length");
     }
+    netcfg_setup_clear(&saved, sizeof saved);
+    netcfg_setup_clear(&requested, sizeof requested);
 
     netcfg_prov_encode_response(response, status);
     *outbuf = response;
@@ -159,7 +153,7 @@ static esp_err_t nav_config_handler(uint32_t session_id,
 
 // nav-identity tells the app whether this board names itself, and by what name, so it can
 // leave the station id out of nav-config and confirm the observer at the collector under that
-// name. A request that is not exactly NVI1 gets no answer.
+// name. NVE1 separately asks whether setup can reuse an existing enrollment.
 static esp_err_t nav_identity_handler(uint32_t session_id,
                                       const uint8_t *inbuf, ssize_t inlen,
                                       uint8_t **outbuf, ssize_t *outlen,
@@ -168,6 +162,21 @@ static esp_err_t nav_identity_handler(uint32_t session_id,
     (void)session_id;
     (void)priv_data;
     if (!outbuf || !outlen) return ESP_ERR_INVALID_ARG;
+    if (inbuf && inlen == 4 && !memcmp(inbuf, "NVE1", 4)) {
+        uint8_t *response = malloc(NETCFG_PROV_ENROLLMENT_MAX);
+        if (!response) return ESP_ERR_NO_MEM;
+        netcfg_t saved;
+        uint64_t generation = netcfg_setup_enrollment(&saved);
+        size_t size = netcfg_prov_encode_enrollment(response, &saved, generation);
+        netcfg_setup_clear(&saved, sizeof saved);
+        if (!size) {
+            free(response);
+            return ESP_ERR_INVALID_STATE;
+        }
+        *outbuf = response;
+        *outlen = (ssize_t)size;
+        return ESP_OK;
+    }
     if (inlen < 0 || !netcfg_prov_identity_request(inbuf, (size_t)inlen)) {
         ESP_LOGW(TAG, "rejected nav-identity request");
         return ESP_ERR_INVALID_ARG;
@@ -359,11 +368,11 @@ esp_err_t netcfg_prov_start(const netcfg_setup_credentials_t *credentials,
     // nav-identity-v1 says the station id may be left to the board's commissioning record.
     static char sharing[24];
     snprintf(sharing, sizeof sharing, "nav-sharing-v1-%02x", netcfg_setup_withhold());
+    const char *capabilities[] = { "nav-config-v1", "nav-identity-v1", sharing, "nav-enrollment-v1",
 #if CONFIG_NVF_WIREGUARD
-    const char *capabilities[] = { "nav-config-v1", "nav-identity-v1", sharing, "nav-tunnel-v1" };
-#else
-    const char *capabilities[] = { "nav-config-v1", "nav-identity-v1", sharing };
+                                   "nav-tunnel-v1",
 #endif
+    };
     const uint8_t capability_count = sizeof capabilities / sizeof capabilities[0];
     if ((err = network_prov_mgr_set_app_info("navfeeder", "1", capabilities, capability_count)) != ESP_OK ||
         (err = network_prov_mgr_endpoint_create(NAV_CONFIG_ENDPOINT)) != ESP_OK ||

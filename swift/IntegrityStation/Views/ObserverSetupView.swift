@@ -34,7 +34,9 @@ struct ObserverSetupView: View {
             Form {
                 Section {
                     Text("setup.introduction")
-                    Text("setup.tokens_note").font(.caption).foregroundStyle(.secondary)
+                    if provisioner.savedEnrollment == nil {
+                        Text("setup.tokens_note").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if provisioner.stage == .idle || provisioner.stage == .connecting {
                     labelSection
@@ -172,24 +174,39 @@ struct ObserverSetupView: View {
 
     private var collectorSection: some View {
         Section("setup.collector.title") {
-            TextField("setup.collector.host", text: $host).keyboardType(.URL)
-            TextField("setup.collector.port", text: $port).keyboardType(.numberPad)
-            if let commissioned = provisioner.commissionedStationID {
-                LabeledContent {
-                    Text(verbatim: commissioned)
-                        .font(.footnote.monospaced())
-                        .textSelection(.enabled)
-                } label: {
-                    Text("setup.collector.station")
-                }
-                Text("setup.collector.station_commissioned").font(.caption).foregroundStyle(.secondary)
+            if let saved = provisioner.savedEnrollment {
+                LabeledContent("setup.collector.host", value: saved.host)
+                LabeledContent("setup.collector.port", value: String(saved.port))
+                LabeledContent("setup.collector.station", value: provisioner.commissionedStationID ?? saved.stationID)
+                    .textSelection(.enabled)
+                Text("setup.collector.retained").font(.caption).foregroundStyle(.secondary)
             } else {
-                TextField("setup.collector.station", text: $stationID)
+                collectorFields
             }
-            SecureField("setup.collector.token", text: $enrollmentToken)
-            Text("setup.collector.note").font(.caption).foregroundStyle(.secondary)
         }
         .disabled(provisioner.busy || checking)
+    }
+
+    @ViewBuilder private var collectorFields: some View {
+        TextField("setup.collector.host", text: $host).keyboardType(.URL)
+        TextField("setup.collector.port", text: $port).keyboardType(.numberPad)
+        if let commissioned = provisioner.commissionedStationID {
+            LabeledContent {
+                Text(verbatim: commissioned)
+                    .font(.footnote.monospaced())
+                    .textSelection(.enabled)
+            } label: {
+                Text("setup.collector.station")
+            }
+            Text("setup.collector.station_commissioned").font(.caption).foregroundStyle(.secondary)
+        } else {
+            TextField("setup.collector.station", text: $stationID)
+        }
+        SecureField("setup.collector.token", text: $enrollmentToken)
+        Text("setup.collector.note").font(.caption).foregroundStyle(.secondary)
+        if !provisioner.supportsEnrollment {
+            Text("setup.collector.legacy").font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private func sharing(_ bit: UInt8) -> Binding<Bool> {
@@ -237,6 +254,13 @@ struct ObserverSetupView: View {
     }
 
     private func connect() async {
+        enrollmentToken = ""
+        tunnelProfile = ""
+        wifiPassword = ""
+        ssid = ""
+        stationID = ""
+        confirmation = nil
+        confirmationSession = nil
         message = nil
         let label = ObserverSetupLabel(ver: "v1", name: name, username: name, pop: password, transport: labelTransport)
         await provisioner.connect(label)
@@ -251,19 +275,22 @@ struct ObserverSetupView: View {
 
     private func provision() async {
         message = nil
-        guard let port = UInt16(port) else { message = ObserverSetupError.invalidConfig.localizedDescription; return }
         // A commissioned observer names itself: it is sent no station ID and is confirmed
         // at the collector under its own name.
         let commissioned = provisioner.commissionedStationID
-        let station = commissioned ?? stationID
-        guard !station.isEmpty else { message = ObserverSetupError.invalidConfig.localizedDescription; return }
-        let config = ObserverSetupConfig(host: host, port: port, stationID: commissioned == nil ? stationID : "",
+        let config: ObserverSetupConfig
+        if let saved = provisioner.savedEnrollment {
+            config = .reuse(saved, withhold: withhold)
+        } else {
+            guard let port = UInt16(port) else { message = ObserverSetupError.invalidConfig.localizedDescription; return }
+            config = ObserverSetupConfig(host: host, port: port, stationID: commissioned == nil ? stationID : "",
                                          enrollmentToken: enrollmentToken,
                                          withhold: provisioner.uploadMask == nil ? nil : withhold)
+        }
+        let station = commissioned ?? config.stationID
+        guard !station.isEmpty else { message = ObserverSetupError.invalidConfig.localizedDescription; return }
         do { _ = try config.encoded() } catch { message = error.localizedDescription; return }
-        // Parse the optional WireGuard profile up front so a typo is caught before any BLE
-        // traffic. An empty box means no tunnel; the field only appears when the device
-        // advertised support.
+        // A blank field preserves the board's current tunnel settings.
         var tunnel: ObserverTunnelConfig?
         if provisioner.supportsTunnel, !tunnelProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do { tunnel = try ObserverTunnelConfig.parse(tunnelProfile) }

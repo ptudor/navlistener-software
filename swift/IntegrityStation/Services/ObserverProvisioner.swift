@@ -9,6 +9,7 @@ protocol ObserverProvisioningTransport: AnyObject {
     func configureTunnel(_ data: Data) async throws -> ObserverSetupReply
     // nav-identity: the commissioned observer id, or nil when the device needs a station ID.
     func identity() async throws -> String?
+    func enrollment() async throws -> ObserverEnrollment?
     func provisionWiFi(ssid: String, password: String) async throws
     func disconnect()
     // True only once connected to a device that advertised the nav-tunnel-v1 capability.
@@ -16,6 +17,7 @@ protocol ObserverProvisioningTransport: AnyObject {
     var uploadMask: UInt8? { get }
     // True only once connected to a device that advertised the nav-identity-v1 capability.
     var supportsIdentity: Bool { get }
+    var supportsEnrollment: Bool { get }
 }
 
 
@@ -42,6 +44,8 @@ final class ObserverProvisioner {
     /// Set when the connected observer is commissioned: it names itself, and the station ID
     /// field gives way to this name.
     private(set) var commissionedStationID: String?
+    private(set) var savedEnrollment: ObserverEnrollment?
+    var supportsEnrollment: Bool { transport.supportsEnrollment }
     private let transport: any ObserverProvisioningTransport
     private var generation = 0
 
@@ -64,9 +68,16 @@ final class ObserverProvisioner {
             // fails the connection rather than guessing.
             let commissioned = transport.supportsIdentity ? try await transport.identity() : nil
             try requireCurrent(operation)
+            let saved = transport.supportsEnrollment ? try await transport.enrollment() : nil
+            try requireCurrent(operation)
+            if let saved {
+                guard saved.stationID.isEmpty == (commissioned != nil), transport.uploadMask != nil
+                else { throw ObserverSetupError.invalidResponse }
+            }
+            savedEnrollment = saved
             networks = scanned
             supportsTunnel = transport.supportsTunnel
-            uploadMask = transport.uploadMask
+            uploadMask = saved?.withhold ?? transport.uploadMask
             commissionedStationID = commissioned
             stage = .ready
         } catch {
@@ -85,7 +96,7 @@ final class ObserverProvisioner {
         message = nil
         do {
             // A commissioned observer refuses a station ID; any other needs one.
-            guard config.stationID.isEmpty == (commissionedStationID != nil)
+            guard config.saved == savedEnrollment, config.stationID.isEmpty == (commissionedStationID != nil)
             else { throw ObserverSetupError.invalidConfig }
             guard (config.withhold == nil) == (uploadMask == nil)
             else { throw ObserverSetupError.incompatibleDevice }
@@ -94,11 +105,11 @@ final class ObserverProvisioner {
             if tunnel != nil && !supportsTunnel { throw ObserverSetupError.tunnelUnsupported }
             guard !ssid.isEmpty, ssid.utf8.count <= 32, !ssid.contains("\0"),
                   password.utf8.count <= 63, !password.contains("\0")
-            else { throw ObserverSetupError.invalidConfig }
+            else { throw ObserverSetupError.wifi }
             let reply = try await transport.configure(data)
             try requireCurrent(operation)
             switch reply {
-            case .invalid: throw ObserverSetupError.invalidConfig
+            case .invalid: throw config.saved == nil ? ObserverSetupError.invalidConfig : ObserverSetupError.enrollmentChanged
             case .saveFailed: throw ObserverSetupError.saveFailed
             case .alreadySaved: throw ObserverSetupError.saveFailed
             case .powerCycle: message = ObserverSetupError.powerCycle.localizedDescription
@@ -144,6 +155,7 @@ final class ObserverProvisioner {
         supportsTunnel = false
         uploadMask = nil
         commissionedStationID = nil
+        savedEnrollment = nil
         stage = .idle
         message = nil
     }

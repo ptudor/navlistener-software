@@ -23,8 +23,59 @@ static size_t request(uint8_t *out, size_t cap, unsigned port,
     return size;
 }
 
+static void test_resume(void)
+{
+    netcfg_t saved = {.host = "collector.example", .port = 5580, .station = "roof",
+                      .token = "enrollment-token", .withhold = 25};
+    saved.tunnel.private_key[0] = 0xfe;
+    const uint64_t generation = UINT64_C(0x0102030405060708);
+    const uint8_t header[] = {'N', 'V', 'E', '1', 1, 2, 3, 4, 5, 6, 7, 8, 25, 0x15, 0xcc, 17, 4};
+    const char fields[] = "collector.exampleroof";
+    uint8_t info[NETCFG_PROV_ENROLLMENT_MAX];
+    assert(netcfg_prov_encode_enrollment(info, &saved, 0) == 12);
+    assert(!memcmp(info, "NVE1\0\0\0\0\0\0\0\0", 12));
+    assert(netcfg_prov_encode_enrollment(info, &saved, generation) == sizeof header + sizeof fields - 1);
+    assert(!memcmp(info, header, sizeof header));
+    assert(!memcmp(info + sizeof header, fields, sizeof fields - 1));
+    uint8_t data[256] = {'N', 'V', 'F', '3', 0x7f, 1, 2, 3, 4, 5, 6, 7, 8};
+    netcfg_t out;
+    for (size_t n = 0; n <= 14; n++)
+        assert(netcfg_prov_config(data, n, &saved, generation, &out, NULL, 0) == (n == 13));
+    assert(!netcfg_prov_config(data, 13, &saved, 0, &out, NULL, 0));
+    assert(!netcfg_prov_config(data, 13, &saved, generation + 1, &out, NULL, 0));
+    netcfg_t invalid = saved;
+    memset(invalid.host, 'x', sizeof invalid.host);
+    assert(!netcfg_prov_encode_enrollment(info, &invalid, generation));
+    assert(!netcfg_prov_config(data, 13, &invalid, generation, &out, NULL, 0));
+    saved.wifi_ssid[0] = 'x';
+    assert(!netcfg_prov_encode_enrollment(info, &saved, generation));
+    assert(!netcfg_prov_config(data, 13, &saved, generation, &out, NULL, 0));
+    saved.wifi_ssid[0] = 0;
+    data[4] = 0x80;
+    assert(!netcfg_prov_config(data, 13, &saved, generation, &out, NULL, 0));
+    data[4] = 0x7f;
+    assert(netcfg_prov_config(data, 13, &saved, generation, &out, NULL, 0));
+    assert(!strcmp(saved.token, out.token) && !strcmp(out.station, "roof") &&
+           out.tunnel.private_key[0] == 0xfe && out.withhold == 0x7f);
+    size_t size = request(data, sizeof data, saved.port, saved.host, saved.station, saved.token);
+    assert(netcfg_prov_config(data, size, &saved, generation, &out, NULL, 0));
+    assert(out.tunnel.private_key[0] == 0xfe);
+    data[size - 1] = 'X';
+    assert(!netcfg_prov_config(data, size, &saved, generation, &out, NULL, 0));
+    assert(netcfg_prov_config(data, size, &saved, 0, &out, NULL, 0));
+    size = request(data, sizeof data, saved.port, saved.host, saved.station, "");
+    assert(!netcfg_prov_config(data, size, &saved, generation, &out, NULL, 0));
+    assert(!netcfg_prov_config(data, size, &saved, 0, &out, NULL, 0));
+    netcfg_set_board((netcfg_board_t){.observer = "board-0003-00"});
+    assert(!netcfg_prov_encode_enrollment(info, &saved, generation));
+    saved.station[0] = 0;
+    assert(netcfg_prov_encode_enrollment(info, &saved, generation) == 34 && !info[16]);
+    netcfg_set_board((netcfg_board_t){0});
+}
+
 int main(void)
 {
+    test_resume();
     uint8_t data[256];
     size_t size = request(data, sizeof data, 5580,
                           "collector.example", "roof", "enrollment-token");

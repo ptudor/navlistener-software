@@ -943,7 +943,8 @@ Station app, which joins that network and sends WiFi, the collector, the station
 and the enrollment token over ESP-IDF Security 2 provisioning. Or join the
 network with a phone camera or the password printed on the label, then open
 `http://192.168.4.1/`. An [enrolled observer](docs/COMMISSIONING.md#collector-enrollment)
-needs just the site Wi-Fi name and password in the browser. The form checks
+needs just the site Wi-Fi name and password in the browser or in an updated
+Station app with firmware advertising `nav-enrollment-v1`. The form checks
 the network before saving. Open **Collector** for WireGuard or a custom
 destination on a new enrollment. Open **Sharing** to review uploads. Either
 path writes one validated NVS record and reboots into station mode. Bluetooth

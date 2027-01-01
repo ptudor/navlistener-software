@@ -38,4 +38,14 @@ bool netcfg_prov_identity_request(const uint8_t *data, size_t size);
 // Returns the response length, or 0 when observer is NULL, not printable ASCII, or too long.
 size_t netcfg_prov_encode_identity(uint8_t out[NETCFG_PROV_IDENTITY_MAX], const char *observer);
 
+// The encrypted NVE1 response contains only the saved destination, sharing
+// selection and record generation. A commissioned board uses NVI1 for its name.
+#define NETCFG_PROV_ENROLLMENT_MAX (17 + 63 + 32)
+size_t netcfg_prov_encode_enrollment(uint8_t out[NETCFG_PROV_ENROLLMENT_MAX],
+                                     const netcfg_t *saved, uint64_t generation);
+
+// NVF3 can only resume the same enrollment. NVF1/2 still require a token.
+bool netcfg_prov_config(const uint8_t *data, size_t size, const netcfg_t *saved,
+                        uint64_t generation, netcfg_t *out, char *error, size_t error_cap);
+
 #endif

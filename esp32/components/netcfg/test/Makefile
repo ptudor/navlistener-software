@@ -55,9 +55,9 @@ $(BUILD)/netcfg_ap_address_test: netcfg_ap_address_test.c ../../ota/include/setu
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -I../../ota/include -o $@ $<
 
-$(BUILD)/netcfg_storage_test: netcfg_storage_test.c ../src/netcfg_storage.c $(CHECK) ../include/netcfg.h $(CHECK_H) $(wildcard mocks/*.h mocks/sys/*.h)
+$(BUILD)/netcfg_storage_test: netcfg_storage_test.c ../src/netcfg_storage.c ../src/netcfg_prov_payload.c ../src/netcfg_prov_payload.h $(CHECK) ../include/netcfg.h $(CHECK_H) $(wildcard mocks/*.h mocks/sys/*.h)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -Imocks -I../include -o $@ netcfg_storage_test.c ../src/netcfg_storage.c $(CHECK)
+	$(CC) $(CFLAGS) -Imocks -I../include -I../src -o $@ netcfg_storage_test.c ../src/netcfg_storage.c ../src/netcfg_prov_payload.c $(CHECK)
 
 $(BUILD)/netcfg_form_test: netcfg_form_test.c ../src/netcfg_form.c ../include/netcfg_form.h
 	@mkdir -p $(BUILD)

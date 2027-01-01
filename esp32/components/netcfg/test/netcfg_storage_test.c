@@ -2,6 +2,7 @@
 // cuts/failures during chunk preparation, index publication, and commit; reboot
 // reads only the durable index. This is not an electrical flash-fault simulator.
 #include "netcfg.h"
+#include "netcfg_prov_payload.h"
 #include "nvs.h"
 #include <assert.h>
 #include <setjmp.h>
@@ -415,9 +416,21 @@ int main(void)
     assert(netcfg_erase_enrollment(mac, "020000a1b2c3 confirm") != ESP_OK);
     assert(netcfg_erase_enrollment(mac, "020000a1b2c3 CONFIRM extra") != ESP_OK);
     assert(writes == before && netcfg_setup_enrollment(&out) == gen && same(&out, &pending));
+    // Station returns the sharing choice and the generation from NVE1. The
+    // board supplies the credentials from its commissioned enrollment.
+    uint8_t info[NETCFG_PROV_ENROLLMENT_MAX], resume[13] = "NVF3";
+    assert(netcfg_prov_encode_enrollment(info, &out, gen) == 17 + strlen(out.host));
+    assert(!info[16] && !memcmp(info + 17, out.host, strlen(out.host)));
+    resume[4] = info[12];
+    memcpy(resume + 5, info + 4, 8);
+    netcfg_t resumed;
+    assert(netcfg_prov_config(resume, sizeof resume, &out, gen, &resumed, NULL, 0));
+    assert(same(&resumed, &pending));
     strcpy(pending.wifi_ssid, "field");
     strcpy(pending.wifi_pass, "field-password");
-    assert(netcfg_save_portal(&pending, gen) == ESP_OK && durable[4] == 2);
+    strcpy(resumed.wifi_ssid, pending.wifi_ssid);
+    strcpy(resumed.wifi_pass, pending.wifi_pass);
+    assert(netcfg_save_portal(&resumed, gen) == ESP_OK && durable[4] == 2);
     assert(netcfg_save_portal(&altered, 0) != ESP_OK);
     assert(netcfg_load(&out, NULL, 0) && same(&pending, &out));
     assert(netcfg_mirror_save(gen + 1, peer) == ESP_OK);
@@ -433,6 +446,7 @@ int main(void)
     assert(netcfg_usb_reset_wifi(mac, wifi_only) == ESP_OK);
     assert(!netcfg_mirror_load(gen + 1, setting));
     assert(!netcfg_load(&out, NULL, 0) && netcfg_setup_enrollment(&out) == gen + 2);
+    assert(!netcfg_prov_config(resume, sizeof resume, &out, gen + 2, &resumed, NULL, 0));
     assert(!out.wifi_ssid[0] && !out.wifi_pass[0] && !strcmp(out.token, "unique-token"));
     assert(!strcmp(out.host, pending.host) && out.port == pending.port);
     before = writes;

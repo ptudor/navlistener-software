@@ -291,10 +291,13 @@ refused. Treat the profile as a secret: it contains the observer's private key.
 
 ## Station app setup
 
-The current app protocol requires the token even for Wi-Fi recovery. Supply
-the same collector, station and token. A saved tunnel stays in place unless
-the app supplies a replacement. Use the browser for Wi-Fi-only changes
-without the token.
+On an enrolled observer with `nav-enrollment-v1`, Station shows the saved
+collector and station as read-only. Check the destination, select the site
+Wi-Fi, review sharing and save. The token stays on the board. A saved tunnel
+stays in place unless the app supplies a replacement. First enrollment still
+requires a token, even on a commissioned board that already has a name.
+For an earlier app or firmware without this capability, use the browser on
+firmware 36 or later to reuse the enrollment without entering its token.
 
 The app uses Espressif's [`ESPProvision` Swift package][ios] with its SoftAP
 transport and Security 2. The observer serves Unified Provisioning's endpoints
@@ -314,7 +317,9 @@ custom ones below as HTTP POSTs on the browser form's server at
 5. if the device advertises `nav-identity-v1`, ask the `nav-identity` endpoint
    whether the observer is commissioned, and if it is, show its name instead of
    asking for a station ID;
-6. send the collector settings to the custom `nav-config` endpoint;
+6. if `nav-enrollment-v1` is present, query the saved enrollment as described
+   below. Send the matching reuse request or new collector settings to
+   `nav-config`;
 7. if the operator supplied a WireGuard profile and the device advertised
    `nav-tunnel-v1`, send it to the `nav-tunnel` endpoint;
 8. use the standard provisioning API to scan for and submit the Wi-Fi SSID and
@@ -351,6 +356,16 @@ transport with the same sequence.
 Endpoint name: `nav-config`
 
 Maximum request size: 233 bytes, which also fits the Security 2 BLE transport limit.
+
+For a retained enrollment, a client supporting `nav-enrollment-v1` sends exactly
+13 bytes. These are ASCII `NVF3`, the selected withholding mask, then the
+nonzero eight-byte big-endian generation from the encrypted `NVE1` response.
+This frame carries no destination or credentials. The observer checks the
+generation against its stored enrollment before accepting it and again at
+save, after Wi-Fi verification. If the enrollment changed or was erased,
+reconnect and check it again. Never retry with a different frame type.
+
+For first enrollment and older clients, use the following contract.
 
 The observer advertises `nav-sharing-v1-XX` with the current two-digit
 hexadecimal withholding mask. A supporting client uses `NVF2` only with that
@@ -411,8 +426,8 @@ Like every custom endpoint it answers only inside the Security 2 session, so the
 observer's name reaches a holder of the device label, not anyone in radio range
 or on the setup network.
 
-The request is exactly the four ASCII bytes `NVI1`; anything else gets an error
-rather than an answer. The response is `NVI1`, one length byte, and that many
+The identity request is exactly the four ASCII bytes `NVI1`. The response
+is `NVI1`, one length byte, and that many
 bytes of printable ASCII:
 
 | Length | Meaning |
@@ -423,6 +438,18 @@ bytes of printable ASCII:
 The app accepts only a canonical `board-<four hex>-<hex>` name and treats
 anything else as an invalid response. A board reads its commissioning record at
 boot, so a record installed at the bench names the observer from its next boot.
+
+### Saved enrollment
+
+The additional capability `nav-enrollment-v1` requires both identity and
+sharing support. Send exactly `NVE1` to `nav-identity` inside Security 2.
+The answer starts with `NVE1` and an eight-byte big-endian generation. Zero
+ends the answer and means no retained enrollment is available. Otherwise
+the remaining bytes are the saved withholding mask, two-byte big-endian port,
+one-byte host length, one-byte station length, then the host and station
+as printable ASCII. An empty station is valid only when `NVI1` provided the
+commissioned name. The response excludes tokens and tunnel keys. A failed
+or malformed query stops setup.
 
 ## `nav-tunnel` endpoint
 

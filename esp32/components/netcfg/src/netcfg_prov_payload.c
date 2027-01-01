@@ -78,6 +78,64 @@ void netcfg_prov_encode_response(uint8_t out[NETCFG_PROV_RESPONSE_SIZE],
     out[4] = (uint8_t)status;
 }
 
+static bool reusable(const netcfg_t *saved)
+{
+    return saved && !saved->insecure && !saved->wifi_ssid[0] && !saved->wifi_pass[0] &&
+           saved->withhold <= WITHHOLD_ALL &&
+           memchr(saved->host, 0, sizeof saved->host) &&
+           memchr(saved->station, 0, sizeof saved->station) &&
+           memchr(saved->token, 0, sizeof saved->token) &&
+           netcfg_station_input_ok(saved->station, NULL, 0) &&
+           netcfg_validate_uplink(saved, true, NULL, 0);
+}
+
+size_t netcfg_prov_encode_enrollment(uint8_t out[NETCFG_PROV_ENROLLMENT_MAX],
+                                     const netcfg_t *saved, uint64_t generation)
+{
+    if (!out) return 0;
+    memcpy(out, "NVE1", 4);
+    for (unsigned i = 0; i < 8; i++) out[4 + i] = (uint8_t)(generation >> (56 - 8 * i));
+    if (!generation) return 12;
+    if (!reusable(saved)) return 0;
+    size_t h = strlen(saved->host), s = strlen(saved->station);
+    if (17 + h + s > NETCFG_PROV_ENROLLMENT_MAX ||
+        !printable((const uint8_t *)saved->host, h) ||
+        !printable((const uint8_t *)saved->station, s)) return 0;
+    out[12] = saved->withhold;
+    out[13] = (uint8_t)(saved->port >> 8);
+    out[14] = (uint8_t)saved->port;
+    out[15] = (uint8_t)h;
+    out[16] = (uint8_t)s;
+    memcpy(out + 17, saved->host, h);
+    memcpy(out + 17 + h, saved->station, s);
+    return 17 + h + s;
+}
+
+bool netcfg_prov_config(const uint8_t *data, size_t size, const netcfg_t *saved,
+                        uint64_t generation, netcfg_t *out, char *error, size_t error_cap)
+{
+    if (!out || !data) return false;
+    if (generation && !reusable(saved)) return fail(error, error_cap, "invalid enrollment");
+    if (size >= 4 && !memcmp(data, "NVF3", 4)) {
+        if (!generation || size != 13 || data[4] > WITHHOLD_ALL)
+            return fail(error, error_cap, "invalid resume request");
+        uint64_t expected = 0;
+        for (unsigned i = 5; i < 13; i++) expected = (expected << 8) | data[i];
+        if (expected != generation) return fail(error, error_cap, "enrollment changed");
+        *out = *saved;
+        out->withhold = data[4];
+        return true;
+    }
+    if (!netcfg_prov_decode(data, size, out, error, error_cap)) return false;
+    if (generation) {
+        if (saved->port != out->port || strcmp(saved->host, out->host) ||
+            strcmp(saved->station, out->station) || strcmp(saved->token, out->token))
+            return fail(error, error_cap, "enrollment mismatch");
+        out->tunnel = saved->tunnel;
+    }
+    return true;
+}
+
 bool netcfg_prov_identity_request(const uint8_t *data, size_t size)
 {
     return data && size == 4 && !memcmp(data, "NVI1", 4);
