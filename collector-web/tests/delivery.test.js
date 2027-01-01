@@ -67,3 +67,15 @@ test('chart gaps and new sessions split events without fabricating recovery or d
   assert.equal(trace(s.series, 'age', 30).path.match(/M/g).length, 3)
   assert.equal(trace(s.series, 'missing', 1).path, '')
 })
+
+test('five-minute check-ins stay dated and never become an outage peak by repetition', () => {
+  const older = { delivery_time: 100, network_time: 95, queue_records: 2, queue_fraction: 0.1,
+    buffer_time: 99, buffer_fraction: 0.2, buffer_records: 12, buffer_drops: 5 }
+  assert.equal(point(older, 360).records, 12)
+  assert.equal(point(older, 360).queueAt, 99)
+  const stats = summarize([105, 135, 360].map(at => ({ at, readings: older })))
+  assert.equal(stats.series[2].load, null)
+  assert.equal(stats.events[0].legacy, true)
+  assert.equal(stats.events[0].queue, undefined)
+  assert.equal(stats.events[0].drops, undefined)
+})

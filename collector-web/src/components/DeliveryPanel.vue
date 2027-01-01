@@ -63,6 +63,7 @@ function move(e) {
         Buffer used
         <b>{{ pct(current.load) }}</b>
         {{ fixed(current.records) }} queued · {{ fixed(current.drops) }} dropped this boot
+        <div v-if="current.queueAt != null">Sampled {{ span(now - current.queueAt) }} ago</div>
       </div>
     </div>
     <p>
@@ -91,7 +92,7 @@ function move(e) {
         :max="series.length - 1" :value="at ?? series.length - 1"
         :aria-valuetext="stamp(focus.at) + ' UTC, ' + focus.status + ', observation age ' + span(focus.age)"
         @input="at = Number($event.target.value)" @blur="at = null" />
-      <p>Arrival delay compares station time with collector receipt. Gaps mean no recent measurement. Clock error can affect both time charts.</p>
+      <p>Arrival delay compares station time with collector receipt. Older history only measures age since the last live observation. Gaps mean no recent measurement. Clock error can affect both time charts.</p>
     </div>
     <div v-if="current.report != null" class="device">
       <b>Station report · {{ span(current.report) }} ago</b>
@@ -115,8 +116,11 @@ function move(e) {
           <b>{{ e.partial ? 'By ' : '' }}{{ stamp(e.start) }} UTC</b>
           <span v-if="e.end">Live by {{ utcTime(e.end) }} UTC · {{ e.partial ? 'at least ' : 'about ' }}{{ span(e.end - e.start) }}</span>
           <span v-else>{{ e.uncertain ? 'Coverage ended' : 'Recovery pending' }}</span>
-          <span>Peak age {{ span(e.age) }} · arrival delay {{ span(e.delay) }}</span>
-          <span>Peak queue {{ fixed(e.queue) }} · {{ pct(e.load) }} used · {{ fixed(e.drops) }} dropped</span>
+          <span v-if="e.legacy">Age of last live observation up to {{ span(e.age) }} · older collector</span>
+          <span v-else>Peak age {{ span(e.age) }} · peak arrival delay {{ span(e.delay) }}</span>
+          <span v-if="e.queue != null || e.load != null">Highest sampled queue {{ fixed(e.queue) }} · {{ pct(e.load) }} used</span>
+          <span v-else>No queue sample during interval</span>
+          <span v-if="e.drops != null">{{ fixed(e.drops) }} dropped between reports</span>
           <span v-if="e.apChanged || e.newChannel">{{ e.apChanged ? 'Access point changed' : 'Wi-Fi channel changed' }}
             <template v-if="e.newChannel"> · channel {{ e.channel }} → {{ e.newChannel }}</template>
           </span>

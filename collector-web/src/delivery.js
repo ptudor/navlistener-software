@@ -1,5 +1,3 @@
-import { bufferLoad } from './interference.js'
-
 export const target = 30
 const elapsed = (at, now) =>
   Number.isFinite(at) && at > 0 && at <= now + 2 ? Math.max(0, now - at) : null
@@ -14,11 +12,14 @@ export function point(r, at) {
   const network = elapsed(r.network_time, at)
   const buffer = elapsed(r.buffer_time, at)
   const board = report != null && report < 75
-  const freshNetwork = network != null && network < 75
-  const load = board ? r.delivery_load
-    : freshNetwork || (buffer != null && buffer < 75) ? bufferLoad(r) : null
-  const records = board ? r.delivery_records : freshNetwork ? r.queue_records : null
-  const drops = board ? r.delivery_drops : freshNetwork ? r.net_drops : null
+  // Prior firmware checks in every five minutes on two independent
+  // schedules. Match the collector's expiry and keep each sample together.
+  const freshNetwork = network != null && network < 660 && (report == null || network < report)
+  const resource = buffer != null && buffer < 660 && (report == null || buffer < report) && (!freshNetwork || buffer < network)
+  const queueAt = board ? r.delivery_report : resource ? r.buffer_time : freshNetwork ? r.network_time : null
+  const load = board ? r.delivery_load : resource ? r.buffer_fraction : freshNetwork ? r.queue_fraction : null
+  const records = board ? r.delivery_records : resource ? r.buffer_records : freshNetwork ? r.queue_records : null
+  const drops = board ? r.delivery_drops : resource ? r.buffer_drops : freshNetwork ? r.net_drops : null
   const advancing = receipt != null && receipt < target
   const delay = advancing ? r.delivery_delay : null
   const quiet = receipt ?? age
@@ -27,7 +28,7 @@ export function point(r, at) {
       : advancing && r.delivery_peak_delay > delay + 3 && r.delivery_start > 0 && !r.delivery_end
         ? 'Catching up' : 'Delayed'
   return {
-    at, age, receipt, delay, status, report, records, drops, load, epoch: r.delivery_epoch,
+    at, age, receipt, delay, status, report, records, drops, load, queueAt, epoch: r.delivery_epoch,
     ap: freshNetwork ? r.wifi_ap : null, channel: freshNetwork ? r.wifi_channel : null,
     start: r.delivery_start, end: r.delivery_end, peak: r.delivery_peak_delay, maxQueue: r.delivery_peak_records,
     // A session by itself says nothing about availability. Disconnected
@@ -48,7 +49,13 @@ const higher = (a, b) => b == null ? a : a == null ? b : Math.max(a, b)
 // baseline cuts the interval. A retained peak can also reveal a full
 // interruption and recovery between adjacent scrapes.
 export function summarize(bins) {
-  const series = bins.map(({ readings, at }) => point(readings, at))
+  const series = bins.map(({ readings, at }) => {
+    const p = point(readings, at)
+    // The latest sample is useful on the card. On the timeline never
+    // extend it through minutes without a fresh queue measurement.
+    if (p.queueAt == null || p.at - p.queueAt >= 75) p.records = p.load = null
+    return p
+  })
   let previous, event, known = 0, live = 0
   const events = []
   for (const p of series) {
@@ -63,21 +70,23 @@ export function summarize(bins) {
     if (!event && (!p.live || crossed)) {
       event = {
         start: crossed ? p.start : previous?.at ?? p.at, partial: !previous,
-        ap: previous?.ap, channel: previous?.channel, baseline: previous?.drops,
+        legacy: p.epoch == null, ap: previous?.ap, channel: previous?.channel, baseline: previous?.drops,
       }
       events.push(event)
     }
     if (event) {
       if (!p.live) event.age = higher(event.age, p.age)
       event.delay = higher(event.delay, p.delay)
-      event.queue = higher(event.queue, p.records)
-      event.load = higher(event.load, p.load)
+      if (p.queueAt != null && p.queueAt > event.start) {
+        event.queue = higher(event.queue, p.records)
+        event.load = higher(event.load, p.load)
+      }
       const matches = p.start != null && p.start <= p.at && (!p.end || p.end > event.start)
       if (matches) {
         event.delay = higher(event.delay, p.peak)
         event.queue = higher(event.queue, p.maxQueue)
       }
-      if (event.baseline != null && p.drops != null && p.drops >= event.baseline && p.epoch != null)
+      if (event.baseline != null && p.drops != null && p.drops >= event.baseline && p.epoch != null && p.queueAt > event.start)
         event.drops = p.drops - event.baseline
       if (event.ap != null && p.ap != null && event.ap !== p.ap) event.apChanged = true
       if (event.channel != null && p.channel != null && p.channel !== event.channel) event.newChannel = p.channel
