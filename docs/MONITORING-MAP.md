@@ -128,7 +128,7 @@ transmitter reports AmEpID "11".
 An almanac still describes only what the constellation broadcasts, and a
 constellation no station hears contributes none.
 
-The map therefore downloads BKG's merged RINEX 3 broadcast-navigation file and
+The map therefore downloads BKG's RINEX 3 broadcast-navigation products and
 keeps its expected identities separately from local observations. These public
 orbits never enter the ingest store, edge reception forecasts, receiver counts,
 or ordinary almanac feed. While the reference is current, the integrity detector
@@ -139,12 +139,28 @@ well, including one hidden in the map by a fresher ephemeris, with coarse-orbit
 bands of 100 km and 1,000 km. Neither comparison replaces or suppresses
 receiver-derived data.
 
-With the read listener enabled, reference downloads run at startup and every
-15 minutes. The previous UTC day's file also bootstraps the catalogue at startup
-and day changes. Downloads are bounded to 8 MiB compressed and 64 MiB expanded,
-with a 45-second timeout. Parsing is all-or-nothing; failed or malformed downloads
-retain the last good catalogue. Reference download age above 35 minutes is
-reported as delayed.
+With the read listener enabled, the collector refreshes the reference at
+startup and every 15 minutes. BKG's merged file (`BRDC00WRD_R`) can appear
+more than an hour after UTC midnight. During the first 90 minutes the
+collector tries BKG's stream-derived file (`BRDC00WRD_S`) first, then the
+merged file if needed. After that window the merged file takes precedence
+and a 404 triggers a stream lookup.
+
+Yesterday's merged file seeds the roster at startup and UTC day changes.
+During the rollover window yesterday's stream adds later orbit epochs.
+Neither can mark today's reference current. When both new files return 404
+during that window and a bootstrap succeeded, the collector logs the wait
+once and retries in five minutes. A missing reference without a successful
+bootstrap or beyond that window still raises a warning if both files fail.
+
+The coverage response identifies the last successful current-day download
+with `reference.product`, `source_day` and `fetched_at`. A stream response
+also includes its RINEX `generated_at`. Both the retrieval time and, for
+streams, the generation time must be on the current UTC day and no more
+than 35 minutes old. Repeatedly downloading an unchanged stream cannot
+extend its lifetime. Each download is limited to 8 MiB compressed and
+64 MiB expanded with a 45-second timeout. Failed or malformed downloads
+preserve the last good catalogue.
 
 Propagation uses the existing GNSS library, including BeiDou GEO rotation and
 GLONASS numerical integration. RINEX GPS/Galileo/QZSS weeks use the GPS epoch;

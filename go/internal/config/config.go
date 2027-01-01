@@ -157,7 +157,8 @@ type Serve struct {
 	// Display settings apply only to an already attributed public observer.
 	PublicStations map[string]PublicStation `toml:"public_station"`
 	// MapReference defaults on when serving. The independent public BKG orbit
-	// download supplies map geometry only, never receiver or integrity evidence.
+	// download supplies map geometry and, when fresh, alarm-only comparisons.
+	// Reference positions never count as receiver observations.
 	MapReference      *bool  `toml:"map_reference"`
 	MapReferenceCache string `toml:"map_reference_cache"`
 	// Audience selects the one materialized view this unauthenticated listener

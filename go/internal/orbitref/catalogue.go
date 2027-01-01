@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,11 +17,15 @@ import (
 )
 
 const Source = "BKG merged broadcast navigation"
+const streamSource = "BKG stream-derived broadcast navigation"
+const mergedProduct = "BRDC00WRD_R"
+const streamProduct = "BRDC00WRD_S"
 const sourceRoot = "https://igs.bkg.bund.de/root_ftp/IGS/BRDC"
 const maxDownload = 8 << 20
 const maxExpanded = 64 << 20
 
 type Satellite struct {
+	Source   string      `json:"-"` // provenance of the exact orbit used in a comparison
 	Name     string      `json:"name"`
 	GNSS     int         `json:"gnssid"`
 	Epoch    time.Time   `json:"orbit_epoch"`
@@ -33,17 +36,21 @@ type Satellite struct {
 }
 
 type Snapshot struct {
-	SourceDay  string      `json:"source_day,omitempty"`
-	Source     string      `json:"source"`
-	Status     string      `json:"status"` // unavailable, current, delayed
-	FetchedAt  *time.Time  `json:"fetched_at,omitempty"`
-	Satellites []Satellite `json:"satellites"`
+	Product     string      `json:"product,omitempty"`
+	GeneratedAt *time.Time  `json:"generated_at,omitempty"`
+	SourceDay   string      `json:"source_day,omitempty"`
+	Source      string      `json:"source"`
+	Status      string      `json:"status"` // unavailable, current, delayed
+	FetchedAt   *time.Time  `json:"fetched_at,omitempty"`
+	Satellites  []Satellite `json:"satellites"`
 }
 
 type diskCatalogue struct {
-	SourceDay string           `json:"source_day,omitempty"`
-	Orbits    map[string]orbit `json:"orbits"`
-	FetchedAt time.Time        `json:"fetched_at"`
+	Product     string           `json:"product,omitempty"`
+	GeneratedAt *time.Time       `json:"generated_at,omitempty"`
+	SourceDay   string           `json:"source_day,omitempty"`
+	Orbits      map[string]orbit `json:"orbits"`
+	FetchedAt   time.Time        `json:"fetched_at"`
 }
 
 // Catalogue retains the expected roster independently of receiver liveness.
@@ -65,38 +72,13 @@ func New(cachePath string, leapSeconds int) *Catalogue {
 	return &Catalogue{data: diskCatalogue{Orbits: map[string]orbit{}}, client: &http.Client{Timeout: 45 * time.Second}, root: sourceRoot, cachePath: cachePath, leaps: leapSeconds}
 }
 
-// Run performs bounded downloads on one collector goroutine, never
-// on a browser request. Yesterday bootstraps the roster across UTC midnight.
-func (c *Catalogue) Run(ctx context.Context, log *slog.Logger) {
-	if err := c.load(); err != nil {
-		log.Warn("map orbit cache unavailable", "error", err)
-	}
-	lastDay := ""
-	ticker := time.NewTicker(15 * time.Minute)
-	defer ticker.Stop()
-	for {
-		now := time.Now().UTC()
-		day := now.Format("2006-01-02")
-		if day != lastDay {
-			if err := c.fetch(ctx, now.AddDate(0, 0, -1), now); err != nil {
-				log.Warn("map previous-day orbit reference unavailable", "error", err)
-			}
-			lastDay = day
-		}
-		if err := c.fetch(ctx, now, now); err != nil {
-			log.Warn("map orbit reference unavailable", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+func (c *Catalogue) fetch(ctx context.Context, day, now time.Time) error {
+	return c.fetchProduct(ctx, mergedProduct, day, now)
 }
 
-func (c *Catalogue) fetch(ctx context.Context, day, now time.Time) error {
+func (c *Catalogue) fetchProduct(ctx context.Context, product string, day, now time.Time) error {
 	y, d := day.UTC().Year(), day.UTC().YearDay()
-	u := fmt.Sprintf("%s/%d/%03d/BRDC00WRD_R_%d%03d0000_01D_MN.rnx.gz", c.root, y, d, y, d)
+	u := fmt.Sprintf("%s/%d/%03d/%s_%d%03d0000_01D_MN.rnx.gz", c.root, y, d, product, y, d)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
@@ -107,8 +89,11 @@ func (c *Catalogue) fetch(ctx context.Context, day, now time.Time) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%s %04d-%03d: %w", product, y, d, errNotPublished)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("orbit reference HTTP %d", resp.StatusCode)
+		return fmt.Errorf("%s %04d-%03d HTTP %d", product, y, d, resp.StatusCode)
 	}
 	compressed := &io.LimitedReader{R: resp.Body, N: maxDownload + 1}
 	zr, err := gzip.NewReader(compressed)
@@ -117,12 +102,21 @@ func (c *Catalogue) fetch(ctx context.Context, day, now time.Time) error {
 	}
 	defer zr.Close()
 	expanded := &io.LimitedReader{R: zr, N: maxExpanded + 1}
-	orbits, err := parseRINEX(expanded, c.leaps)
+	var generated *time.Time
+	if product == streamProduct {
+		generated = new(time.Time)
+	}
+	orbits, err := parseNavigation(expanded, c.leaps, generated)
 	if err != nil {
 		return err
 	}
 	if compressed.N <= 0 || expanded.N <= 0 {
 		return fmt.Errorf("orbit reference exceeds size limit")
+	}
+	today := day.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
+	if generated != nil && (generated.Format(time.DateOnly) != day.UTC().Format(time.DateOnly) ||
+		(today && !referenceCurrent(*generated, now))) {
+		return fmt.Errorf("stream generation time outside requested day or freshness window: %s", generated.UTC())
 	}
 	for _, o := range orbits {
 		if o.Epoch.After(now.Add(2*time.Hour)) || o.Epoch.Before(day.UTC().Truncate(24*time.Hour).Add(-24*time.Hour)) {
@@ -142,7 +136,9 @@ func (c *Catalogue) fetch(ctx context.Context, day, now time.Time) error {
 	}
 	// A roster bootstrap can supply geometry across midnight but cannot
 	// refresh the current daily product or replace its success timestamp.
-	if day.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {
+	if today {
+		c.data.Product = product
+		c.data.GeneratedAt = generated
 		c.data.FetchedAt = now
 		c.data.SourceDay = day.UTC().Format(time.DateOnly)
 	}
@@ -166,7 +162,13 @@ func (c *Catalogue) Snapshot(now time.Time) Snapshot {
 		at := data.FetchedAt
 		s.FetchedAt = &at
 		s.SourceDay = data.SourceDay
-		if referenceCurrent(at, now) {
+		s.Product = data.Product
+		if data.GeneratedAt != nil {
+			generated := *data.GeneratedAt
+			s.GeneratedAt = &generated
+			s.Source = streamSource
+		}
+		if data.current(now) {
 			s.Status = "current"
 		}
 	}
@@ -200,21 +202,30 @@ func (c *Catalogue) Snapshot(now time.Time) Snapshot {
 // it.
 func (c *Catalogue) CurrentPosition(name string, now, at time.Time) (Satellite, bool) {
 	c.mu.RLock()
-	fetchedAt := c.data.FetchedAt
+	current := c.data.current(now)
 	series, ok := c.data.Orbits[name]
 	o := series.candidate(at)
 	c.mu.RUnlock()
-	if !ok || at.IsZero() || at.After(now) || !referenceCurrent(fetchedAt, now) {
+	if !ok || at.IsZero() || at.After(now) || !current {
 		return Satellite{}, false
 	}
 	p, ok := o.position(at)
 	if !ok {
 		return Satellite{}, false
 	}
+	source := Source
+	if o.Stream {
+		source = streamSource
+	}
 	return Satellite{
-		Name: name, GNSS: int(o.GNSS), Epoch: o.Epoch,
+		Source: source, Name: name, GNSS: int(o.GNSS), Epoch: o.Epoch,
 		Position: &[3]float64{p.X, p.Y, p.Z},
 	}, true
+}
+
+func (d *diskCatalogue) current(now time.Time) bool {
+	return referenceCurrent(d.FetchedAt, now) && (d.Product != streamProduct ||
+		(d.GeneratedAt != nil && referenceCurrent(*d.GeneratedAt, now)))
 }
 
 func referenceCurrent(fetchedAt, now time.Time) bool {
@@ -256,6 +267,22 @@ func (c *Catalogue) load() error {
 		data.FetchedAt = time.Time{}
 	} else if data.FetchedAt.IsZero() || data.SourceDay != data.FetchedAt.UTC().Format(time.DateOnly) {
 		return fmt.Errorf("invalid orbit cache source day")
+	}
+	switch data.Product {
+	case "", mergedProduct:
+		// Before stream support every timestamped cache came from the merged file.
+		if data.SourceDay != "" {
+			data.Product = mergedProduct
+		}
+		if data.GeneratedAt != nil {
+			return fmt.Errorf("unexpected stream generation time")
+		}
+	case streamProduct:
+		if data.GeneratedAt == nil || !referenceCurrent(*data.GeneratedAt, data.FetchedAt) {
+			return fmt.Errorf("invalid cached stream generation time")
+		}
+	default:
+		return fmt.Errorf("invalid cached orbit product")
 	}
 	for name, o := range data.Orbits {
 		if err := validateCached(name, &o.orbitRecord); err != nil {

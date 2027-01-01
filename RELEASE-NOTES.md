@@ -1,5 +1,10 @@
 # Unreleased
 
+- The monitoring map uses BKG's stream-derived orbit file while the new UTC
+  day's merged file is pending. Older orbits keep the map useful during
+  rollover. Independent comparisons resume only with a fresh reference.
+  See [the monitoring map](docs/MONITORING-MAP.md).
+
 - The collector supports separate API and feeder readiness probes, draining,
   manual standby promotion and public feed revalidation. A historian now needs
   one extra PostgreSQL session for the active collector lock. Losing that

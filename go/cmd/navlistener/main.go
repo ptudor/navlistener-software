@@ -1406,7 +1406,7 @@ func referenceOrbitComparisons(reference *orbitref.Catalogue, now time.Time, svs
 			Name: sv.Name, GNSSID: sv.GnssID, SigID: sv.SigID, DeltaM: delta,
 			Conf: sv.Conf, ConfWeighted: sv.ConfWeighted,
 			PositionAt: positionAt, ReferenceEpoch: independent.Epoch,
-			ReferenceSource: orbitref.Source,
+			ReferenceSource: independent.Source,
 		}
 	}
 	for _, almanac := range almanacs {
@@ -1424,7 +1424,7 @@ func referenceOrbitComparisons(reference *orbitref.Catalogue, now time.Time, svs
 		comparisons[almanac.Name] = detect.OrbitReferenceComparison{
 			Name: almanac.Name, GNSSID: almanac.GNSSID, DeltaM: delta,
 			PositionAt: almanac.At, ReferenceEpoch: independent.Epoch,
-			ReferenceSource: orbitref.Source, PositionSource: "almanac",
+			ReferenceSource: independent.Source, PositionSource: "almanac",
 		}
 	}
 	return comparisons

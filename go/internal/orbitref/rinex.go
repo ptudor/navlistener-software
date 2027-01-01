@@ -27,6 +27,7 @@ import (
 // Epochs are constellation time except GLONASS, whose record epoch is UTC.
 type orbitRecord struct {
 	Name   string
+	Stream bool `json:"stream,omitempty"` // BKG stream product, retained across mixed-source refreshes
 	GNSS   gnss.GNSSID
 	Epoch  time.Time // absolute UTC toe/tb, not the clock epoch
 	Kepler kepler.Ephemeris
@@ -43,9 +44,12 @@ type orbit struct {
 	Previous []orbitRecord `json:"previous,omitempty"`
 }
 
-// For different records with the same epoch, prefer the smaller canonical
-// encoding so input order and download boundaries cannot change the choice.
+// For the same epoch, prefer the merged record and break further ties by
+// canonical encoding. Neither arrival order nor download boundaries matter.
 func preferRecord(a, b orbitRecord) bool {
+	if a.Stream != b.Stream {
+		return !a.Stream
+	}
 	if a == b {
 		return false
 	}
@@ -124,6 +128,12 @@ func satelliteID(name string) (gnss.GNSSID, int, bool) {
 }
 
 func parseRINEX(r io.Reader, leapSeconds int) (map[string]orbit, error) {
+	return parseNavigation(r, leapSeconds, nil)
+}
+
+// The stream product carries the generation time in the fixed-width RINEX
+// program header. A fresh HTTP response alone cannot date a stream snapshot.
+func parseNavigation(r io.Reader, leapSeconds int, generated *time.Time) (map[string]orbit, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1024), 4096)
 	if !sc.Scan() || len(sc.Text()) < 21 {
@@ -136,13 +146,24 @@ func parseRINEX(r io.Reader, leapSeconds int) (map[string]orbit, error) {
 	}
 	headerDone := false
 	for n := 0; n < 1000 && sc.Scan(); n++ {
-		if strings.Contains(sc.Text(), "END OF HEADER") {
+		line := sc.Text()
+		if generated != nil && len(line) >= 60 && strings.TrimSpace(line[60:]) == "PGM / RUN BY / DATE" {
+			stamp, err := time.Parse("20060102 150405 UTC", strings.TrimSpace(line[40:60]))
+			if err != nil || !generated.IsZero() {
+				return nil, fmt.Errorf("invalid stream generation timestamp")
+			}
+			*generated = stamp
+		}
+		if strings.Contains(line, "END OF HEADER") {
 			headerDone = true
 			break
 		}
 	}
 	if !headerDone {
 		return nil, fmt.Errorf("unfinished RINEX header")
+	}
+	if generated != nil && generated.IsZero() {
+		return nil, fmt.Errorf("missing stream generation timestamp")
 	}
 	out := map[string]orbit{}
 	var lines []string
@@ -155,6 +176,7 @@ func parseRINEX(r io.Reader, leapSeconds int) (map[string]orbit, error) {
 			return err
 		}
 		if supported {
+			o.Stream = generated != nil
 			series := out[o.Name]
 			series.add(o)
 			out[o.Name] = series

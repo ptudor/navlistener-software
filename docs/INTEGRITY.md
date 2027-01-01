@@ -135,7 +135,7 @@ computed consistently for both models. A legitimate ephemeris update has sub-nan
 sub-metre discontinuities; a real orbit/clock event, an upload error, or a spoofer swapping the
 broadcast shows up as metres / nanoseconds. This discontinuity measure is also used in galmon's Galileo integrity reporting.
 
-**Independent reference-orbit delta.** While the BKG merged broadcast-navigation
+**Independent reference-orbit delta.** While the BKG broadcast-navigation
 catalogue is current, the collector propagates its orbit to the exact timestamp
 that produced each live signal's cached ephemeris ECEF position and measures the
 3-D difference. A sustained difference above 1 km warns and above 10 km is
@@ -145,6 +145,10 @@ satellites that also have a current ephemeris; its deliberately wider bands are
 not accuracy estimators. They are alarm-only: receiver-derived positions continue
 to be served with their provenance, and an unavailable or delayed reference
 produces no classification. Map-only coasting is never integrity evidence.
+The BKG stream product used around UTC midnight also requires a valid
+current-day RINEX generation timestamp no more than 35 minutes old. The
+comparison records the source of the selected orbit, including when a series
+contains both merged and stream-derived records.
 
 **delta-Hz (planned)** (per receiver): observed Doppler − ephemeris-predicted Doppler (docs/MATH.md §2.2),
 optionally clock-corrected (`delta_hz_corr`). A *coherent* delta-Hz across independent receivers
